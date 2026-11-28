@@ -2,6 +2,13 @@ import SwiftUI
 import UseMacEngine
 import UseMacProtocol
 
+/// Looks up text that UseMacEngine creates in English, such as the execution modes' names and summaries, in the
+/// app's Localizable.strings. The engine keeps that text in English for agents; the app shows it in the user's
+/// language and falls back to the English text when there is no translation.
+func localizedEngineText(_ english: String) -> String {
+    Bundle.main.localizedString(forKey: english, value: nil, table: nil)
+}
+
 /// Picks the execution mode, with the modes, names and descriptions from `ExecutionModeChoices`.
 ///
 /// In Settings it lists every mode as a row with its description. The Setup guide has less room, so there it
@@ -34,8 +41,8 @@ struct ExecutionModePicker: View {
                 options: ExecutionModeChoices.setupGuide.map {
                     CodexSegmentOption(
                         value: $0,
-                        label: ExecutionModeChoices.name($0),
-                        helpText: ExecutionModeChoices.summary($0)
+                        label: localizedEngineText(ExecutionModeChoices.name($0)),
+                        helpText: localizedEngineText(ExecutionModeChoices.summary($0))
                     )
                 }
             )
@@ -60,10 +67,10 @@ private struct ExecutionModeRow: View {
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
 
                 VStack(alignment: .leading, spacing: 1.5) {
-                    Text(ExecutionModeChoices.name(mode))
+                    Text(localizedEngineText(ExecutionModeChoices.name(mode)))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.primary)
-                    Text(ExecutionModeChoices.summary(mode))
+                    Text(localizedEngineText(ExecutionModeChoices.summary(mode)))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.leading)

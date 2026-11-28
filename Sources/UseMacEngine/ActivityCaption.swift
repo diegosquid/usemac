@@ -155,6 +155,7 @@ public enum ActivityCaption {
         case "UPLOAD_FAILED": return "the file didn't attach"
         case "SELF_TARGET_BLOCKED": return "UseMac doesn't act on its own windows"
         case "USER_ACTIVE": return "you were using the Mac"
+        case "SCREEN_LOCKED": return "the Mac is locked"
         case "APP_NOT_FOUND": return "the app isn't open"
         case "URL_BLOCKED": return "that address is blocked"
         case "RESTRICTED_PAGE": return "Chrome doesn't allow this page"

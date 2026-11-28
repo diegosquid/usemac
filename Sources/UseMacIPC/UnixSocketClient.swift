@@ -52,6 +52,7 @@ public enum UnixSocketClientError: Error, LocalizedError, Sendable {
 }
 
 public final class UnixSocketClient: @unchecked Sendable {
+    // @unchecked: `lock` guards `fd` and `readBuffer`; every other stored property is a `let`.
     public static let maxResponseBytes = 64 * 1024 * 1024
 
     private let socketPath: String

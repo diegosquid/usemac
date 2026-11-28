@@ -4,6 +4,16 @@ import XCTest
 
 let testExtensionOrigin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
 
+/// Hands a value that is not Sendable (the test case, a JSON dictionary, a reply closure) to the one `Task` that uses
+/// it. @unchecked: only that task reads the value, and the test awaits or cancels the task.
+final class TaskHandoff<Value>: @unchecked Sendable {
+    let value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+}
+
 enum BridgeTestError: Error, LocalizedError {
     case invalidURL
     case unexpectedMessageType(expected: String, actual: String?)
@@ -124,19 +134,23 @@ func connectAuthenticatedMockExtension(
     key: BridgeKey,
     profileName: String = "Chrome",
     tabCount: Int = 1,
-    extensionVersion: String = "0.5.0"
+    extensionVersion: String = "0.5.0",
+    browser: String? = nil
 ) async throws -> URLSessionWebSocketTask {
     let wsTask = try openMockExtensionSocket(port: port, origin: testExtensionOrigin)
     do {
         let clientNonce = BridgeAuth.randomNonceHex()
-        try await sendBridgeJSON([
+        var hello: [String: Any] = [
             "type": "hello",
             "protocol": 2,
             "extensionVersion": extensionVersion,
             "profileName": profileName,
             "clientNonce": clientNonce,
             "hasKey": true
-        ], on: wsTask)
+        ]
+        // The browser family the extension reports (hello `browser`); older extensions send none.
+        if let browser { hello["browser"] = browser }
+        try await sendBridgeJSON(hello, on: wsTask)
 
         let challenge = try await receiveBridgeJSON(from: wsTask)
         guard (challenge["type"] as? String) == "challenge" else {

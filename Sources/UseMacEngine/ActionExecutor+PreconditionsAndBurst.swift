@@ -140,6 +140,10 @@ extension ActionExecutor {
     }
 
     func beginForegroundBurst(targetApp: AppDescriptor?, waitForIdleMs: Int? = nil) async -> Result<ForegroundBurst, Refusal> {
+        // While the screen is locked, the app can't come to the front and real input goes to the lock screen.
+        if isScreenLocked() {
+            return .failure(Refusal(mechanism: "foreground-burst", errorCode: ScreenLockMonitor.errorCode, message: ScreenLockMonitor.burstRefusalMessage))
+        }
         guard let app = targetApp, app.pid > 0,
               let running = NSRunningApplication(processIdentifier: app.pid), !running.isTerminated else {
             return .failure(Refusal(mechanism: "foreground-burst", errorCode: "APP_NOT_FOUND", message: "A foreground burst needs a running target app."))
@@ -346,7 +350,16 @@ extension ActionExecutor {
 
     /// Real (HID) input goes to whatever app is in front. Refuse unless that is the target.
     /// `point` is where a mouse event would land, for the check that it is not a UseMac window.
+    /// While the screen is locked it goes to the lock screen: refuse first, so the agent learns why.
     func frontmostGuard(_ targetApp: AppDescriptor?, input: String, at point: CGPoint? = nil) -> StepOutcome? {
+        if isScreenLocked() {
+            return StepOutcome(
+                success: false,
+                mechanism: "screen-lock",
+                message: ScreenLockMonitor.inputRefusalMessage(input: input),
+                errorCode: ScreenLockMonitor.errorCode
+            )
+        }
         if let point, let refusal = killSwitch.approvalPromptRefusal(at: point) {
             return StepOutcome(success: false, mechanism: "self-target", message: refusal, errorCode: "SELF_TARGET_BLOCKED")
         }

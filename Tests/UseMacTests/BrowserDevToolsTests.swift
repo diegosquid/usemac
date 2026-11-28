@@ -93,8 +93,9 @@ final class BrowserDevToolsTests: XCTestCase {
         try await withWave2MockBrowser(rules: rules) { engine, browser in
             engine.approvals.timeoutInterval = 2
             browser.redirectURL = "https://review.example/"
+            let mobile = self.mobile
             let pending = Task {
-                await engine.handle(.init(method: .browserOpen, browserOpen: .init(url: "https://approved.example/", emulation: self.mobile)))
+                await engine.handle(.init(method: .browserOpen, browserOpen: .init(url: "https://approved.example/", emulation: mobile)))
             }
             let shown = await waitForBridgeCondition { engine.approvals.currentPrompt != nil }
             XCTAssertTrue(shown)

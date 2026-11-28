@@ -8,7 +8,7 @@ import UseMacProtocol
 public final class LiveVideoSink: ObservableObject {
     @Published public private(set) var hasReceivedFrame: Bool = false
     @Published public private(set) var sourceBounds: ScreenRect?
-    @Published public private(set) var sourceName: String = "Agent"
+    @Published public private(set) var sourceName: String = String(localized: "Agent")
     @Published public private(set) var isWindowCapture: Bool = false
     @Published public private(set) var isBrowserStream: Bool = false
     /// Window and app the shown frame comes from (nil when unknown, e.g. a Chrome extension frame).
@@ -106,7 +106,7 @@ public final class LiveVideoSink: ObservableObject {
         latestSurface = nil
         hasReceivedFrame = false
         sourceBounds = nil
-        sourceName = "Agent"
+        sourceName = String(localized: "Agent")
         isWindowCapture = false
         isBrowserStream = false
         sourceWindowId = nil

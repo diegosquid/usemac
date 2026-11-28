@@ -549,10 +549,12 @@ extension MCPStdioServer {
     private func formatStatus(_ status: DaemonStatus) -> String {
         var lines: [String] = [
             "UseMac daemon v\(status.version) (pid \(status.pid))",
+            status.protocolSummaryLine,
             "Socket: \(status.socketPath)",
             "Policy: \(status.policy.rawValue) | KillSwitch: \(status.killSwitchTripped)",
             "Permissions: accessibility=\(status.permissions.accessibilityGranted), screenRecording=\(status.permissions.screenRecordingGranted)"
         ]
+        if status.screenLocked { lines.append("Screen: locked (real input and foreground bursts fail with SCREEN_LOCKED; background steps and browser tools work)") }
         if let paired = status.pairedApp {
             lines.append("Paired App: \(paired.name) (pid \(paired.pid))")
         }
@@ -593,7 +595,8 @@ extension MCPStdioServer {
                 ? ", outdated: app ships \(profile.bundledExtensionVersion ?? "a newer version")"
                 : ""
             let sourcePart = profile.extensionSource.map { ", source=\($0)" } ?? ""
-            lines.append("  - \(profile.profileName)\(emailPart) [v\(profile.extensionVersion), tabs=\(profile.tabCount)\(streamPart)\(outdatedPart)\(sourcePart)]")
+            let browserPart = profile.browserName.map { ", browser=\($0)" } ?? ""
+            lines.append("  - \(profile.profileName)\(emailPart) [v\(profile.extensionVersion), tabs=\(profile.tabCount)\(streamPart)\(outdatedPart)\(sourcePart)\(browserPart)]")
             if let note = profile.extensionNote {
                 lines.append("    \(note) Tell the user; reloading the extension stops every agent's browser work.")
             }

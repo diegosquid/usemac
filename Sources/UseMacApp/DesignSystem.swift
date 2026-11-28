@@ -469,7 +469,7 @@ public struct CodexToggle: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement()
-        .accessibilityLabel(accessibilityLabelText ?? "Toggle")
+        .accessibilityLabel(accessibilityLabelText ?? String(localized: "Toggle"))
         .accessibilityValue(isOn ? "On" : "Off")
         .accessibilityAddTraits(.isToggle)
         .accessibilityAction {

@@ -23,7 +23,7 @@ let package = Package(
             name: "UseMacProtocol",
             path: "Sources/UseMacProtocol",
             swiftSettings: [
-                .swiftLanguageMode(.v5)
+                .swiftLanguageMode(.v6)
             ]
         ),
         .target(
@@ -31,7 +31,8 @@ let package = Package(
             dependencies: ["UseMacProtocol"],
             path: "Sources/UseMacEngine",
             swiftSettings: [
-                .swiftLanguageMode(.v5)
+                .swiftLanguageMode(.v5),
+                .enableUpcomingFeature("StrictConcurrency")
             ],
             linkerSettings: [
                 .linkedFramework("ApplicationServices"),
@@ -48,7 +49,7 @@ let package = Package(
             dependencies: ["UseMacProtocol"],
             path: "Sources/UseMacIPC",
             swiftSettings: [
-                .swiftLanguageMode(.v5)
+                .swiftLanguageMode(.v6)
             ]
         ),
         .executableTarget(
@@ -61,7 +62,8 @@ let package = Package(
             ],
             path: "Sources/UseMacApp",
             swiftSettings: [
-                .swiftLanguageMode(.v5)
+                .swiftLanguageMode(.v5),
+                .enableUpcomingFeature("StrictConcurrency")
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -74,7 +76,8 @@ let package = Package(
             dependencies: ["UseMacProtocol", "UseMacEngine", "UseMacIPC"],
             path: "Sources/UseMacCLI",
             swiftSettings: [
-                .swiftLanguageMode(.v5)
+                .swiftLanguageMode(.v5),
+                .enableUpcomingFeature("StrictConcurrency")
             ]
         ),
         .testTarget(
@@ -82,7 +85,8 @@ let package = Package(
             dependencies: ["UseMacProtocol", "UseMacEngine", "UseMacIPC"],
             path: "Tests/UseMacTests",
             swiftSettings: [
-                .swiftLanguageMode(.v5)
+                .swiftLanguageMode(.v5),
+                .enableUpcomingFeature("StrictConcurrency")
             ]
         )
     ]

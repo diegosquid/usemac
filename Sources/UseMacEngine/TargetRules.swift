@@ -180,6 +180,12 @@ public struct TargetRules: Codable, Equatable, Sendable {
         deniedApps.contains(where: { Self.appPattern($0, matches: Self.chromeBundleId) })
     }
 
+    /// True when the browser with this bundle ID (the one a Chrome profile runs in, such as Brave) is denied, which
+    /// blocks the browser tools on its profiles. Only the deny list counts, as for `blocksBrowser`.
+    public func blocksBrowserApp(bundleId: String) -> Bool {
+        deniedApps.contains(where: { Self.appPattern($0, matches: bundleId) })
+    }
+
     /// True when automation may not touch a page at `url`. An empty URL (unknown) and about:blank are never
     /// blocked. In allow mode a page that is not on an allowed site, or has no host at all, is blocked.
     public func blocksURL(_ url: String?) -> Bool {
@@ -473,7 +479,7 @@ public final class TargetRulesStore: @unchecked Sendable {
         if persist {
             handler?(cleaned)
         }
-        let post = { NotificationCenter.default.post(name: Self.didChangeNotification, object: self) }
+        let post: @Sendable () -> Void = { NotificationCenter.default.post(name: Self.didChangeNotification, object: self) }
         if Thread.isMainThread { post() } else { DispatchQueue.main.async(execute: post) }
     }
 

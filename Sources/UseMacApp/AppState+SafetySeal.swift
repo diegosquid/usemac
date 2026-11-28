@@ -14,7 +14,8 @@ extension AppState {
     static func applySealedSettings(_ launch: SafetySettingsStore.Launch, store: SafetySettingsStore) {
         TargetRulesStore.shared.update(launch.rules, persist: false)
         TargetRulesStore.shared.persistHandler = { [weak store] rules in
-            let save: () -> Void = { store?.saveRules(rules) }
+            let ref = MainThreadSafetyStoreRef(store: store)
+            let save: @Sendable () -> Void = { ref.store?.saveRules(rules) }
             if Thread.isMainThread { save() } else { DispatchQueue.main.async(execute: save) }
         }
         AuditLogSettings.recordsTypedText = launch.recordsTypedText
@@ -27,6 +28,12 @@ extension AppState {
         safetySettings.saveRecordTypedText(enabled)
         recordsTypedText = enabled
     }
+}
+
+/// Carries the store to the main queue. @unchecked: the store is used only on the main thread (see
+/// `SafetySettingsStore`), and `save` above runs only there.
+private struct MainThreadSafetyStoreRef: @unchecked Sendable {
+    weak var store: SafetySettingsStore?
 }
 
 /// The notice at the top of Settings → Safety after UseMac found its safety settings changed outside it and started

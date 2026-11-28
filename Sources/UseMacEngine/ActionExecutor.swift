@@ -8,6 +8,8 @@ public final class ActionExecutor: @unchecked Sendable {
     let axIndexer: AXIndexer
     let workspaceMonitor: WorkspaceMonitor
     let killSwitch: KillSwitch
+    /// Whether the screen is locked (ScreenLockMonitor); tests pass their own.
+    let isScreenLocked: @Sendable () -> Bool
 
     /// When UseMac itself last posted real (HID) input, so its own events are not mistaken for the user's.
     let syntheticInputLock = NSLock()
@@ -21,11 +23,13 @@ public final class ActionExecutor: @unchecked Sendable {
     public init(
         axIndexer: AXIndexer,
         workspaceMonitor: WorkspaceMonitor,
-        killSwitch: KillSwitch
+        killSwitch: KillSwitch,
+        isScreenLocked: @escaping @Sendable () -> Bool = { ScreenLockMonitor.isScreenLocked() }
     ) {
         self.axIndexer = axIndexer
         self.workspaceMonitor = workspaceMonitor
         self.killSwitch = killSwitch
+        self.isScreenLocked = isScreenLocked
     }
 
     /// Error codes that represent hard safety/policy blocks and must never be bypassed by `optional: true`.
@@ -310,6 +314,8 @@ public final class ActionExecutor: @unchecked Sendable {
                         outcome = await runStep(fgStep, measureEffect: true)
                     case .failure(let refusal):
                         outcome.message = "\(outcome.message ?? "Background action failed.") Foreground fallback unavailable: \(refusal.message)"
+                        // Retrying for focus can't help while the screen is locked: say so with the code.
+                        if refusal.errorCode == ScreenLockMonitor.errorCode { outcome.errorCode = refusal.errorCode }
                     }
                 } else if outcome.success && outcome.effect == ActionEffect.none && outcome.mechanism != "ax-scrollbar" {
                     outcome.effect = .unverified

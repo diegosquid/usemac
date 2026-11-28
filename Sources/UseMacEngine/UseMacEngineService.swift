@@ -892,7 +892,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             return nil
         }
         let url = NativeBrowserSiteRules.axWebAreaURL(pid: app.pid, windowTitle: app.windowTitle)
-        return NativeBrowserSiteRules.isRestrictedBrowserURL(url)
+        return NativeBrowserSiteRules.isRestrictedBrowserURL(url, browserBundleId: app.bundleId)
     }
 
     /// Resolves an explicit window (or the key window for an empty title) without changing the live task pin.
@@ -1110,6 +1110,8 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
 
         return DaemonStatus(
             version: UseMacDefaults.version,
+            protocolVersion: UseMacDefaults.protocolVersion,
+            capabilities: UseMacDefaults.protocolCapabilities,
             pid: ProcessInfo.processInfo.processIdentifier,
             socketPath: socketPath,
             policy: policy,
@@ -1118,7 +1120,8 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             pairedApp: paired,
             frontmostApp: frontmost,
             telemetry: telemetry,
-            browserProfiles: chromeBridge.connectedProfiles()
+            browserProfiles: chromeBridge.connectedProfiles(),
+            screenLocked: ScreenLockMonitor.isScreenLocked()
         )
     }
 
@@ -1459,7 +1462,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             kind: .taskStart,
             appName: targetName,
             appPid: resolvedApp?.pid,
-            bundleId: resolvedProfile != nil ? "com.google.Chrome" : resolvedApp?.bundleId,
+            bundleId: resolvedProfile != nil ? chromeBridge.browser(forProfile: resolvedProfile).bundleId : resolvedApp?.bundleId,
             title: summaryText,
             latencyMs: 0,
             success: true,
@@ -1522,7 +1525,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             kind: .taskComplete,
             appName: targetName,
             appPid: resolvedApp?.pid,
-            bundleId: resolvedProfile != nil ? "com.google.Chrome" : resolvedApp?.bundleId,
+            bundleId: resolvedProfile != nil ? chromeBridge.browser(forProfile: resolvedProfile).bundleId : resolvedApp?.bundleId,
             title: summaryText,
             latencyMs: 0,
             success: success,

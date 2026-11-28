@@ -36,6 +36,15 @@ struct AuditLogView: View {
         case failed = "Failed"
         var id: String { rawValue }
 
+        /// The filter's label, in the user's language.
+        var title: String {
+            switch self {
+            case .all: return String(localized: "All")
+            case .ok: return String(localized: "Done")
+            case .failed: return String(localized: "Failed")
+            }
+        }
+
         var success: Bool? {
             switch self {
             case .all: return nil
@@ -195,7 +204,7 @@ struct AuditLogView: View {
     private var resultControl: some View {
         CodexSegmentedControl(
             selection: $resultFilter,
-            options: ResultFilter.allCases.map { CodexSegmentOption(value: $0, label: $0.rawValue) }
+            options: ResultFilter.allCases.map { CodexSegmentOption(value: $0, label: $0.title) }
         )
         .fixedSize()
     }
@@ -203,21 +212,21 @@ struct AuditLogView: View {
     private var scopeMenus: some View {
         HStack(spacing: 10) {
             filterMenu(
-                title: agentFilter ?? "All agents",
+                title: agentFilter ?? String(localized: "All agents"),
                 symbol: "cpu",
-                allLabel: "All agents",
+                allLabel: String(localized: "All agents"),
                 values: Self.distinct(recent.compactMap(\.agent)),
                 selection: $agentFilter,
-                accessibilityLabel: "Filter by agent"
+                accessibilityLabel: String(localized: "Filter by agent")
             )
 
             filterMenu(
-                title: appFilter ?? "All apps",
+                title: appFilter ?? String(localized: "All apps"),
                 symbol: "macwindow",
-                allLabel: "All apps",
+                allLabel: String(localized: "All apps"),
                 values: Self.distinct(recent.compactMap(\.targetApp)),
                 selection: $appFilter,
-                accessibilityLabel: "Filter by app"
+                accessibilityLabel: String(localized: "Filter by app")
             )
         }
     }
@@ -229,7 +238,7 @@ struct AuditLogView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(showsObservations ? .secondary : .primary)
                 .lineLimit(1)
-            CodexToggle(isOn: $showsObservations, accessibilityLabel: "Show observations")
+            CodexToggle(isOn: $showsObservations, accessibilityLabel: String(localized: "Show observations"))
         }
         .fixedSize()
         .help(showsObservations
@@ -326,7 +335,7 @@ struct AuditLogView: View {
     }
 
     private func sessionHeader(_ session: AuditSession, isExpanded: Bool) -> some View {
-        let expansionLabel = isExpanded ? "Collapse session" : "Expand session"
+        let expansionLabel = isExpanded ? String(localized: "Collapse session") : String(localized: "Expand session")
         return HStack(spacing: 12) {
             sessionStatusBadge(session)
 
@@ -342,12 +351,13 @@ struct AuditLogView: View {
                 }
 
                 HStack(spacing: 6) {
-                    Text(session.summaryLine)
+                    let summary = Self.summaryLine(session)
+                    Text(summary)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
-                        .help(session.summaryLine)
+                        .help(summary)
                     if session.durationMs >= 1000 {
                         Text("· \(Self.formatDuration(session.durationMs))")
                             .font(.system(size: 11.5))
@@ -486,7 +496,7 @@ struct AuditLogView: View {
                 toggleSession(session.id)
             } label: {
                 HStack(spacing: 4) {
-                    Text("\(session.totalCount) \(session.totalCount == 1 ? "log" : "logs")")
+                    Text(Self.logCountLabel(session.totalCount))
                         .font(.system(size: 10.5, weight: .medium))
                         .monospacedDigit()
                     Image(systemName: "chevron.right")
@@ -500,7 +510,7 @@ struct AuditLogView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isExpanded ? "Collapse session" : "Expand session")
-            .accessibilityValue("\(session.totalCount) \(session.totalCount == 1 ? "log" : "logs")")
+            .accessibilityValue(Self.logCountLabel(session.totalCount))
         }
         .frame(maxWidth: 175, alignment: .trailing)
         .fixedSize(horizontal: true, vertical: false)
@@ -645,7 +655,11 @@ struct AuditLogView: View {
             .background(fill, in: shape)
             .help(Self.kindHelp(kind))
             .accessibilityElement()
-            .accessibilityLabel("\(Self.kindLabel(kind)), \(success ? "done" : "failed")")
+            .accessibilityLabel(
+                success
+                    ? String(localized: "\(Self.kindLabel(kind)), done")
+                    : String(localized: "\(Self.kindLabel(kind)), failed")
+            )
     }
 
     private func countButton(_ run: AuditEntryRun, isExpanded: Bool) -> some View {
@@ -761,11 +775,11 @@ struct AuditLogView: View {
     private func export(as format: AuditLogExportFormat) {
         guard let store = appState.engine.auditStore else { return }
         let panel = NSSavePanel()
-        panel.title = "Export History"
-        panel.prompt = "Export"
+        panel.title = String(localized: "Export History")
+        panel.prompt = String(localized: "Export")
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        panel.nameFieldStringValue = "UseMac History \(Self.fileDateFormatter.string(from: Date())).\(format.fileExtension)"
+        panel.nameFieldStringValue = String(localized: "UseMac History \(Self.fileDateFormatter.string(from: Date())).\(format.fileExtension)")
         panel.allowedContentTypes = [format == .csv ? .commaSeparatedText : (UTType(filenameExtension: "jsonl") ?? .json)]
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
@@ -783,9 +797,9 @@ struct AuditLogView: View {
             }.value
             switch result {
             case .success(let count):
-                showExportStatus("Exported \(count) entr\(count == 1 ? "y" : "ies")")
+                showExportStatus(count == 1 ? String(localized: "Exported 1 entry") : String(localized: "Exported \(count) entries"))
             case .failure(let error):
-                showExportStatus("Export failed: \(error.localizedDescription)")
+                showExportStatus(String(localized: "Export failed: \(error.localizedDescription)"))
             }
         }
     }
@@ -805,10 +819,38 @@ struct AuditLogView: View {
     /// "30 days", "1 year".
     static func durationLabel(_ days: Int) -> String {
         switch days {
-        case 365: return "1 year"
-        case 1: return "1 day"
-        default: return "\(days) days"
+        case 365: return String(localized: "1 year")
+        case 1: return String(localized: "1 day")
+        default: return String(localized: "\(days) days")
         }
+    }
+
+    /// `AuditSession.summaryLine` in the user's language: "3 actions · 2 reads · 1 failed · Notes".
+    private static func summaryLine(_ session: AuditSession) -> String {
+        var parts: [String] = []
+        let actions = session.actionCount
+        let reads = session.observationCount
+        if actions > 0 {
+            parts.append(actions == 1 ? String(localized: "1 action") : String(localized: "\(actions) actions"))
+        }
+        if reads > 0 {
+            parts.append(reads == 1 ? String(localized: "1 read") : String(localized: "\(reads) reads"))
+        }
+        if session.hasFailures {
+            parts.append(String(localized: "\(session.failureCount) failed"))
+        }
+        if parts.isEmpty {
+            let total = session.totalCount
+            parts.append(total == 1 ? String(localized: "1 event") : String(localized: "\(total) events"))
+        }
+        let displayApps = session.apps.compactMap { AuditRedactor.sanitizeTitle($0) }
+        if !displayApps.isEmpty { parts.append(displayApps.joined(separator: ", ")) }
+        return parts.joined(separator: " · ")
+    }
+
+    /// "1 log", "12 logs".
+    private static func logCountLabel(_ count: Int) -> String {
+        count == 1 ? String(localized: "1 log") : String(localized: "\(count) logs")
     }
 
     private static func formatDuration(_ ms: Int64) -> String {
@@ -845,17 +887,17 @@ struct AuditLogView: View {
         return formatter
     }()
 
+    /// "Nov 28, 14:03:05" in English; the month name and the order follow the user's language.
     private static let dateTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "MMM d, HH:mm:ss"
+        formatter.setLocalizedDateFormatFromTemplate("MMMdHHmmss")
         return formatter
     }()
 
+    /// "Nov 28" in English; the month name and the order follow the user's language.
     private static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "MMM d"
+        formatter.setLocalizedDateFormatFromTemplate("MMMd")
         return formatter
     }()
 
@@ -931,17 +973,17 @@ struct AuditLogView: View {
 
     private static func kindLabel(_ kind: AuditEntryKind) -> String {
         switch kind {
-        case .action: return "Action"
-        case .observation: return "Observation"
-        case .other: return "Task or setting"
+        case .action: return String(localized: "Action")
+        case .observation: return String(localized: "Observation")
+        case .other: return String(localized: "Task or setting")
         }
     }
 
     private static func kindHelp(_ kind: AuditEntryKind) -> String {
         switch kind {
-        case .action: return "Action: changed an app or a page"
-        case .observation: return "Observation: only read"
-        case .other: return "Task or setting change"
+        case .action: return String(localized: "Action: changed an app or a page")
+        case .observation: return String(localized: "Observation: only read")
+        case .other: return String(localized: "Task or setting change")
         }
     }
 }
@@ -959,12 +1001,12 @@ struct AuditLogSettingsGroup: View {
     @State private var pendingRetention: Int?
 
     var body: some View {
-        SettingsGroup(title: "History") {
+        SettingsGroup(title: String(localized: "History")) {
             EmptyView()
         } content: {
             row(
-                title: "Keep history",
-                subtitle: "Every observation and action, one file per day in ~/Library/Application Support/UseMac/audit."
+                title: String(localized: "Keep history"),
+                subtitle: String(localized: "Every observation and action, one file per day in ~/Library/Application Support/UseMac/audit.")
             ) {
                 Menu {
                     ForEach(AuditLogSettings.retentionChoices, id: \.self) { days in
@@ -991,20 +1033,23 @@ struct AuditLogSettingsGroup: View {
             InsetDivider(leading: 18)
 
             row(
-                title: "Record typed text",
+                title: String(localized: "Record typed text"),
                 subtitle: recordsTypedText
-                    ? "On: typed text, set values and page scripts are saved in the history as written."
-                    : "Off: typed text, set values and page scripts are saved only as their length."
+                    ? String(localized: "On: typed text, set values and page scripts are saved in the history as written.")
+                    : String(localized: "Off: typed text, set values and page scripts are saved only as their length.")
             ) {
                 CodexToggle(
                     isOn: Binding(get: { recordsTypedText }, set: { setRecordsTypedText($0) }),
-                    accessibilityLabel: "Record typed text"
+                    accessibilityLabel: String(localized: "Record typed text")
                 )
             }
 
             InsetDivider(leading: 18)
 
-            row(title: "Audit log", subtitle: "Filter by agent, app and result, or export it as JSON Lines or CSV.") {
+            row(
+                title: String(localized: "Audit log"),
+                subtitle: String(localized: "Filter by agent, app and result, or export it as JSON Lines or CSV.")
+            ) {
                 HStack(spacing: 8) {
                     Button("Show in Finder") { revealInFinder() }
                         .buttonStyle(SubtleOutlineButtonStyle())

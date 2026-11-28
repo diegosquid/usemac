@@ -159,6 +159,8 @@ final class ApprovalPromptController {
     private let dock: HUDPromptDock
     private let panel = ApprovalPromptPanel()
     private let model = ApprovalPromptModel()
+    /// A reminder in Notification Center; it never answers the prompt.
+    private let notifier = ApprovalNotifier.shared
 
     init(appState: AppState, dock: HUDPromptDock) {
         self.appState = appState
@@ -167,13 +169,19 @@ final class ApprovalPromptController {
         let rawTimeout = UserDefaults.standard.object(forKey: ApprovalTiming.timeoutDefaultsKey) as? Int
         broker.timeoutSeconds = ApprovalTiming.clampedTimeoutSeconds(rawTimeout)
 
+        let notifier = notifier
         panel.contentView = NSHostingView(rootView: ApprovalPromptView(model: model, arming: panel.arming) {
             promptId, decision, click in
-            broker.decide(promptId: promptId, decision: decision, click: click.click)
+            if broker.decide(promptId: promptId, decision: decision, click: click.click) {
+                notifier.promptAnswered(promptId: promptId)
+            }
         })
         panel.onIgnoredInput = { [weak self] sourcePid in
             guard let self, let prompt = self.model.prompt else { return }
             self.appState.engine.noteIgnoredApprovalInput(promptId: prompt.id, sourcePid: sourcePid)
+        }
+        notifier.onShowPrompt = { [weak self] in
+            self?.refresh()
         }
         broker.onChange = { [weak self] in
             Task { @MainActor [weak self] in self?.refresh() }
@@ -187,6 +195,7 @@ final class ApprovalPromptController {
         panel.promptId = prompt?.id
         model.prompt = prompt
         dock.update(panel, id: "approval", visible: prompt != nil)
+        notifier.promptChanged(to: prompt)
     }
 }
 

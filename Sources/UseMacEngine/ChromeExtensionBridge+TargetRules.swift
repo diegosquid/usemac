@@ -21,6 +21,18 @@ extension ChromeExtensionBridge {
         )
     }
 
+    /// The refusal when the user denied the browser a profile runs in: Google Chrome, which blocks every profile
+    /// (`blocksBrowser`, as always), or that profile's own browser (`blocksBrowserApp`). Nil when neither is denied.
+    static func browserRefusalMessage(browser: NativeBrowserSiteRules.ChromiumBrowser, rules: TargetRules) -> String? {
+        if rules.blocksBrowser { return TargetRules.blockedBrowserMessage }
+        return rules.blocksBrowserApp(bundleId: browser.bundleId) ? TargetRules.blockedAppMessage(browser.appName) : nil
+    }
+
+    /// The same for the profile `profile` picks, matched as for browser commands.
+    func browserRefusalMessage(profile: String?, rules: TargetRules) -> String? {
+        Self.browserRefusalMessage(browser: self.browser(forProfile: profile), rules: rules)
+    }
+
     static func targetReadOnlyResponse(_ message: String, tabId: Int? = nil, profileName: String? = nil) -> BridgeResponse {
         BridgeResponse(
             ok: false,
@@ -36,8 +48,8 @@ extension ChromeExtensionBridge {
         profile: String?, tabId: Int?, url: String? = nil, checksTab: Bool = true, isMutating: Bool = false
     ) async -> BridgeResponse? {
         let rules = TargetRulesStore.shared.rules
-        if rules.blocksBrowser {
-            return Self.targetBlockedResponse(TargetRules.blockedBrowserMessage)
+        if let message = browserRefusalMessage(profile: profile, rules: rules) {
+            return Self.targetBlockedResponse(message)
         }
         if let url, rules.blocksURL(url) {
             return Self.targetBlockedResponse(TargetRules.blockedSiteMessage(host: TargetRules.host(ofURL: url)))
@@ -87,12 +99,13 @@ extension ChromeExtensionBridge {
     ) async -> GovernedSiteDecision {
         let rules = TargetRulesStore.shared.rules
         var result = GovernedSiteDecision(tabId: tabId, profile: profile)
-        guard rules.hasGovernedSiteRules else { return result }
-        if rules.blocksBrowser {
+        // Before the site-rules guard: denying a profile's browser blocks it even when no site rule is set.
+        if let message = browserRefusalMessage(profile: profile, rules: rules) {
             result.policy = .block
-            result.failure = Self.targetBlockedResponse(TargetRules.blockedBrowserMessage, tabId: tabId, profileName: profile)
+            result.failure = Self.targetBlockedResponse(message, tabId: tabId, profileName: profile)
             return result
         }
+        guard rules.hasGovernedSiteRules else { return result }
 
         func consider(_ url: String) {
             let policy = rules.effectiveSitePolicy(url: url)
@@ -211,10 +224,14 @@ extension ChromeExtensionBridge {
         return usemacTabs.first(where: { $0.active }) ?? usemacTabs.last
     }
 
-    /// The refusal that replaces a result whose page is on a blocked site, or nil to pass it on.
-    static func targetRulesResultRefusal(url: String?, tabId: Int?, profileName: String?, rules: TargetRules) -> BridgeResponse? {
-        if rules.blocksBrowser {
-            return targetBlockedResponse(TargetRules.blockedBrowserMessage, tabId: tabId, profileName: profileName)
+    /// The refusal that replaces a result whose page is on a blocked site, or that came from a profile whose
+    /// browser is denied, or nil to pass it on.
+    static func targetRulesResultRefusal(
+        url: String?, tabId: Int?, profileName: String?, rules: TargetRules,
+        browser: NativeBrowserSiteRules.ChromiumBrowser = NativeBrowserSiteRules.googleChrome
+    ) -> BridgeResponse? {
+        if let message = browserRefusalMessage(browser: browser, rules: rules) {
+            return targetBlockedResponse(message, tabId: tabId, profileName: profileName)
         }
         guard rules.blocksURL(url) else { return nil }
         return targetBlockedResponse(TargetRules.blockedSiteMessage(host: nil, afterResult: true), tabId: tabId, profileName: profileName)
@@ -258,17 +275,22 @@ extension ChromeExtensionBridge {
         return safe
     }
 
-    /// True when a stream frame (or cached frame) shows a page the rules block.
-    static func targetRulesBlockFrame(url: String?) -> Bool {
+    /// True when a stream frame (or cached frame) shows a page the rules block, or comes from a denied browser.
+    static func targetRulesBlockFrame(
+        url: String?, browser: NativeBrowserSiteRules.ChromiumBrowser = NativeBrowserSiteRules.googleChrome
+    ) -> Bool {
         let rules = TargetRulesStore.shared.rules
-        return rules.blocksBrowser || rules.blocksURL(url)
+        return browserRefusalMessage(browser: browser, rules: rules) != nil || rules.blocksURL(url)
     }
 
-    /// A tab list without the tabs on blocked sites (TARGET_BLOCKED when Chrome itself is denied).
-    static func hidingBlockedTabs(_ response: BridgeResponse) -> BridgeResponse {
+    /// A tab list without the tabs on blocked sites (TARGET_BLOCKED when Chrome itself, or the profile's browser,
+    /// is denied).
+    static func hidingBlockedTabs(
+        _ response: BridgeResponse, browser: NativeBrowserSiteRules.ChromiumBrowser = NativeBrowserSiteRules.googleChrome
+    ) -> BridgeResponse {
         let rules = TargetRulesStore.shared.rules
-        if rules.blocksBrowser {
-            return targetBlockedResponse(TargetRules.blockedBrowserMessage, profileName: response.profileName)
+        if let message = browserRefusalMessage(browser: browser, rules: rules) {
+            return targetBlockedResponse(message, profileName: response.profileName)
         }
         guard let tabs = response.tabs else { return response }
         let visible = rules.visibleTabs(tabs)

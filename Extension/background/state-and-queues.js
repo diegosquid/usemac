@@ -66,6 +66,7 @@ const state = {
   profileInitialized: false,
   userCancelledTabs: new Set(),
   recorder: null,
+  appBrowser: null, // { name, bundleId } from the app's `ready` (browserFromApp)
   tabSessions: new Map(), // tabId -> session
   tabQueues: new Map(), // tabId -> Promise
   cancelGeneration: 0,

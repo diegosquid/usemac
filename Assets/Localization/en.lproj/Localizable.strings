@@ -1,0 +1,7 @@
+/*
+  UseMac app interface: English, the development language.
+
+  The keys in the other languages' files are the English text, so this file needs an entry only when the English
+  shown should differ from the key. It is empty on purpose, but the en.lproj folder must stay in the app: without
+  an English localization, a user whose languages are English and then Portuguese would get Portuguese.
+*/

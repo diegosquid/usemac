@@ -203,12 +203,14 @@ final class ExtensionReloadBridgeTests: XCTestCase {
 
     /// Answers `reload_extension` with `answer` (nil: no answer), then optionally closes, like chrome.runtime.reload().
     private func respond(on ws: URLSessionWebSocketTask, frames: Frames, answer: [String: Any]?, closeAfterReload: Bool) -> Task<Void, Never> {
-        Task {
+        // Only the task below reads it, and it copies it before changing it.
+        let answerHandoff = TaskHandoff(answer)
+        return Task {
             while !Task.isCancelled {
                 guard let obj = try? await receiveBridgeJSON(from: ws) else { break }
                 frames.append(obj)
                 guard (obj["command"] as? String) == "reload_extension", let id = obj["id"] as? String else { continue }
-                if var answer {
+                if var answer = answerHandoff.value {
                     answer["type"] = "response"
                     answer["id"] = id
                     try? await sendBridgeJSON(answer, on: ws)
@@ -298,13 +300,16 @@ final class ExtensionReloadBridgeTests: XCTestCase {
         XCTAssertTrue(connected)
 
         // Chrome restarts the extension with the new code, which pairs again.
+        // `connect` reads no state of the test case, and the test awaits this task. The task names the class instead
+        // of `Self`: the region checker cannot check a captured dynamic `Self`.
+        let test = TaskHandoff(self)
         let reconnect = Task { () -> URLSessionWebSocketTask? in
             let deadline = Date().addingTimeInterval(5)
             while frames.requests("reload_extension").isEmpty, Date() < deadline {
                 try? await Task.sleep(nanoseconds: 20_000_000)
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
-            return try? await self.connect(port: port, key: key, version: "0.6.0 beta 3", extensionId: Self.bundledId).0
+            return try? await test.value.connect(port: port, key: key, version: "0.6.0 beta 3", extensionId: ExtensionReloadBridgeTests.bundledId).0
         }
 
         let outcome = await bridge.reloadExtension(reconnectTimeoutSeconds: 5)

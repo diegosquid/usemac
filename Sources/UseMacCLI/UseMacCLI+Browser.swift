@@ -88,7 +88,8 @@ extension UseMacCLI {
                     let urlPart = profile.streamingUrl.map { " (\($0))" } ?? ""
                     return " | stream=tab:\(tabId)\(urlPart)"
                 } ?? ""
-                print("  • \(profile.profileName)\(emailPart) | v\(profile.extensionVersion) | tabs=\(profile.tabCount)\(streamPart)\(extensionStatusSuffix(profile))")
+                let browserPart = profile.browserName.map { " | \($0)" } ?? ""
+                print("  • \(profile.profileName)\(emailPart)\(browserPart) | v\(profile.extensionVersion) | tabs=\(profile.tabCount)\(streamPart)\(extensionStatusSuffix(profile))")
                 if let note = profile.extensionNote {
                     print("    \(note)")
                 }

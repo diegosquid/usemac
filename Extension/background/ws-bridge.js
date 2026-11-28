@@ -13,7 +13,7 @@ async function resolveProfileInfo(forceRefresh = false) {
     }
   } catch (_) {}
 
-  state.profileName = storedName || "Chrome";
+  state.profileName = storedName || defaultProfileName();
   state.profileInitialized = true;
   return { profileName: state.profileName };
 }
@@ -95,7 +95,8 @@ async function sendHello(socket = state.ws) {
     extensionInstanceId,
     profileName: state.profileName,
     clientNonce,
-    hasKey: Boolean(keyBytes)
+    hasKey: Boolean(keyBytes),
+    browser: BROWSER_FLAVOR
   });
 }
 
@@ -341,6 +342,7 @@ function connectWS(force = false) {
         state.awaitingAuthResult = false;
         state.nextReconnectAllowedAt = 0;
         state.appExtensionStatus = msg.extensionStatus && typeof msg.extensionStatus === "object" ? msg.extensionStatus : null;
+        state.appBrowser = browserFromApp(msg);
         if (Array.isArray(msg.ownedTabIds) && msg.ownedTabIds.length > 0) {
           syncOwnedTabIdsFromDaemon(msg.ownedTabIds);
         }
