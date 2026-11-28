@@ -73,12 +73,14 @@ public enum UseMacErrorGuide {
             return "The app's window changed since your last observe, so nothing ran. Observe again and use the new ids, or target the step with match."
         case "USER_ACTIVE":
             return "The user is typing or using the mouse, so the foreground burst was refused. Wait a few seconds and retry; never force it while the user is active."
+        case "SCREEN_LOCKED":
+            return "The Mac's screen is locked, so UseMac sent no real keyboard or mouse input. Use background steps (setValue, axAction, click on an element with AXPress) or the browser_* tools, or wait until the user unlocks the Mac. Never try to unlock it or type a password."
         case "ELEMENT_NOT_FOUND":
             return "No element matched. Observe again (raise maxDepth/maxElements or scroll the list), loosen the match, or check its index."
         case "WAIT_TIMEOUT":
             return "The element did not appear (or go away) in time. Observe to see the current state before retrying."
         case "RESTRICTED_PAGE":
-            return "The Chrome extension cannot script this page (Chrome Web Store or chrome://). Activate the tab with browser_open tabId + activate: true (CLI: browser open --tab <id> --activate), or open the URL with newWindow: true (CLI: --new-window). Keep the Chrome window visible on screen and use native observe/act with app \"Google Chrome\" and window. If observe shows only the toolbar or setValue reports effect: none, use act with foreground: true (CLI: --foreground) to briefly focus the pinned window, act, and restore focus."
+            return "The Chrome extension cannot script this page (Chrome Web Store or chrome://). Activate the tab with browser_open tabId + activate: true (CLI: browser open --tab <id> --activate), or open the URL with newWindow: true (CLI: --new-window). Keep the Chrome window visible on screen and use native observe/act with app \"Google Chrome\" (or the browser the message names, such as \"Brave Browser\") and window. If observe shows only the toolbar or setValue reports effect: none, use act with foreground: true (CLI: --foreground) to briefly focus the pinned window, act, and restore focus."
         case "CAPTURE_TOO_SMALL":
             return "The captured window is too small to trust (a helper strip or hidden window). Do not draw conclusions from it: observe the app instead, or make the right window visible and retry."
         case "POLICY_BLOCKED":

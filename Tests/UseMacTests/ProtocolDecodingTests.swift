@@ -61,6 +61,29 @@ final class ProtocolDecodingTests: XCTestCase {
         XCTAssertEqual(vision.mode, "ask")
     }
 
+    func testStatusFromAnOlderDaemonDecodesAsNotLocked() throws {
+        let status = DaemonStatus(
+            pid: 42,
+            socketPath: "/tmp/usemac-test.sock",
+            policy: .ask,
+            killSwitchTripped: false,
+            permissions: PermissionStatus(accessibilityGranted: true, screenRecordingGranted: false),
+            telemetry: TelemetrySummary(totalRequests: 3),
+            screenLocked: true
+        )
+        let encoded = try JSONEncoder().encode(status)
+        XCTAssertEqual(try JSONDecoder().decode(DaemonStatus.self, from: encoded), status)
+
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        XCTAssertEqual(object["screenLocked"] as? Bool, true)
+        object.removeValue(forKey: "screenLocked")
+        let old = try JSONDecoder().decode(DaemonStatus.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertFalse(old.screenLocked)
+        XCTAssertEqual(old.policy, .ask)
+        XCTAssertEqual(old.telemetry.totalRequests, 3)
+        XCTAssertNil(old.pairedApp)
+    }
+
     func testBatchWithoutStepsFails() throws {
         let data = try XCTUnwrap(#"{"app":"Notes"}"#.data(using: .utf8))
         XCTAssertThrowsError(try JSONDecoder().decode(BatchActionRequest.self, from: data))

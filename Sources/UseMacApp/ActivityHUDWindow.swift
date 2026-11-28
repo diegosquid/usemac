@@ -143,7 +143,8 @@ public final class ActivityHUDController {
     private let panel: ActivityHUDPanel
     private let hostingView: NSHostingView<ActivityHUDView>
     private var cancellables: Set<AnyCancellable> = []
-    private var screenObserver: NSObjectProtocol?
+    // nonisolated(unsafe): set on the main actor; the nonisolated deinit reads it once nothing else holds the object.
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     private var transitionGeneration: UInt64 = 0
 
     private let edgeMargin: CGFloat = 14

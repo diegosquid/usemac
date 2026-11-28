@@ -11,7 +11,8 @@ public final class PermissionManager: @unchecked Sendable {
         if !prompt {
             return AXIsProcessTrusted()
         }
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+        // The value of `kAXTrustedCheckOptionPrompt`, a C global `var` that strict concurrency won't let us read.
+        let key = "AXTrustedCheckOptionPrompt"
         let options = [key: true] as CFDictionary
         return AXIsProcessTrustedWithOptions(options)
     }

@@ -73,7 +73,8 @@ flowchart LR
 
 - **macOS 15** or later
 - **Apple Silicon** (`arm64`)
-- **Google Chrome** (120 or later) for background browser tab automation
+- **Google Chrome** (120 or later) or another Chromium browser (Brave, Microsoft Edge, Arc, Chrome Beta or Canary) for background browser tab automation
+- The app follows the system language: English and Brazilian Portuguese. Agents, the CLI and error codes always use English.
 
 ## Install
 
@@ -86,9 +87,9 @@ brew install --cask diegosquid/usemac/usemac
 
 1. **Install the app** — Run the Homebrew Cask command above or drag `UseMac.app` into `/Applications` and open it.
 2. **Grant permissions** — Enable **Accessibility** and **Screen Recording** in **UseMac → Settings → General → Permissions**.
-3. **Add & pair the Chrome extension** — In `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `/Applications/UseMac.app/Contents/Resources/chrome-extension`. If your build offers **Open Web Store** in the setup guide, you can install it there instead. Pair each Chrome profile once: open **UseMac → Settings → General → Chrome Extension**, click **Copy key**, and paste the `umk_…` key into the extension popup.
+3. **Add & pair the Chrome extension** — In `chrome://extensions` (`brave://extensions` in Brave, `edge://extensions` in Edge), enable **Developer mode**, click **Load unpacked**, and select `/Applications/UseMac.app/Contents/Resources/chrome-extension`. If your build offers **Open Web Store** in the setup guide, you can install it there instead. Pair each Chrome profile once: open **UseMac → Settings → General → Chrome Extension**, click **Copy key**, and paste the `umk_…` key into the extension popup.
    - *Updating the extension*: After a UseMac update, **Settings → Chrome Extension** flags profiles running an older copy or one loaded from another folder. For an older bundled copy, click **Reload** there, or run `usemac browser reload-extension` (socket method `browser_reload_extension`; fails with `EXTENSION_RELOAD_UNSUPPORTED` on an extension too old to reload itself, `BROWSER_BUSY` while agents are using Chrome, or `EXTENSION_RELOAD_TIMEOUT` if it doesn't reconnect). If the source is `other_folder`, load the bundled folder instead: reloading the external copy does not pick up app updates, even if the versions match.
-4. **Connect your AI agent** — Open **UseMac → Settings → Connect** and click **Connect** (or **Connect All**) under **Quick Setup** to register UseMac's MCP server and install the bundled skill in one click for Claude Code, Claude Desktop, Cursor, Codex, and Antigravity — or paste the setup prompt / run from the shell:
+4. **Connect your AI agent** — Open **UseMac → Settings → Connect** and click **Connect** (or **Connect All**) under **Quick Setup** to register UseMac's MCP server and install the bundled skill in one click for Claude Code, Claude Desktop, Cursor, Codex, Antigravity, GitHub Copilot (VS Code and Copilot CLI), Gemini CLI, Zed, and LM Studio. If a client's config isn't strict JSON (Zed's settings usually have comments), UseMac leaves it untouched and shows the entry to paste. **Disconnect** removes only UseMac's MCP entry. Or paste the setup prompt / run from the shell:
    ```bash
    /Applications/UseMac.app/Contents/Helpers/usemac install-skill
    ```
@@ -116,7 +117,7 @@ See the [Agent Guide](.agents/AGENTS.md#3-unix-socket-ndjson) for schemas and ex
 
 ### MCP (`stdio`)
 
-Register the bundled helper binary under the `"usemac"` key in your MCP client configuration (Claude Code, Cursor, Codex, Antigravity, Claude Desktop):
+Register the bundled helper binary under the `"usemac"` key in your MCP client configuration (Claude Code, Cursor, Codex, Antigravity, Claude Desktop, Gemini CLI, LM Studio; Zed uses `"context_servers"` and GitHub Copilot adds `"type": "stdio"`):
 
 ```json
 {
@@ -173,7 +174,7 @@ Failed requests return an error `code`, a `message`, and an optional `hint` when
 | :--- | :--- |
 | **Stop and tell the user** *(safety rule, approval, or daemon closed)* | `POLICY_BLOCKED`, `POLICY_LOCKED`, `APPROVAL_DENIED`, `APPROVAL_TIMEOUT`, `TARGET_BLOCKED`, `URL_BLOCKED`, `UPLOAD_BLOCKED`, `SELF_TARGET_BLOCKED`, `IMAGE_PATH_BLOCKED`, `DEBUG_CAPTURE_OFF`, `DAEMON_REQUIRED` |
 | **Screen changed or check failed** *(observe again)* | `STALE_SNAPSHOT`, `ELEMENT_NOT_FOUND`, `WAIT_TIMEOUT`, `ASSERTION_FAILED`, `FORM_FILL_FAILED`, `MENU_NOT_FOUND`, `SKILL_NOT_FOUND` |
-| **App in background, user active, or target leased** | `TARGET_NOT_FRONTMOST`, `USER_ACTIVE`, `TARGET_BUSY` |
+| **App in background, user active, target leased, or screen locked** | `TARGET_NOT_FRONTMOST`, `USER_ACTIVE`, `TARGET_BUSY`, `SCREEN_LOCKED` |
 | **Wrong route** *(switch to native observe / hybrid Chrome flow)* | `RESTRICTED_PAGE`, `CAPTURE_TOO_SMALL` |
 | **Chrome extension** | `EXTENSION_NOT_CONNECTED`, `EXTENSION_NOT_PAIRED`, `EXTENSION_TIMEOUT`, `EXTENSION_RELOAD_UNSUPPORTED`, `EXTENSION_RELOAD_TIMEOUT`, `BROWSER_BUSY`, `NO_USEMAC_TAB`, `CANCELLED`, `WINDOW_ERROR`, `EVAL_ERROR` |
 | **Apps, permissions & captures** | `APP_NOT_FOUND`, `PERMISSION_DENIED`, `CAPTURE_FAILED`, `UPLOAD_FAILED`, `NO_IMAGE_SOURCE` |
@@ -199,7 +200,7 @@ UseMac starts in **Autonomous** until you choose another mode in **Settings → 
 
 - **Global Kill Switch (`⇧⌘⎋`)**: Immediately halts all automation (including reads) and cancels any in-progress Chrome batch. While **Kill Switch** or **Paused** is active, only `ping`, `status`, `audit_log`, `browser_status`, `vision_status`, `task_start`, and `task_complete` respond; everything else returns `POLICY_BLOCKED`. `report_prepare` also works while **Paused** (it only opens UseMac's own review window), but not with the Kill Switch on.
 - **One-way socket policy & tamper-evident seal**: `set_policy` over the socket can only keep or tighten the execution mode; relaxing it returns `POLICY_LOCKED` (only the app UI can relax it). Execution mode, Kill Switch state, Debug capture, app and site rules, and Record typed text are sealed with a key in your login Keychain — if modified outside UseMac, UseMac relaunches **Paused** with default rules, Debug capture off, and Record typed text off until you resume.
-- **Ask prompts answer only to physical input**: Only a real click from your Mac's mouse or trackpad answers an Ask prompt. Clicks posted by any process (another agent, Screen Sharing, Universal Control, Voice Control) and Accessibility actions are ignored, there is no RPC/MCP tool for it, and every answer or ignored click is logged. One prompt shows at a time; others queue.
+- **Ask prompts answer only to physical input**: Only a real click from your Mac's mouse or trackpad answers an Ask prompt. Clicks posted by any process (another agent, Screen Sharing, Universal Control, Voice Control) and Accessibility actions are ignored, there is no RPC/MCP tool for it, and every answer or ignored click is logged. One prompt shows at a time; others queue. While a prompt waits, a macOS notification tells you which agent is asking and where to answer; it can't answer the prompt itself, and you can turn it off in **Settings → General → Safety**.
 - **Blocked by default**:
   - **URLs**: `browser_open`, `browser_batch`, and `openURL`/`navigate` accept only `http://`, `https://`, and `about:blank` (scheme-less URLs default to `https://`; everything else returns `URL_BLOCKED`).
   - **Sensitive file uploads**: `uploadFile` blocks `~/.ssh`, `~/.aws`, `~/.gnupg`, Keychains, `.env` files, browser and password-manager folders in `~/Library`, shell histories, and secret/key extensions (`.pem`, `.pfx`, `.p8`, `.kdbx`, `.ovpn`, `.jks`, `.keystore`, `.tfstate`), returning `UPLOAD_BLOCKED`.
@@ -208,6 +209,8 @@ UseMac starts in **Autonomous** until you choose another mode in **Settings → 
   - **Local Apple Vision OCR paths**: `vision_query.imagePath` only accepts files inside your user temporary directory or `/tmp` (`IMAGE_PATH_BLOCKED` otherwise). OCR runs 100% locally via macOS Vision (`VNRecognizeTextRequest`) on the Apple Neural Engine with zero external downloads or background Python workers.
   - **Temporary captures**: Screenshots are saved to a private folder inside your user temporary directory and automatically pruned after 30 minutes.
 - **App and site rules** (**Settings → General → App and site rules**): Configure per-app (by bundle ID) and per-site (by host) **Allow**, **Ask**, **Read-only**, or **Block** policies (precedence: **Block > Read-only > Ask > Allow**), or switch to **Allow only listed**. Keychain Access, Passwords, 1Password, Bitwarden, KeePassXC, Dashlane, and their web vaults are blocked by default. **Read-only** apps and sites permit observations, screenshots, menu search, read-only extracts, and scrolling while refusing mutations with `POLICY_BLOCKED`; **Ask** apps and sites hold mutating requests for your physical click in the HUD even in **Autonomous** mode. Site rules also apply when an agent uses native Accessibility, screenshots or Vision on a Chromium window. If rules are active and UseMac cannot confirm the site's identity, it denies access with `TARGET_BLOCKED`. Only you can edit the rules in the app.
+- **Locked screen**: While your Mac's screen is locked, steps that need real keyboard or mouse input and foreground bursts return `SCREEN_LOCKED` before anything is sent, so nothing an agent types can reach the password field. Background steps and the Chrome tools keep working, and `status` reports `screenLocked`.
+- **Browsers in the rules**: Blocking a browser's bundle ID (for example `com.brave.Browser`) also blocks the browser tools on the profiles paired in it, and blocking Google Chrome blocks them in every browser; UseMac can't always tell Chrome's Beta, Dev and Canary builds, Arc or Chromium apart from Google Chrome, so the reliable way to keep agents out of a browser is not to pair the extension there.
 - **Restricted Chrome pages:** UseMac can fall back to native Accessibility on pages like the Chrome Web Store. Keep the target window visible; some steps need an opt-in foreground burst. A border marks the window while the native fallback is active. On ordinary controlled tabs, typing or clicking in the page pauses the agent there until you choose **Resume**.
 - **Chrome pairing & tab isolation**: Each Chrome profile must be paired once with the local `umk_…` key (unpaired requests return `EXTENSION_NOT_PAIRED`, and the key is never exposed via RPC, MCP, or CLI). Without an explicit `tabId`, browser calls target only the task's own last tab (when carrying a `taskId`), the last UseMac tab, or a tab in the `UseMac` tab group (`NO_USEMAC_TAB` otherwise).
 - **Multi-agent leases & FIFO queue**: `task_start` (or piggybacked `taskStart`) returns a `taskId` carried on later requests (top-level `taskId`, CLI `--task`/`USEMAC_TASK`, automatic over MCP). A task's requests without `tabId` stay in its own tabs, and `task_complete` closes only tabs opened by that task and returns a `taskSummary`. Windows and tabs a task acts in are leased until completion: another task's action there returns `TARGET_BUSY` (CLI exit code 6) unless `waitForLeaseMs` (`0`–`30000`, CLI `--wait-for-lease <ms>`) is set to wait in a FIFO queue; reads never block and un-scoped requests are never refused. Live preview cards display each task's `agent` name.
@@ -301,6 +304,7 @@ node --test Tests/ExtensionTests/*.test.mjs
 
 - [Agent Guide](.agents/AGENTS.md) — Complete setup, Unix socket, MCP, CLI, and reliability reference
 - [Agent Skill](.agents/skills/usemac/SKILL.md) — Compact ≤ 5.5 KB core skill installed by `usemac install-skill` (full spec in [references/REFERENCE.md](.agents/skills/usemac/references/REFERENCE.md))
+- [Compatibility Policy](docs/COMPATIBILITY.md) — Protocol version, capabilities, what stays stable, and the legacy MCP tool names
 - [Chrome Extension Bridge Protocol](docs/BRIDGE-PROTOCOL.md) — WebSocket + CDP bridge specification
 - [Live Smoke Run](docs/SMOKE.md) — Pre-release live check via `scripts/smoke.sh`
 - [Chrome Web Store Release](docs/CHROME-WEB-STORE.md) — Store ID (`USEMAC_CHROME_EXTENSION_ID`), packaging, and submission

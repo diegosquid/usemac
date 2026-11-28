@@ -77,7 +77,7 @@ public final class SetupGuideWindowController: NSObject, NSWindowDelegate {
                 backing: .buffered,
                 defer: false
             )
-            win.title = "Welcome to UseMac"
+            win.title = String(localized: "Welcome to UseMac")
             win.titlebarAppearsTransparent = true
             win.titleVisibility = .hidden
             win.isMovableByWindowBackground = true
@@ -288,18 +288,18 @@ public struct SetupGuideView: View {
             VStack(alignment: .leading, spacing: 18) {
                 SetupFeatureRow(
                     symbol: "macwindow.on.rectangle",
-                    title: "Works in the background",
-                    detail: "Agents click and type in other apps without taking over your screen."
+                    title: String(localized: "Works in the background"),
+                    detail: String(localized: "Agents click and type in other apps without taking over your screen.")
                 )
                 SetupFeatureRow(
                     symbol: "eye",
-                    title: "Always visible",
-                    detail: "A small live preview shows what the agent is doing, as it happens."
+                    title: String(localized: "Always visible"),
+                    detail: String(localized: "A small live preview shows what the agent is doing, as it happens.")
                 )
                 SetupFeatureRow(
                     symbol: "hand.raised",
-                    title: "You stay in charge",
-                    detail: "Choose what agents may do, and stop them all with ⇧⌘⎋."
+                    title: String(localized: "You stay in charge"),
+                    detail: String(localized: "Choose what agents may do, and stop them all with ⇧⌘⎋.")
                 )
             }
             .frame(width: 470, alignment: .leading)
@@ -322,15 +322,15 @@ public struct SetupGuideView: View {
         return VStack(spacing: 28) {
             stepHeader(
                 symbol: "lock.shield",
-                title: "Give UseMac access",
-                subtitle: "macOS asks you to allow these once. You can change them anytime in System Settings."
+                title: String(localized: "Give UseMac access"),
+                subtitle: String(localized: "macOS asks you to allow these once. You can change them anytime in System Settings.")
             )
 
             VStack(spacing: 0) {
                 SetupRow(
                     leading: { SetupSymbolTile(symbol: "accessibility") },
-                    title: "Accessibility",
-                    detail: "Lets agents read buttons and fields, and click or type in the background."
+                    title: String(localized: "Accessibility"),
+                    detail: String(localized: "Lets agents read buttons and fields, and click or type in the background.")
                 ) {
                     permissionControl(granted: perms.accessibilityGranted) {
                         appState.triggerPermissionFlow(for: .accessibility, prompt: true)
@@ -339,8 +339,8 @@ public struct SetupGuideView: View {
                 InsetDivider(leading: 64)
                 SetupRow(
                     leading: { SetupSymbolTile(symbol: "rectangle.dashed.badge.record") },
-                    title: "Screen Recording",
-                    detail: "Lets agents take screenshots, run instant on-device Apple Vision OCR, and shows you a live preview while they work."
+                    title: String(localized: "Screen Recording"),
+                    detail: String(localized: "Lets agents take screenshots, run instant on-device Apple Vision OCR, and shows you a live preview while they work.")
                 ) {
                     permissionControl(granted: perms.screenRecordingGranted) {
                         appState.triggerPermissionFlow(for: .screenRecording, prompt: true)
@@ -369,7 +369,7 @@ public struct SetupGuideView: View {
     @ViewBuilder
     private func permissionControl(granted: Bool, action: @escaping () -> Void) -> some View {
         if granted {
-            SetupGrantedPill(label: "Allowed")
+            SetupGrantedPill(label: String(localized: "Allowed"))
         } else {
             Button("Allow", action: action)
                 .buttonStyle(PrimaryInkButtonStyle())
@@ -387,16 +387,16 @@ public struct SetupGuideView: View {
         return VStack(spacing: 26) {
             stepHeader(
                 symbol: "globe",
-                title: "Connect Chrome",
-                subtitle: "Optional. Lets agents work in your signed-in Chrome tabs, inside their own UseMac tab group."
+                title: String(localized: "Connect Chrome"),
+                subtitle: String(localized: "Optional. Lets agents work in your signed-in Chrome tabs, inside their own UseMac tab group.")
             )
 
             VStack(spacing: 0) {
                 if useStore {
                     SetupRow(
                         leading: { SetupNumberBadge(number: 1) },
-                        title: "Add from Chrome Web Store",
-                        detail: "Opens UseMac Browser Bridge in the Chrome Web Store. Click Add to Chrome."
+                        title: String(localized: "Add from Chrome Web Store"),
+                        detail: String(localized: "Opens UseMac Browser Bridge in the Chrome Web Store. Click Add to Chrome.")
                     ) {
                         Button("Open Web Store") { appState.installPublishedChromeExtension() }
                             .buttonStyle(SubtleOutlineButtonStyle())
@@ -404,17 +404,17 @@ public struct SetupGuideView: View {
                 } else {
                     SetupRow(
                         leading: { SetupNumberBadge(number: 1) },
-                        title: "Open the extensions page",
-                        detail: "In Chrome, turn on Developer mode at the top right."
+                        title: String(localized: "Open the extensions page"),
+                        detail: String(localized: "In Chrome, turn on Developer mode at the top right. In Brave or Edge, open brave://extensions or edge://extensions and turn it on there.")
                     ) {
-                        Button("Open Chrome") { appState.openChromeExtensionsPage() }
+                        Button(setupBrowserButtonTitle) { appState.openChromeExtensionsPage() }
                             .buttonStyle(SubtleOutlineButtonStyle())
                     }
                     InsetDivider(leading: 64)
                     SetupRow(
                         leading: { SetupNumberBadge(number: 2) },
-                        title: "Load the UseMac extension",
-                        detail: "Click Load unpacked, press ⌘⇧G, paste the path and click Select."
+                        title: String(localized: "Load the UseMac extension"),
+                        detail: String(localized: "Click Load unpacked, press ⌘⇧G, paste the path and click Select.")
                     ) {
                         Button(copiedKey == "path" ? "Copied" : "Copy Path") {
                             if appState.copyChromeExtensionPath() {
@@ -427,8 +427,8 @@ public struct SetupGuideView: View {
                 InsetDivider(leading: 64)
                 SetupRow(
                     leading: { SetupNumberBadge(number: useStore ? 2 : 3) },
-                    title: "Pair it with this Mac",
-                    detail: "Open the extension popup and paste the pairing key."
+                    title: String(localized: "Pair it with this Mac"),
+                    detail: String(localized: "Open the extension popup and paste the pairing key.")
                 ) {
                     Button(copiedKey == "pairing" ? "Copied" : "Copy Key") {
                         if appState.copyBridgePairingKey() {
@@ -456,14 +456,20 @@ public struct SetupGuideView: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// "Open Chrome", or the browser the button opens when Google Chrome is not installed.
+    private var setupBrowserButtonTitle: String {
+        let browser = appState.setupBrowser
+        return browser == NativeBrowserSiteRules.googleChrome ? "Open Chrome" : "Open \(browser.appName)"
+    }
+
     @ViewBuilder
     private var chromeStatusLine: some View {
         if let profile = appState.connectedBrowserProfiles.first {
-            SetupStatusLine(kind: .success, text: "Connected to Chrome profile “\(profile.profileName)”")
+            SetupStatusLine(kind: .success, text: String(localized: "Connected to \(profile.browserLabel) profile “\(profile.profileName)”"))
         } else if let pending = appState.pendingBrowserPairings.first {
-            SetupStatusLine(kind: .attention, text: "“\(pending)” is waiting for the pairing key")
+            SetupStatusLine(kind: .attention, text: String(localized: "“\(pending)” is waiting for the pairing key"))
         } else {
-            SetupStatusLine(kind: .waiting, text: "Waiting for the extension…")
+            SetupStatusLine(kind: .waiting, text: String(localized: "Waiting for the extension…"))
         }
     }
 
@@ -475,8 +481,8 @@ public struct SetupGuideView: View {
         return VStack(spacing: 22) {
             stepHeader(
                 symbol: "sparkles",
-                title: "Connect your AI agent",
-                subtitle: "Paste this setup prompt into your agent. It installs the UseMac skill and checks the connection."
+                title: String(localized: "Connect your AI agent"),
+                subtitle: String(localized: "Paste this setup prompt into your agent. It installs the UseMac skill and checks the connection.")
             )
 
             CodexSegmentedControl(
@@ -529,9 +535,9 @@ public struct SetupGuideView: View {
             .frame(width: 540)
 
             if appState.hasEverConnectedAgent {
-                SetupStatusLine(kind: .success, text: "An agent has connected to UseMac")
+                SetupStatusLine(kind: .success, text: String(localized: "An agent has connected to UseMac"))
             } else {
-                SetupStatusLine(kind: .waiting, text: "Waiting for your agent to connect…")
+                SetupStatusLine(kind: .waiting, text: String(localized: "Waiting for your agent to connect…"))
             }
         }
         .frame(maxWidth: .infinity)
@@ -563,7 +569,7 @@ public struct SetupGuideView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("What agents may do")
                                 .font(.system(size: 13.5, weight: .medium))
-                            Text(ExecutionModeChoices.summary(appState.status.policy))
+                            Text(localizedEngineText(ExecutionModeChoices.summary(appState.status.policy)))
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                         }
@@ -583,16 +589,16 @@ public struct SetupGuideView: View {
                 InsetDivider(leading: 64)
                 SetupRow(
                     leading: { SetupSymbolTile(symbol: "stop.circle") },
-                    title: "Stop every agent",
-                    detail: "Works from any app. Resume from the menu bar."
+                    title: String(localized: "Stop every agent"),
+                    detail: String(localized: "Works from any app. Resume from the menu bar.")
                 ) {
                     ShortcutText("⇧⌘⎋").fixedSize()
                 }
                 InsetDivider(leading: 64)
                 SetupRow(
                     leading: { SetupSymbolTile(symbol: "pip") },
-                    title: "Show or hide the live preview",
-                    detail: "You can turn this shortcut off in Settings."
+                    title: String(localized: "Show or hide the live preview"),
+                    detail: String(localized: "You can turn this shortcut off in Settings.")
                 ) {
                     ShortcutText("⌥Space").fixedSize()
                 }
@@ -648,11 +654,11 @@ public struct SetupGuideView: View {
     private var primaryLabel: String {
         switch step {
         case .welcome:
-            return "Get Started"
+            return String(localized: "Get Started")
         case .permissions, .chrome, .agent:
-            return "Continue"
+            return String(localized: "Continue")
         case .ready:
-            return "Start Using UseMac"
+            return String(localized: "Start Using UseMac")
         }
     }
 
@@ -665,7 +671,7 @@ public struct SetupGuideView: View {
 
     private var skipLabel: String? {
         switch step {
-        case .permissions where !bothPermissionsGranted: return "Skip for Now"
+        case .permissions where !bothPermissionsGranted: return String(localized: "Skip for Now")
         default: return nil
         }
     }
@@ -703,7 +709,7 @@ enum SetupAgentChoice: String, CaseIterable, Hashable {
         case .claudeCode: return "Claude Code"
         case .codex: return "Codex"
         case .cursor: return "Cursor"
-        case .other: return "Other (MCP)"
+        case .other: return String(localized: "Other (MCP)")
         }
     }
 

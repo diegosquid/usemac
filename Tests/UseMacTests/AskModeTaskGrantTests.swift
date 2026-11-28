@@ -32,7 +32,8 @@ final class AskModeTaskGrantTests: XCTestCase {
         let started = await service.handle(RPCRequest(method: .taskStart, taskStart: TaskStartParams(summary: "ask grant")))
         let taskId = try XCTUnwrap(started.taskId)
 
-        async let first = service.handle(eval(taskId: taskId))
+        let firstRequest = eval(taskId: taskId)
+        async let first = service.handle(firstRequest)
         guard let shown = await prompt(broker) else { return XCTFail("no prompt") }
         XCTAssertEqual(shown.taskId, taskId)
         XCTAssertTrue(shown.canAllowForTask)

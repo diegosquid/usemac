@@ -29,8 +29,9 @@ public final class AgentOverlayPanel: NSPanel {
 public final class AgentOverlayCoordinator {
     private let appState: AppState
     private var panels: [AgentOverlayPanel] = []
-    private var screenObserver: NSObjectProtocol?
-    private var activeSpaceObserver: NSObjectProtocol?
+    // nonisolated(unsafe): set on the main actor; the nonisolated deinit reads them once nothing else holds the object.
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var activeSpaceObserver: NSObjectProtocol?
 
     public init(appState: AppState) {
         self.appState = appState
@@ -147,7 +148,7 @@ public struct AgentOverlayView: View {
         let localX = rect.x - Double(screenFrame.origin.x)
         let localY = rect.y - screenCGTopY
         let blue = Color(red: 0.102, green: 0.451, blue: 0.910)
-        let label = "UseMac is controlling this window"
+        let label = String(localized: "UseMac is controlling this window")
         let pillText = state.step.flatMap { $0.isEmpty ? nil : "\(label) · \($0)" } ?? label
 
         return RoundedRectangle(cornerRadius: 10, style: .continuous)

@@ -29,8 +29,11 @@ final class ApprovalPromptController {
     private let panel: ApprovalPromptPanel
     private let model = ApprovalPromptModel()
     private let hostingView: NSHostingView<ApprovalPromptView>
+    /// A reminder in Notification Center; it never answers the prompt.
+    private let notifier = ApprovalNotifier.shared
     private var cancellables: Set<AnyCancellable> = []
-    private var screenObserver: NSObjectProtocol?
+    // nonisolated(unsafe): set on the main actor; the nonisolated deinit reads it once nothing else holds the object.
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
 
     private let width: CGFloat = 316
     private let gap: CGFloat = 8
@@ -45,8 +48,11 @@ final class ApprovalPromptController {
         let rawTimeout = UserDefaults.standard.object(forKey: ApprovalTiming.timeoutDefaultsKey) as? Int
         broker.timeoutSeconds = ApprovalTiming.clampedTimeoutSeconds(rawTimeout)
 
+        let notifier = ApprovalNotifier.shared
         let view = ApprovalPromptView(model: model) { [weak appState] promptId, decision, click in
-            appState?.engine.approvals.decide(promptId: promptId, decision: decision, click: click)
+            if appState?.engine.approvals.decide(promptId: promptId, decision: decision, click: click) == true {
+                notifier.promptAnswered(promptId: promptId)
+            }
         }
         self.hostingView = NSHostingView(rootView: view)
         hostingView.wantsLayer = true
@@ -56,6 +62,10 @@ final class ApprovalPromptController {
         panel.onIgnoredInput = { [weak self] sourcePid in
             guard let self, let prompt = self.model.prompt else { return }
             self.appState.engine.noteIgnoredApprovalInput(promptId: prompt.id, sourcePid: sourcePid)
+        }
+
+        notifier.onShowPrompt = { [weak self] in
+            self?.refresh()
         }
 
         broker.onChange = { [weak self] in
@@ -104,6 +114,7 @@ final class ApprovalPromptController {
         } else {
             show()
         }
+        notifier.promptChanged(to: prompt)
     }
 
     private func show() {

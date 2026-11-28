@@ -4,8 +4,10 @@ import UseMacEngine
 
 struct AgentConnectSetupGroup: View {
     @ObservedObject var appState: AppState
+    @Environment(\.colorScheme) private var colorScheme
     @State private var statuses: [AgentClientStatus] = []
     @State private var feedback: [AgentClientID: Feedback] = [:]
+    @State private var copiedClient: AgentClientID?
 
     private let configurator = AgentClientConfigurator()
 
@@ -30,12 +32,16 @@ struct AgentConnectSetupGroup: View {
 
     var body: some View {
         let installed = statuses.filter(\.isInstalled)
-        let pending = installed.filter { $0.state != .configured }
+        // A config UseMac won't rewrite (JSON with comments, for example) needs the user's paste, not a click.
+        let pending = installed.filter { $0.state != .configured && $0.manualSetup == nil }
         let otherClients = statuses.filter { !$0.isInstalled }
 
-        SettingsGroup(title: "Quick Setup") {
+        SettingsGroup(title: String(localized: "Quick Setup")) {
             if pending.count >= 2 {
-                AgentSetupClickButton(title: "Connect All", accessibilityTitle: "Connect all detected clients") { click in
+                AgentSetupClickButton(
+                    title: String(localized: "Connect All"),
+                    accessibilityTitle: String(localized: "Connect all detected clients")
+                ) { click in
                     connectAll(pending: pending, confirmedBy: click)
                 }
             }
@@ -79,7 +85,7 @@ struct AgentConnectSetupGroup: View {
     }
 
     private func clientRow(_ status: AgentClientStatus) -> some View {
-        let action = status.state == .needsUpdate ? "Update" : "Connect"
+        let action = status.state == .needsUpdate ? String(localized: "Update") : String(localized: "Connect")
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -94,8 +100,17 @@ struct AgentConnectSetupGroup: View {
                 Spacer(minLength: 8)
 
                 if status.state == .configured {
-                    StatusDot(color: UseMacTheme.statusGreen, label: "Configured")
+                    StatusDot(color: UseMacTheme.statusGreen, label: String(localized: "Configured"))
                         .help(status.detail)
+                    AgentSetupClickButton(
+                        title: String(localized: "Disconnect"),
+                        accessibilityTitle: String(localized: "Disconnect \(status.client.rawValue)")
+                    ) { click in
+                        disconnect(status.client, confirmedBy: click)
+                    }
+                    .help("Remove the UseMac MCP server from this client. The skill files stay installed.")
+                } else if let snippet = status.manualSetup {
+                    copySnippetButton(snippet, for: status.client)
                 } else {
                     AgentSetupClickButton(title: action, accessibilityTitle: "\(action) \(status.client.rawValue)") { click in
                         connect(status.client, confirmedBy: click)
@@ -103,6 +118,23 @@ struct AgentConnectSetupGroup: View {
                     .id(action)
                     .help(status.detail)
                 }
+            }
+
+            if let snippet = status.manualSetup {
+                Text(status.detail)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(snippet)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(UseMacTheme.codeBackground(colorScheme))
+                    )
             }
 
             if let notice = feedback[status.id] {
@@ -114,6 +146,33 @@ struct AgentConnectSetupGroup: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 11)
+    }
+
+    /// Copying only touches the pasteboard, so a plain button is fine here.
+    private func copySnippetButton(_ snippet: String, for client: AgentClientID) -> some View {
+        let copied = copiedClient == client
+        return Button {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(snippet, forType: .string)
+            copiedClient = client
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                if copiedClient == client { copiedClient = nil }
+            }
+        } label: {
+            HStack(spacing: 5.5) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 10.5, weight: .medium))
+                Text(copied ? "Copied" : "Copy Entry")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundStyle(copied ? UseMacTheme.statusGreen : .primary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4.5)
+            .codexPillElevation(colorScheme, cornerRadius: 7)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Copy the UseMac entry for \(client.rawValue)")
     }
 
     private func refresh() {
@@ -134,6 +193,18 @@ struct AgentConnectSetupGroup: View {
         refresh()
     }
 
+    private func disconnect(_ client: AgentClientID, confirmedBy click: ApprovalInputCheck.PhysicalClick) {
+        do {
+            try configurator.disconnect(client: client, confirmedBy: click)
+            feedback[client] = Feedback(
+                message: "Restart \(client.rawValue) to stop loading UseMac’s MCP server.", isError: false
+            )
+        } catch {
+            feedback[client] = Feedback(message: error.localizedDescription, isError: true)
+        }
+        refresh()
+    }
+
     private func connectAll(pending: [AgentClientStatus], confirmedBy click: ApprovalInputCheck.PhysicalClick) {
         let setup = inputs
         let pendingClients = Set(pending.map(\.client))
@@ -150,7 +221,7 @@ struct AgentConnectSetupGroup: View {
     private func show(_ result: Result<AgentClientStatus, Error>, for client: AgentClientID) {
         switch result {
         case .success:
-            feedback[client] = Feedback(message: "Restart \(client.rawValue) to load the configuration.", isError: false)
+            feedback[client] = Feedback(message: String(localized: "Restart \(client.rawValue) to load the configuration."), isError: false)
         case .failure(let error):
             feedback[client] = Feedback(message: error.localizedDescription, isError: true)
         }

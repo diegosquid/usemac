@@ -200,7 +200,7 @@ private struct CollapsedMicroPill: View {
                 WhisperIconButton(
                     systemName: expandSymbol,
                     showGlassBackdrop: false,
-                    help: "Expand Live View"
+                    help: String(localized: "Expand Live View")
                 ) {
                     appState.markControlTap()
                     appState.toggleHUDCollapsed()
@@ -209,7 +209,7 @@ private struct CollapsedMicroPill: View {
                 WhisperIconButton(
                     systemName: "xmark",
                     showGlassBackdrop: false,
-                    help: "Hide HUD (⌥Space)"
+                    help: String(localized: "Hide HUD (⌥Space)")
                 ) {
                     if isStopped {
                         appState.dismissAllHUDCards()
@@ -241,7 +241,7 @@ private struct CollapsedMicroPill: View {
     }
 
     private var headline: String {
-        if appState.status.killSwitchTripped { return "Stopped" }
+        if appState.status.killSwitchTripped { return String(localized: "Stopped") }
         let baseTitle = appState.latestCaptionItem?.title ?? videoSink.sourceName
         guard let agent = appState.frontAgentName else { return baseTitle }
         return "\(agent) · \(baseTitle)"
@@ -574,7 +574,7 @@ private struct FramelessLivePiPCard: View {
                title.count <= 34 {
                 return title
             }
-            return "Done"
+            return String(localized: "Done")
         }()
 
         return ZStack {
@@ -666,7 +666,7 @@ private struct FramelessLivePiPCard: View {
                     WhisperIconButton(
                         systemName: "minus",
                         showGlassBackdrop: false,
-                        help: "Minimize to Pill"
+                        help: String(localized: "Minimize to Pill")
                     ) {
                         appState.markControlTap()
                         appState.toggleHUDCollapsed()
@@ -675,7 +675,7 @@ private struct FramelessLivePiPCard: View {
                     WhisperIconButton(
                         systemName: "xmark",
                         showGlassBackdrop: false,
-                        help: appState.hudDeck.count > 1 ? "Close Front Card" : "Close Preview (⌥Space)"
+                        help: appState.hudDeck.count > 1 ? String(localized: "Close Front Card") : String(localized: "Close Preview (⌥Space)")
                     ) {
                         appState.dismissFrontHUDCard()
                     }
