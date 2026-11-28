@@ -87,7 +87,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         public let reason: String?
     }
 
-    private enum AuthState {
+    enum AuthState {
         case awaitingHello
         case pairingRequired
         case challenged(clientNonce: String, serverNonce: String, timeoutTask: Task<Void, Never>)
@@ -95,7 +95,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     }
 
     // @unchecked: the `var` fields are written only while the bridge's `lock` is held (sessions live in `sessions`).
-    private final class ExtensionSession: @unchecked Sendable {
+    final class ExtensionSession: @unchecked Sendable {
         let id: String
         let connection: NWConnection
         var authState: AuthState
@@ -196,13 +196,13 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     private let configuredPort: UInt16
     private let pairingStore: BridgePairingStore
     private let queue = DispatchQueue(label: "app.usemac.chrome-bridge", qos: .userInitiated)
-    private let lock = NSLock()
+    let lock = NSLock()
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
     private var listener: NWListener?
     private var activeKey: BridgeKey?
-    private var sessions: [String: ExtensionSession] = [:]
+    var sessions: [String: ExtensionSession] = [:]
     private var sessionOrder: [String] = []
     private var pendingRequests: [String: PendingRequest] = [:]
     private var cachedFramesByTab: [String: CachedBrowserFrame] = [:]
@@ -621,74 +621,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         }
     }
 
-    // MARK: - Tab Control (the tab indicator)
-
-    // The extension draws a blue border and a pill on a Chrome tab an agent controls while the user can see it (#27).
-    // The daemon tells it when that control stops or ends (`tab_control`); the pill's Stop button comes back as
-    // `stop_requested`. See docs/BRIDGE-PROTOCOL.md.
-
-    private struct TabControlWireMessage: Encodable {
-        let type = "tab_control"
-        let state: String
-        let keepTabIds: [Int]?
-
-        private enum CodingKeys: String, CodingKey {
-            case type
-            case state
-            case keepTabIds
-        }
-    }
-
-    struct StopRequestedPayload: Decodable {
-        let tabId: Int?
-    }
-
-    private var _onUserStopRequested: (@Sendable (_ profileName: String, _ tabId: Int?) -> Void)?
-
-    /// The user pressed Stop in the pill on a controlled tab. The app handles it like its emergency stop (⌘⇧⎋).
-    public var onUserStopRequested: (@Sendable (_ profileName: String, _ tabId: Int?) -> Void)? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _onUserStopRequested
-        }
-        set {
-            lock.lock()
-            _onUserStopRequested = newValue
-            lock.unlock()
-        }
-    }
-
-    /// The kill switch or Pause stopped the agent: every controlled tab's pill says "Stopped" for a few seconds.
-    public func sendTabControlStopped() {
-        broadcastTabControl(TabControlWireMessage(state: "stopped", keepTabIds: nil))
-    }
-
-    /// A task completed: the indicator goes away on every tab except those other running tasks still own.
-    public func sendTabControlEnded(keepTabIds: [Int]) {
-        broadcastTabControl(TabControlWireMessage(state: "ended", keepTabIds: Array(Set(keepTabIds)).sorted()))
-    }
-
-    private func broadcastTabControl(_ message: TabControlWireMessage) {
-        lock.lock()
-        let targets = readySessionsLocked().map(\.connection)
-        lock.unlock()
-        for connection in targets {
-            sendEncodable(message, on: connection)
-        }
-    }
-
-    private func handleStopRequested(_ payload: StopRequestedPayload?, sessionId: String) {
-        lock.lock()
-        guard let session = sessions[sessionId], session.isReady else {
-            lock.unlock()
-            return
-        }
-        let profileName = session.profileName
-        let handler = _onUserStopRequested
-        lock.unlock()
-        handler?(profileName, payload?.tabId)
-    }
+    var _onUserStopRequested: (@Sendable (_ profileName: String, _ tabId: Int?) -> Void)?
 
     public func stopActiveStreams() {
         lock.lock()
@@ -1918,7 +1851,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
     // MARK: - Profile Matching & Command Dispatch
 
-    private func readySessionsLocked() -> [ExtensionSession] {
+    func readySessionsLocked() -> [ExtensionSession] {
         sessionOrder.compactMap { id in
             guard let session = sessions[id], session.isReady else { return nil }
             return session
@@ -2122,7 +2055,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         }
     }
 
-    private func sendEncodable<T: Encodable>(_ value: T, on connection: NWConnection) {
+    func sendEncodable<T: Encodable>(_ value: T, on connection: NWConnection) {
         guard let data = try? encoder.encode(value) else { return }
         sendTextData(data, on: connection)
     }
