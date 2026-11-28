@@ -81,7 +81,10 @@ extension UseMacCLI {
                 (".codex", ".codex/skills"),
                 (".claude", ".claude/skills"),
                 (".cursor", ".cursor/skills"),
-                (".gemini/antigravity", ".gemini/antigravity/skills")
+                (".gemini/antigravity", ".gemini/antigravity/skills"),
+                (".copilot", ".copilot/skills"),
+                // Gemini CLI's settings, not ~/.gemini itself: Antigravity creates that folder, too.
+                (".gemini/settings.json", ".gemini/skills")
             ]
             for candidate in candidateHomes {
                 let checkURL = home.appendingPathComponent(candidate.check, isDirectory: true)

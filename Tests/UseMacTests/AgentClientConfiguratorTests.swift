@@ -8,9 +8,10 @@ final class AgentClientConfiguratorTests: XCTestCase {
     private let socketPath = "/tmp/usemac-test.sock"
     private let click = ApprovalInputCheck.PhysicalClick(sourcePid: 0, downTime: 1, upTime: 1.1)
 
-    func testDetectsAllFiveClientsWithoutWriting() throws {
+    func testDetectsAllClientsWithoutWriting() throws {
         try withFixture { fixture in
-            XCTAssertEqual(inspect(fixture).map(\.state), Array(repeating: .notInstalled, count: 5))
+            let count = AgentClientID.allCases.count
+            XCTAssertEqual(inspect(fixture).map(\.state), Array(repeating: .notInstalled, count: count))
             try fixture.installAll()
             let statuses = inspect(fixture)
             XCTAssertEqual(statuses.map(\.client), AgentClientID.allCases)
@@ -19,6 +20,12 @@ final class AgentClientConfiguratorTests: XCTestCase {
                 fixture.home.appendingPathComponent($0.configRelativePath)
             })
             XCTAssertNil(statuses.first(where: { $0.client == .claudeDesktop })?.skillPath)
+            XCTAssertNil(statuses.first(where: { $0.client == .lmStudio })?.skillPath)
+            XCTAssertEqual(
+                statuses.first(where: { $0.client == .zed })?.skillPath,
+                fixture.home.appendingPathComponent(".agents/skills/usemac/SKILL.md")
+            )
+            XCTAssertTrue(statuses.allSatisfy { $0.manualSetup == nil })
             XCTAssertFalse(fixture.exists(".agents"))
             XCTAssertTrue(statuses.allSatisfy { !FileManager.default.fileExists(atPath: $0.configPath.path) })
         }
@@ -36,7 +43,15 @@ final class AgentClientConfiguratorTests: XCTestCase {
             try fixture.mkdir(".cursor")
             try fixture.mkdir(".codex")
             try fixture.mkdir(".gemini/antigravity")
-            XCTAssertEqual(inspect(fixture).map(\.state), Array(repeating: .notConfigured, count: 5))
+            // Antigravity's folder lives in ~/.gemini, too, but doesn't mean Gemini CLI is installed.
+            XCTAssertEqual(inspect(fixture, client: .geminiCLI).state, .notInstalled)
+            try fixture.mkdir(".copilot")
+            try fixture.write("{}", to: ".gemini/settings.json")
+            try fixture.mkdir(".config/zed")
+            try fixture.mkdir(".lmstudio")
+            XCTAssertEqual(
+                inspect(fixture).map(\.state), Array(repeating: .notConfigured, count: AgentClientID.allCases.count)
+            )
         }
     }
 
@@ -57,8 +72,15 @@ final class AgentClientConfiguratorTests: XCTestCase {
                 try fixture.read(".codex/config.toml"),
                 "[mcp_servers.usemac]\ncommand = \"\(cliPath)\"\nargs = [\"mcp\"]\n"
             )
+            let copilot = try assertJSONServer(fixture, client: .gitHubCopilot)
+            let copilotServer = try XCTUnwrap((copilot["mcpServers"] as? [String: Any])?["usemac"] as? [String: Any])
+            XCTAssertEqual(copilotServer["type"] as? String, "stdio")
+            XCTAssertEqual(copilotServer["tools"] as? [String], ["*"])
+            let zed = try assertJSONServer(fixture, client: .zed)
+            XCTAssertNil(zed["mcpServers"])
             for root in [
-                ".agents/skills", ".claude/skills", ".cursor/skills", ".codex/skills", ".gemini/antigravity/skills"
+                ".agents/skills", ".claude/skills", ".cursor/skills", ".codex/skills", ".gemini/antigravity/skills",
+                ".copilot/skills", ".gemini/skills"
             ] {
                 let skill = try fixture.read(root + "/usemac/SKILL.md")
                 let reference = try fixture.read(root + "/usemac/references/REFERENCE.md")
@@ -66,6 +88,8 @@ final class AgentClientConfiguratorTests: XCTestCase {
                 XCTAssertEqual(reference, "Reference for \(cliPath) and \(socketPath).\n")
             }
             XCTAssertFalse(fixture.exists("Library/Application Support/Claude/skills"))
+            XCTAssertFalse(fixture.exists(".lmstudio/skills"))
+            XCTAssertFalse(fixture.exists(".config/zed/skills"))
             XCTAssertTrue(inspect(fixture).allSatisfy { $0.state == .configured })
         }
     }
@@ -81,19 +105,26 @@ final class AgentClientConfiguratorTests: XCTestCase {
 
     func testJSONMergesPreserveSettingsAndOtherServersAndOnlyBackUpOncePerChange() throws {
         try withFixture { fixture in
-            let original = """
-                {"mcpServers":{"anotherServer":{"command":"/bin/echo","args":["existing"]},"usemac":{"command":"/old","args":["mcp"]}},"ui":{"enabled":true},"count":7}
-                """
             for client in AgentClientID.allCases where client != .codex {
+                let key = try XCTUnwrap(client.jsonServersKey)
+                let prefix = #"{"\#(key)":{"anotherServer":{"command":"/bin/echo","args":["existing"]},"usemac":"#
+                let suffix = #"},"ui":{"enabled":true},"count":7}"#
+                let original = prefix + #"{"command":"/old","args":["mcp"]}"# + suffix
                 let path = client.configRelativePath
                 try fixture.write(original, to: path)
+                try fixture.setPermissions(0o644, of: path)
                 XCTAssertEqual(inspect(fixture, client: client).state, .needsUpdate)
                 try configure(client, in: fixture)
                 let updated = try fixture.read(path)
+                // Only UseMac's value changes: the order and spacing of everything else stay as they were.
+                XCTAssertTrue(updated.hasPrefix(prefix), updated)
+                XCTAssertTrue(updated.hasSuffix(suffix), updated)
+                XCTAssertEqual(try fixture.permissions(of: path), 0o644, client.rawValue)
+                XCTAssertEqual(try fixture.permissions(of: path + ".usemac.bak"), 0o600, client.rawValue)
                 let object = try assertJSONServer(fixture, client: client)
                 XCTAssertEqual(object["count"] as? Int, 7)
                 XCTAssertEqual(object["ui"] as? [String: Bool], ["enabled": true])
-                let servers = try XCTUnwrap(object["mcpServers"] as? [String: [String: Any]])
+                let servers = try XCTUnwrap(object[key] as? [String: [String: Any]])
                 XCTAssertEqual(servers["anotherServer"]?["command"] as? String, "/bin/echo")
                 XCTAssertEqual(servers["anotherServer"]?["args"] as? [String], ["existing"])
                 XCTAssertEqual(try fixture.read(path + ".usemac.bak"), original)
@@ -166,6 +197,7 @@ final class AgentClientConfiguratorTests: XCTestCase {
                 }
             }
             XCTAssertTrue(inspect(fixture, client: .cursor).detail.contains("invalid JSON"))
+            XCTAssertNotNil(inspect(fixture, client: .cursor).manualSetup)
             XCTAssertEqual(try fixture.read(cursorPath), malformed)
             XCTAssertEqual(try fixture.read(claudePath), "[]")
             XCTAssertEqual(try fixture.read(desktopPath), "{\"mcpServers\": false}")
@@ -263,6 +295,230 @@ final class AgentClientConfiguratorTests: XCTestCase {
         }
     }
 
+    func testCreatesFreshConfigsInEachNewClientsDocumentedFormat() throws {
+        try withFixture { fixture in
+            try fixture.installAll()
+            for client in [AgentClientID.gitHubCopilot, .geminiCLI, .zed, .lmStudio] {
+                XCTAssertFalse(fixture.exists(client.configRelativePath))
+                try configure(client, in: fixture)
+                XCTAssertFalse(fixture.exists(client.configRelativePath + ".usemac.bak"))
+            }
+            XCTAssertEqual(try fixture.read(".copilot/mcp-config.json"), """
+                {
+                  "mcpServers": {
+                    "usemac": {
+                      "type": "stdio",
+                      "command": "\(cliPath)",
+                      "args": ["mcp"],
+                      "tools": ["*"]
+                    }
+                  }
+                }
+
+                """)
+            XCTAssertEqual(try fixture.read(".config/zed/settings.json"), """
+                {
+                  "context_servers": {
+                    "usemac": {
+                      "command": "\(cliPath)",
+                      "args": ["mcp"],
+                      "env": {}
+                    }
+                  }
+                }
+
+                """)
+            let plain = """
+                {
+                  "mcpServers": {
+                    "usemac": {
+                      "command": "\(cliPath)",
+                      "args": ["mcp"]
+                    }
+                  }
+                }
+
+                """
+            XCTAssertEqual(try fixture.read(".gemini/settings.json"), plain)
+            XCTAssertEqual(try fixture.read(".lmstudio/mcp.json"), plain)
+            XCTAssertEqual(try fixture.permissions(of: ".lmstudio/mcp.json"), 0o600)
+        }
+    }
+
+    func testAddsToExistingServersAndDisconnectRestoresTheOriginalBytes() throws {
+        let zedOriginal = """
+            {
+              "theme": "One Dark",
+              "context_servers": {
+                "other": {
+                  "command": "/bin/echo",
+                  "args": []
+                }
+              },
+              "vim_mode": true
+            }
+
+            """
+        let zedConnected = """
+            {
+              "theme": "One Dark",
+              "context_servers": {
+                "other": {
+                  "command": "/bin/echo",
+                  "args": []
+                },
+                "usemac": {
+                  "command": "\(cliPath)",
+                  "args": ["mcp"],
+                  "env": {}
+                }
+              },
+              "vim_mode": true
+            }
+
+            """
+        let copilotOriginal = "{\r\n\t\"mcpServers\": {\r\n\t\t\"other\": {\"type\": \"http\", \"url\": \"https://example.com/mcp\"}\r\n\t}\r\n}"
+        let copilotConnected = "{\r\n\t\"mcpServers\": {\r\n\t\t\"other\": {\"type\": \"http\", \"url\": \"https://example.com/mcp\"},"
+            + "\r\n\t\t\"usemac\": {\r\n\t\t\t\"type\": \"stdio\",\r\n\t\t\t\"command\": \"\(cliPath)\",\r\n"
+            + "\t\t\t\"args\": [\"mcp\"],\r\n\t\t\t\"tools\": [\"*\"]\r\n\t\t}\r\n\t}\r\n}"
+        let lmStudioOriginal = #"{"mcpServers": {"other": {"command": "/bin/echo"}}, "z": [1, 2]}"#
+        let lmStudioConnected = #"{"mcpServers": {"other": {"command": "/bin/echo"}, "usemac": {"command": ""#
+            + cliPath + #"", "args": ["mcp"]}}, "z": [1, 2]}"#
+        let cases: [(client: AgentClientID, original: String, connected: String)] = [
+            (client: .zed, original: zedOriginal, connected: zedConnected),
+            (client: .gitHubCopilot, original: copilotOriginal, connected: copilotConnected),
+            (client: .lmStudio, original: lmStudioOriginal, connected: lmStudioConnected)
+        ]
+        try withFixture { fixture in
+            try fixture.installAll()
+            for entry in cases {
+                let path = entry.client.configRelativePath
+                try fixture.write(entry.original, to: path)
+                XCTAssertEqual(inspect(fixture, client: entry.client).state, .notConfigured)
+
+                try configure(entry.client, in: fixture)
+                XCTAssertEqual(try fixture.read(path), entry.connected, entry.client.rawValue)
+                XCTAssertEqual(try fixture.read(path + ".usemac.bak"), entry.original)
+                XCTAssertEqual(inspect(fixture, client: entry.client).state, .configured)
+
+                // Connecting again changes nothing, not even the backup.
+                try configure(entry.client, in: fixture)
+                XCTAssertEqual(try fixture.read(path), entry.connected)
+                XCTAssertEqual(try fixture.read(path + ".usemac.bak"), entry.original)
+
+                try fixture.configurator.disconnect(client: entry.client, confirmedBy: click)
+                XCTAssertEqual(try fixture.read(path), entry.original, entry.client.rawValue)
+                XCTAssertEqual(try fixture.read(path + ".usemac.bak"), entry.connected)
+                XCTAssertEqual(inspect(fixture, client: entry.client).state, .notConfigured)
+
+                try fixture.configurator.disconnect(client: entry.client, confirmedBy: click)
+                XCTAssertEqual(try fixture.read(path), entry.original)
+                XCTAssertEqual(try fixture.read(path + ".usemac.bak"), entry.connected)
+            }
+        }
+    }
+
+    func testLeavesNonStrictJSONUntouchedAndOffersTheEntryToPaste() throws {
+        let cases: [(client: AgentClientID, original: String)] = [
+            (client: .zed, original: "// Zed settings\n{\n  \"theme\": \"One Dark\",\n  \"context_servers\": {}\n}\n"),
+            (client: .gitHubCopilot, original: "{\n  \"mcpServers\": {\n    \"other\": {\"type\": \"stdio\", \"command\": \"/bin/echo\"},\n  },\n}\n"),
+            (client: .geminiCLI, original: "{\n  /* theme */ \"theme\": \"Default\"\n}\n")
+        ]
+        try withFixture { fixture in
+            try fixture.installAll()
+            for entry in cases {
+                let path = entry.client.configRelativePath
+                let key = try XCTUnwrap(entry.client.jsonServersKey)
+                try fixture.write(entry.original, to: path)
+
+                let status = inspect(fixture, client: entry.client)
+                XCTAssertEqual(status.state, .needsUpdate)
+                XCTAssertTrue(status.detail.contains("isn’t strict JSON"), status.detail)
+                XCTAssertTrue(status.detail.contains("\"\(key)\""), status.detail)
+                let snippet = try XCTUnwrap(status.manualSetup)
+                XCTAssertTrue(snippet.hasPrefix("\"usemac\": {\n"), snippet)
+                XCTAssertTrue(snippet.contains("\"command\": \"\(cliPath)\""), snippet)
+
+                XCTAssertThrowsError(try configure(entry.client, in: fixture)) {
+                    XCTAssertTrue($0.localizedDescription.contains(snippet), $0.localizedDescription)
+                }
+                XCTAssertThrowsError(try fixture.configurator.disconnect(client: entry.client, confirmedBy: click)) {
+                    XCTAssertTrue($0.localizedDescription.contains("by hand"), $0.localizedDescription)
+                }
+                XCTAssertEqual(try fixture.read(path), entry.original)
+                XCTAssertFalse(fixture.exists(path + ".usemac.bak"))
+            }
+
+            let results = fixture.configurator.configureAllDetected(
+                cliPath: cliPath, socketPath: socketPath, agentDocsDir: fixture.docs, confirmedBy: click
+            )
+            for result in results where cases.contains(where: { $0.client == result.client }) {
+                XCTAssertThrowsError(try result.result.get())
+            }
+            for entry in cases {
+                XCTAssertEqual(try fixture.read(entry.client.configRelativePath), entry.original)
+            }
+        }
+    }
+
+    func testDisconnectRemovesOnlyTheUseMacServerForEveryClient() throws {
+        try withFixture { fixture in
+            try fixture.installAll()
+            _ = fixture.configurator.configureAllDetected(
+                cliPath: cliPath, socketPath: socketPath, agentDocsDir: fixture.docs, confirmedBy: click
+            )
+            for client in AgentClientID.allCases {
+                let path = client.configRelativePath
+                let connected = try fixture.read(path)
+                let status = try fixture.configurator.disconnect(client: client, confirmedBy: click)
+                XCTAssertEqual(status.state, .notConfigured)
+                XCTAssertEqual(inspect(fixture, client: client).state, .notConfigured)
+                XCTAssertEqual(try fixture.read(path + ".usemac.bak"), connected)
+                let disconnected = try fixture.read(path)
+                if let key = client.jsonServersKey {
+                    let object = try XCTUnwrap(
+                        JSONSerialization.jsonObject(with: Data(disconnected.utf8)) as? [String: Any]
+                    )
+                    XCTAssertEqual((object[key] as? [String: Any])?.count, 0, client.rawValue)
+                } else {
+                    XCTAssertEqual(disconnected, "")
+                }
+
+                try fixture.configurator.disconnect(client: client, confirmedBy: click)
+                XCTAssertEqual(try fixture.read(path), disconnected)
+                XCTAssertEqual(try fixture.read(path + ".usemac.bak"), connected)
+            }
+            // The skill stays: the universal copy is shared, and the skill works without MCP.
+            XCTAssertTrue(fixture.exists(".agents/skills/usemac/SKILL.md"))
+            XCTAssertTrue(fixture.exists(".claude/skills/usemac/SKILL.md"))
+        }
+    }
+
+    func testDisconnectRestoresCodexBytesAndKeepsTheNextTablesComments() throws {
+        try withFixture { fixture in
+            let path = AgentClientID.codex.configRelativePath
+            let original = "# A comment\r\n[projects.\"/tmp/example\"]\r\ntrust_level = 'trusted'\r\n"
+            try fixture.write(original, to: path)
+            try configure(.codex, in: fixture)
+            XCTAssertNotEqual(try fixture.read(path), original)
+            try fixture.configurator.disconnect(client: .codex, confirmedBy: click)
+            XCTAssertEqual(try fixture.read(path), original)
+            try fixture.configurator.disconnect(client: .codex, confirmedBy: click)
+            XCTAssertEqual(try fixture.read(path), original)
+
+            try fixture.write("[mcp_servers.usemac]\ncommand = '/old'\n\n# Next\n[other]\nkey = 1\n", to: path)
+            try fixture.configurator.disconnect(client: .codex, confirmedBy: click)
+            XCTAssertEqual(try fixture.read(path), "\n# Next\n[other]\nkey = 1\n")
+
+            let withSubtable = "[mcp_servers.usemac]\ncommand = '/old'\n[mcp_servers.usemac.env]\nKEY = 'value'\n"
+            try fixture.write(withSubtable, to: path)
+            XCTAssertThrowsError(try fixture.configurator.disconnect(client: .codex, confirmedBy: click)) {
+                XCTAssertTrue($0.localizedDescription.contains("by hand"), $0.localizedDescription)
+            }
+            XCTAssertEqual(try fixture.read(path), withSubtable)
+        }
+    }
+
     private struct Fixture {
         let root: URL
 
@@ -274,7 +530,8 @@ final class AgentClientConfiguratorTests: XCTestCase {
             AgentClientConfigurator(environment: .init(
                 homeDirectory: home,
                 applicationsDirectory: apps,
-                claudeBinaryCandidates: [home.appendingPathComponent(".local/bin/claude")]
+                claudeBinaryCandidates: [home.appendingPathComponent(".local/bin/claude")],
+                binaryDirectories: [home.appendingPathComponent(".local/bin")]
             ))
         }
 
@@ -285,6 +542,26 @@ final class AgentClientConfiguratorTests: XCTestCase {
             try mkdir("Applications/Cursor.app")
             try FileManager.default.createDirectory(at: apps.appendingPathComponent("Codex.app"), withIntermediateDirectories: true)
             try mkdir("Applications/Antigravity.app")
+            try write("#!/bin/sh\n", to: ".local/bin/gemini")
+            try setPermissions(0o700, of: ".local/bin/gemini")
+            try FileManager.default.createDirectory(
+                at: apps.appendingPathComponent("Visual Studio Code.app"), withIntermediateDirectories: true
+            )
+            try mkdir("Applications/Zed.app")
+            try FileManager.default.createDirectory(
+                at: apps.appendingPathComponent("LM Studio.app"), withIntermediateDirectories: true
+            )
+        }
+
+        func setPermissions(_ mode: Int, of path: String) throws {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: mode], ofItemAtPath: home.appendingPathComponent(path).path
+            )
+        }
+
+        func permissions(of path: String) throws -> Int {
+            let attributes = try FileManager.default.attributesOfItem(atPath: home.appendingPathComponent(path).path)
+            return try XCTUnwrap(attributes[.posixPermissions] as? Int)
         }
 
         func mkdir(_ path: String) throws {
@@ -346,7 +623,8 @@ final class AgentClientConfiguratorTests: XCTestCase {
     private func assertJSONServer(_ fixture: Fixture, client: AgentClientID) throws -> [String: Any] {
         let url = fixture.home.appendingPathComponent(client.configRelativePath)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        let servers = try XCTUnwrap(object["mcpServers"] as? [String: Any])
+        let key = try XCTUnwrap(client.jsonServersKey)
+        let servers = try XCTUnwrap(object[key] as? [String: Any])
         let server = try XCTUnwrap(servers["usemac"] as? [String: Any])
         XCTAssertEqual(server["command"] as? String, cliPath, client.rawValue)
         XCTAssertEqual(server["args"] as? [String], ["mcp"], client.rawValue)
