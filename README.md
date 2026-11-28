@@ -73,7 +73,7 @@ flowchart LR
 
 - **macOS 15** or later
 - **Apple Silicon** (`arm64`)
-- **Google Chrome** (120 or later) for background browser tab automation
+- **Google Chrome** (120 or later) or another Chromium browser (Brave, Microsoft Edge, Arc, Chrome Beta or Canary) for background browser tab automation
 
 ## Install
 
@@ -86,7 +86,7 @@ brew install --cask diegosquid/usemac/usemac
 
 1. **Install the app** — Run the Homebrew Cask command above or drag `UseMac.app` into `/Applications` and open it.
 2. **Grant permissions** — Enable **Accessibility** and **Screen Recording** in **UseMac → Settings → General → Permissions**.
-3. **Add & pair the Chrome extension** — In `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `/Applications/UseMac.app/Contents/Resources/chrome-extension`. If your build offers **Open Web Store** in the setup guide, you can install it there instead. Pair each Chrome profile once: open **UseMac → Settings → General → Chrome Extension**, click **Copy key**, and paste the `umk_…` key into the extension popup.
+3. **Add & pair the Chrome extension** — In `chrome://extensions` (`brave://extensions` in Brave, `edge://extensions` in Edge), enable **Developer mode**, click **Load unpacked**, and select `/Applications/UseMac.app/Contents/Resources/chrome-extension`. If your build offers **Open Web Store** in the setup guide, you can install it there instead. Pair each Chrome profile once: open **UseMac → Settings → General → Chrome Extension**, click **Copy key**, and paste the `umk_…` key into the extension popup.
    - *Updating the extension*: After a UseMac update, **Settings → Chrome Extension** flags profiles running an older copy or one loaded from another folder. For an older bundled copy, click **Reload** there, or run `usemac browser reload-extension` (socket method `browser_reload_extension`; fails with `EXTENSION_RELOAD_UNSUPPORTED` on an extension too old to reload itself, `BROWSER_BUSY` while agents are using Chrome, or `EXTENSION_RELOAD_TIMEOUT` if it doesn't reconnect). If the source is `other_folder`, load the bundled folder instead: reloading the external copy does not pick up app updates, even if the versions match.
 4. **Connect your AI agent** — Open **UseMac → Settings → Connect** and click **Connect** (or **Connect All**) under **Quick Setup** to register UseMac's MCP server and install the bundled skill in one click for Claude Code, Claude Desktop, Cursor, Codex, and Antigravity — or paste the setup prompt / run from the shell:
    ```bash

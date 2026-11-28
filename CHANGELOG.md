@@ -6,6 +6,10 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Other Chromium browsers (#18):** the extension also works in Brave, Microsoft Edge, Arc and Chrome Beta or Canary. It reports its browser when it connects, `browser_status` shows each profile's `browserName` and `browserBundleId` (Google Chrome when UseMac can't tell), and restricted-page hints, the live preview and Settings use that browser instead of assuming Google Chrome. The setup guide and Settings name `brave://extensions` and `edge://extensions`.
+
 ## [0.11.0] - 2026-11-27
 
 ### Added
