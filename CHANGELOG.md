@@ -6,6 +6,10 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-11-28
+
+The first release candidate for 1.0. Within 1.x, the agent protocol follows the [compatibility policy](docs/COMPATIBILITY.md).
+
 ### Added
 
 - **Locked screen:** while the Mac's screen is locked, steps that need real keyboard or mouse input and foreground bursts fail with the new `SCREEN_LOCKED` error (CLI exit code 6) before anything is sent, so typed text can't land in the password field. Background steps and the Chrome tools keep working. A native capture that fails while the screen is locked also returns `SCREEN_LOCKED`, and `status` reports `screenLocked`.
@@ -400,7 +404,8 @@ First public release.
 - Live preview HUD, on-device vision (Apple Vision OCR and a local MLX model) and a first-run setup guide.
 - Sparkle 2 updates and a drag-to-Applications DMG.
 
-[Unreleased]: https://github.com/diegosquid/usemac/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.0.0-rc.1...HEAD
+[1.0.0-rc.1]: https://github.com/diegosquid/usemac/compare/v0.11.0...v1.0.0-rc.1
 [0.11.0]: https://github.com/diegosquid/usemac/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/diegosquid/usemac/compare/v0.9.0-beta.1...v0.10.0
 [0.9.0-beta.1]: https://github.com/diegosquid/usemac/compare/v0.8.0-beta.1...v0.9.0-beta.1
