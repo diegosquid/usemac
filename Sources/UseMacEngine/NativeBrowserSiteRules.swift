@@ -33,24 +33,96 @@ public enum NativeBrowserSiteRules {
         public var blockedCandidateFound: Bool
     }
 
+    /// A Chromium browser UseMac knows. `family` is what the extension can tell from inside the browser (its
+    /// hello `browser`): it can't tell Chrome's release channels, Arc or Chromium from Google Chrome.
+    public struct ChromiumBrowser: Equatable, Sendable {
+        public let bundleId: String
+        /// The app's name, as `list_apps` shows it and native observe/act take it.
+        public let appName: String
+        public let family: String
+        /// The page that lists the browser's extensions.
+        public let extensionsPage: String
+    }
+
+    public static let googleChrome = ChromiumBrowser(
+        bundleId: "com.google.Chrome", appName: "Google Chrome", family: "chrome", extensionsPage: "chrome://extensions"
+    )
+
+    /// The Chromium browsers UseMac knows. The first browser of a family is the one an extension of that family
+    /// means unless the running apps say otherwise (`browser(reported:runningBundleIds:)`). `isChromiumApp` matches
+    /// each bundle ID as a prefix, so other builds (`com.brave.Browser.beta`, `com.operasoftware.OperaGX`) count too.
+    public static let knownBrowsers: [ChromiumBrowser] = [
+        googleChrome,
+        ChromiumBrowser(bundleId: "com.google.Chrome.beta", appName: "Google Chrome Beta", family: "chrome", extensionsPage: "chrome://extensions"),
+        ChromiumBrowser(bundleId: "com.google.Chrome.dev", appName: "Google Chrome Dev", family: "chrome", extensionsPage: "chrome://extensions"),
+        ChromiumBrowser(bundleId: "com.google.Chrome.canary", appName: "Google Chrome Canary", family: "chrome", extensionsPage: "chrome://extensions"),
+        ChromiumBrowser(bundleId: "company.thebrowser.Browser", appName: "Arc", family: "chrome", extensionsPage: "chrome://extensions"),
+        ChromiumBrowser(bundleId: "org.chromium.Chromium", appName: "Chromium", family: "chrome", extensionsPage: "chrome://extensions"),
+        ChromiumBrowser(bundleId: "com.brave.Browser", appName: "Brave Browser", family: "brave", extensionsPage: "brave://extensions"),
+        ChromiumBrowser(bundleId: "com.brave.Browser.beta", appName: "Brave Browser Beta", family: "brave", extensionsPage: "brave://extensions"),
+        ChromiumBrowser(bundleId: "com.brave.Browser.nightly", appName: "Brave Browser Nightly", family: "brave", extensionsPage: "brave://extensions"),
+        ChromiumBrowser(bundleId: "com.microsoft.edgemac", appName: "Microsoft Edge", family: "edge", extensionsPage: "edge://extensions"),
+        ChromiumBrowser(bundleId: "com.microsoft.edgemac.Beta", appName: "Microsoft Edge Beta", family: "edge", extensionsPage: "edge://extensions"),
+        ChromiumBrowser(bundleId: "com.microsoft.edgemac.Dev", appName: "Microsoft Edge Dev", family: "edge", extensionsPage: "edge://extensions"),
+        ChromiumBrowser(bundleId: "com.microsoft.edgemac.Canary", appName: "Microsoft Edge Canary", family: "edge", extensionsPage: "edge://extensions"),
+        ChromiumBrowser(bundleId: "com.operasoftware.Opera", appName: "Opera", family: "opera", extensionsPage: "opera://extensions"),
+        ChromiumBrowser(bundleId: "com.operasoftware.OperaGX", appName: "Opera GX", family: "opera", extensionsPage: "opera://extensions")
+    ]
+
+    /// The browser a connected extension runs in. `reported` is its hello `browser` (`chrome`, `edge`, `brave` or
+    /// `opera`). None (an older extension) or an unknown value means Google Chrome. For a known family the running
+    /// apps pick: its first browser when that one runs, else the one other browser of the family that runs (Chrome
+    /// Beta, Arc, …). When that is not certain, the family's first browser (Google Chrome for `chrome`).
+    public static func browser(reported: String?, runningBundleIds: Set<String> = []) -> ChromiumBrowser {
+        let family = reported?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let members = knownBrowsers.filter { $0.family == family }
+        guard let primary = members.first else { return googleChrome }
+        let running = Set(runningBundleIds.map { $0.lowercased() })
+        if running.contains(primary.bundleId.lowercased()) { return primary }
+        let others = members.filter { $0 != primary && running.contains($0.bundleId.lowercased()) }
+        if others.count == 1, let only = others.first { return only }
+        return primary
+    }
+
+    /// The known browser with exactly this bundle ID (any case), or nil.
+    public static func browser(bundleId: String?) -> ChromiumBrowser? {
+        guard let id = nonempty(bundleId) else { return nil }
+        return knownBrowsers.first { $0.bundleId.caseInsensitiveCompare(id) == .orderedSame }
+    }
+
+    /// The connected profile to ask about a native window of the app with `bundleId`: the only profile running in
+    /// that browser, when no other profile has its name (the bridge picks profiles by name). Nil leaves the choice
+    /// to the bridge, as before.
+    public static func profileName(forAppBundleId bundleId: String?, in profiles: [BrowserProfileStatus]) -> String? {
+        guard let id = nonempty(bundleId) else { return nil }
+        let matches = profiles.filter { $0.browserBundleId?.caseInsensitiveCompare(id) == .orderedSame }
+        guard matches.count == 1, let profile = matches.first else { return nil }
+        let name = profile.profileName.lowercased()
+        guard profiles.filter({ $0.profileName.lowercased() == name }).count == 1 else { return nil }
+        return profile.profileName
+    }
+
     /// True for Chromium-family desktop browsers, including the Chrome release channels.
     public static func isChromiumApp(bundleId: String?, name: String?) -> Bool {
         if let bundleId = nonempty(bundleId)?.lowercased() {
-            let prefixes = [
-                "com.google.chrome", "org.chromium.chromium", "com.brave.browser",
-                "com.microsoft.edgemac", "company.thebrowser.browser", "com.operasoftware.opera"
-            ]
-            return prefixes.contains(where: bundleId.hasPrefix)
+            return knownBrowsers.contains { bundleId.hasPrefix($0.bundleId.lowercased()) }
         }
         guard let name = nonempty(name)?.lowercased() else { return false }
         return name == "arc" || ["chrome", "chromium", "brave", "microsoft edge", "opera"].contains(where: name.contains)
     }
 
     /// True when `url` is a browser-restricted page that extensions cannot script (chrome://, Web Store, etc.).
-    public static func isRestrictedBrowserURL(_ url: String?) -> Bool {
+    /// The Chrome Web Store counts in every browser; Edge Add-ons and Opera's add-ons site only in that browser
+    /// when `browserBundleId` names a known one (the extension's `restrictedPageReason` does the same), and in every
+    /// browser otherwise.
+    public static func isRestrictedBrowserURL(_ url: String?, browserBundleId: String? = nil) -> Bool {
         guard let text = nonempty(url), let parsed = URL(string: text, encodingInvalidCharacters: false) else {
             return false
         }
+        let browserFamily = nonempty(browserBundleId).flatMap { id in
+            knownBrowsers.first { id.lowercased().hasPrefix($0.bundleId.lowercased()) }?.family
+        }
+        let storeApplies = { (family: String) in browserFamily == nil || browserFamily == family }
         let path = parsed.path.lowercased()
         switch parsed.scheme?.lowercased() {
         case "chrome", "chrome-extension", "chrome-untrusted", "edge", "brave", "arc", "opera", "devtools", "view-source":
@@ -63,12 +135,14 @@ public enum NativeBrowserSiteRules {
             break
         }
         switch parsed.host?.lowercased() {
-        case "chromewebstore.google.com", "addons.opera.com":
+        case "chromewebstore.google.com":
             return true
+        case "addons.opera.com":
+            return storeApplies("opera")
         case "chrome.google.com":
             return path == "/webstore" || path.hasPrefix("/webstore/")
         case "microsoftedge.microsoft.com":
-            return path == "/addons" || path.hasPrefix("/addons/")
+            return storeApplies("edge") && (path == "/addons" || path.hasPrefix("/addons/"))
         default:
             return false
         }

@@ -38,6 +38,11 @@ With the ID set:
 
   `USEMAC_ALLOWED_EXTENSION_IDS=<id>,<id>` in UseMac's environment does the same. Unlike the setting, it also turns
   the check on in builds without a store ID.
+- Brave, Microsoft Edge, Arc and Chrome's other channels install the same store item (Edge first asks the user to
+  allow extensions from other stores), and as Chromium browsers they give an unpacked folder the same ID as Chrome
+  and connect with the same `chrome-extension://<id>` origin. So the same IDs are accepted in every browser, and
+  nothing is widened for them. UseMac is not listed in Edge Add-ons: an install from there would have another ID
+  and be refused.
 - Pairing works the same way for every install. Each install keeps its own copy of the key, though: after moving a
   profile from the unpacked copy to the store one, remove the unpacked copy in `chrome://extensions`, because two
   copies would both connect, and paste the key into the new popup.

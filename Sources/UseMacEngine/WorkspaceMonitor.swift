@@ -33,6 +33,12 @@ public final class WorkspaceMonitor: @unchecked Sendable {
 
     public init() {}
 
+    /// The bundle IDs of the running apps. The Chrome bridge reads them when an extension connects, to tell
+    /// which browser it runs in (NativeBrowserSiteRules.browser(reported:runningBundleIds:)).
+    public static func runningBundleIds() -> Set<String> {
+        Set(NSWorkspace.shared.runningApplications.compactMap { $0.isTerminated ? nil : $0.bundleIdentifier })
+    }
+
     /// Running GUI apps an agent may target. UseMac itself is never listed.
     public func listRunningApps() -> [AppDescriptor] {
         let apps = Self.excludingUseMac(regularApps(), selfPid: selfPid)

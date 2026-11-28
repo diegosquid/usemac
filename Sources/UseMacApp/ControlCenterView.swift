@@ -704,7 +704,7 @@ public struct ControlCenterView: View {
                     title: "UseMac Browser Bridge",
                     subtitle: appState.chromeWebStoreExtensionId != nil
                         ? String(localized: "Add it from the Chrome Web Store, then paste the pairing key into its popup.")
-                        : String(localized: "In chrome://extensions, turn on Developer mode, click Load unpacked, press ⌘⇧G and paste the path.")
+                        : String(localized: "In chrome://extensions (brave://extensions in Brave, edge://extensions in Edge), turn on Developer mode, click Load unpacked, press ⌘⇧G and paste the path.")
                 ) {
                     HStack(spacing: 8) {
                         if appState.chromeWebStoreExtensionId != nil {

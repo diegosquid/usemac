@@ -1000,13 +1000,13 @@ extension UseMacEngineService {
                 reason: blockReason
             )
         }
-        if TargetRulesStore.shared.rules.blocksBrowser {
+        if let browserBlocked = chromeBridge.browserRefusalMessage(profile: params.profile, rules: TargetRulesStore.shared.rules) {
             return targetBlockedResponse(
                 request: request,
                 startNs: startNs,
                 targetApp: params.profile ?? "Chrome",
                 activityTitle: "Browser batch blocked",
-                message: TargetRules.blockedBrowserMessage
+                message: browserBlocked
             )
         }
 

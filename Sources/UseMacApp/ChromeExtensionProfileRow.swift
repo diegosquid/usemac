@@ -40,11 +40,11 @@ struct ChromeExtensionProfileRow: View {
                     .disabled(isReloading)
                     .help("Reload the extension so Chrome runs the code now in its folder")
                 } else if outdated || profile.extensionSource == "other_folder" {
-                    Button("Open Chrome") {
-                        appState.openChromeExtensionsPage()
+                    Button("Open \(profile.browserLabel)") {
+                        appState.openExtensionsPage(for: profile)
                     }
                     .buttonStyle(SubtleOutlineButtonStyle())
-                    .help("This extension predates remote reload: click its reload button in chrome://extensions once")
+                    .help("This extension predates remote reload: click its reload button in \(extensionsPage) once")
                 }
 
                 StatusDot(
@@ -57,8 +57,13 @@ struct ChromeExtensionProfileRow: View {
         .padding(.vertical, 14)
     }
 
+    private var extensionsPage: String {
+        (NativeBrowserSiteRules.browser(bundleId: profile.browserBundleId) ?? NativeBrowserSiteRules.googleChrome).extensionsPage
+    }
+
     private var subtitle: String {
         var parts = [
+            profile.browserName ?? NativeBrowserSiteRules.googleChrome.appName,
             profile.tabCount == 1
                 ? String(localized: "1 open tab")
                 : String(localized: "\(profile.tabCount) open tabs"),
@@ -79,6 +84,15 @@ struct ChromeExtensionProfileRow: View {
             await appState.reloadChromeExtension(profile)
             isReloading = false
         }
+    }
+}
+
+extension BrowserProfileStatus {
+    /// The profile's browser in short UI text: "Chrome" for Google Chrome (and when unknown), else its app name.
+    var browserLabel: String {
+        guard let name = browserName,
+              browserBundleId?.caseInsensitiveCompare(TargetRules.chromeBundleId) != .orderedSame else { return "Chrome" }
+        return name
     }
 }
 

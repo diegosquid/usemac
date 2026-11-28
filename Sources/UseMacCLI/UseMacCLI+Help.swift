@@ -35,7 +35,7 @@ extension UseMacCLI {
 
     private static let snapshotJSON = "WindowSnapshot {app: {pid, name, bundleId, windowTitle, windowId}, timestampMs, latencyMs, fromHotCache, focusedElementId, elements: [{id, role, title, value, roleDescription, enabled, focused, frame {x, y, width, height}, actions, offscreen}], diff, screenshotPath}"
 
-    private static let restrictedPageNote = "On RESTRICTED_PAGE (Chrome Web Store, chrome://), use 'usemac browser open --tab <id> --activate' (or 'browser open <url> --new-window'). Keep the Chrome window visible on screen, then use native observe and act with --app \"Google Chrome\" and --window <title>. If observe only shows the toolbar or setValue reports effect: none, use 'usemac act' with --foreground to briefly focus the pinned window, act, and restore focus."
+    private static let restrictedPageNote = "On RESTRICTED_PAGE (Chrome Web Store, chrome://), use 'usemac browser open --tab <id> --activate' (or 'browser open <url> --new-window'). Keep the Chrome window visible on screen, then use native observe and act with --app \"Google Chrome\" (or the browser the error names) and --window <title>. If observe only shows the toolbar or setValue reports effect: none, use 'usemac act' with --foreground to briefly focus the pinned window, act, and restore focus."
 
     private static let browserSubcommands: [(String, String)] = [
         ("status", "List Chrome profiles connected to the extension"),
@@ -217,7 +217,7 @@ extension UseMacCLI {
         case "browser":
             return CommandHelp(
                 usage: ["usemac browser <subcommand> [arguments]"],
-                summary: "Drive Google Chrome tabs in the background through the UseMac Browser Bridge extension. Use these before any native observe/act on Chrome.",
+                summary: "Drive tabs in Google Chrome or another Chromium browser (Brave, Edge, Arc) in the background through the UseMac Browser Bridge extension. Use these before any native observe/act on the browser.",
                 flags: browserSubcommands,
                 notes: [restrictedPageNote, "Run 'usemac help browser <subcommand>' for its flags."],
                 examples: ["usemac browser tabs --query analytics", "usemac browser observe --tab 123"]
@@ -228,10 +228,11 @@ extension UseMacCLI {
                 summary: "List the Chrome profiles connected to the extension (name, e-mail, extension version, tab count, streaming tab), and whether each one runs an outdated extension or one loaded from another folder.",
                 notes: [
                     "extensionOutdated: Chrome runs an older extension than UseMac.app ships (bundledExtensionVersion). Tell the user, or run 'usemac browser reload-extension' when nothing else is using Chrome.",
-                    "extensionSource: app (UseMac.app's folder), web_store, other_folder (unpacked from another folder: app updates won't reach it) or unknown."
+                    "extensionSource: app (UseMac.app's folder), web_store, other_folder (unpacked from another folder: app updates won't reach it) or unknown.",
+                    "browserName, browserBundleId: the browser the profile runs in (Brave Browser, Microsoft Edge, Arc, …), the app name to pass to native observe/act. Google Chrome when UseMac can't tell."
                 ],
                 examples: ["usemac browser status"],
-                json: "[BrowserProfileStatus {profileName, profileEmail, extensionVersion, tabCount, streamingTabId, streamingUrl, extensionId, extensionSource, bundledExtensionVersion, extensionOutdated, extensionReloadable, extensionNote}]"
+                json: "[BrowserProfileStatus {profileName, profileEmail, extensionVersion, tabCount, streamingTabId, streamingUrl, extensionId, extensionSource, bundledExtensionVersion, extensionOutdated, extensionReloadable, extensionNote, browserName, browserBundleId}]"
             )
         case "browser reload-extension":
             return CommandHelp(

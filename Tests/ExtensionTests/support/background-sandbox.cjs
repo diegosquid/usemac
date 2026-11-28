@@ -59,6 +59,7 @@ class FakeWebSocket {
  * @param {(tabId:number, tab:object) => string|null} [options.attachError]  Message chrome.debugger.attach rejects with.
  * @param {(tabId:number, method:string, params:object) => any} [options.cdp]  CDP command results (default {}).
  * @param {string} [options.userAgent]
+ * @param {object} [options.navigator]  More navigator members, such as `brave` or `userAgentData` (other browsers).
  * @param {Array<object>} [options.groups]  Initial tab groups: { id, windowId, title?, color? } (tabs join with groupId).
  * @param {object} [options.session]  Initial chrome.storage.session contents, as a restarted service worker finds them.
  * @param {Map<number, object>} [options.downloadStore]  Chrome download records, shareable across worker instances.
@@ -383,7 +384,7 @@ function createBackgroundSandbox(options = {}) {
     ...fakeImageApis(canvasDraws, drawImageCalls),
     crypto: globalThis.crypto,
     performance,
-    navigator: { userAgent: options.userAgent || CHROME_UA },
+    navigator: { userAgent: options.userAgent || CHROME_UA, ...(options.navigator || {}) },
     setTimeout: (fn, ms, ...args) => {
       const handle = setTimeout(() => {
         timeouts.delete(handle);

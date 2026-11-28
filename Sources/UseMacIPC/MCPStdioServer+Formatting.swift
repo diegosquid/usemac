@@ -536,7 +536,8 @@ extension MCPStdioServer {
                 ? ", outdated: app ships \(profile.bundledExtensionVersion ?? "a newer version")"
                 : ""
             let sourcePart = profile.extensionSource.map { ", source=\($0)" } ?? ""
-            lines.append("  - \(profile.profileName)\(emailPart) [v\(profile.extensionVersion), tabs=\(profile.tabCount)\(streamPart)\(outdatedPart)\(sourcePart)]")
+            let browserPart = profile.browserName.map { ", browser=\($0)" } ?? ""
+            lines.append("  - \(profile.profileName)\(emailPart) [v\(profile.extensionVersion), tabs=\(profile.tabCount)\(streamPart)\(outdatedPart)\(sourcePart)\(browserPart)]")
             if let note = profile.extensionNote {
                 lines.append("    \(note) Tell the user; reloading the extension stops every agent's browser work.")
             }

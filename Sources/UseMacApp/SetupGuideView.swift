@@ -405,9 +405,9 @@ public struct SetupGuideView: View {
                     SetupRow(
                         leading: { SetupNumberBadge(number: 1) },
                         title: String(localized: "Open the extensions page"),
-                        detail: String(localized: "In Chrome, turn on Developer mode at the top right.")
+                        detail: String(localized: "In Chrome, turn on Developer mode at the top right. In Brave or Edge, open brave://extensions or edge://extensions and turn it on there.")
                     ) {
-                        Button("Open Chrome") { appState.openChromeExtensionsPage() }
+                        Button(setupBrowserButtonTitle) { appState.openChromeExtensionsPage() }
                             .buttonStyle(SubtleOutlineButtonStyle())
                     }
                     InsetDivider(leading: 64)
@@ -456,10 +456,16 @@ public struct SetupGuideView: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// "Open Chrome", or the browser the button opens when Google Chrome is not installed.
+    private var setupBrowserButtonTitle: String {
+        let browser = appState.setupBrowser
+        return browser == NativeBrowserSiteRules.googleChrome ? "Open Chrome" : "Open \(browser.appName)"
+    }
+
     @ViewBuilder
     private var chromeStatusLine: some View {
         if let profile = appState.connectedBrowserProfiles.first {
-            SetupStatusLine(kind: .success, text: String(localized: "Connected to Chrome profile “\(profile.profileName)”"))
+            SetupStatusLine(kind: .success, text: String(localized: "Connected to \(profile.browserLabel) profile “\(profile.profileName)”"))
         } else if let pending = appState.pendingBrowserPairings.first {
             SetupStatusLine(kind: .attention, text: String(localized: "“\(pending)” is waiting for the pairing key"))
         } else {

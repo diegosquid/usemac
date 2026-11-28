@@ -192,7 +192,8 @@
 "Reload" = "Recarregar";
 "Reload the extension so Chrome runs the code now in its folder" = "Recarregar a extensão para o Chrome executar o código que está agora na pasta dela";
 "Open Chrome" = "Abrir o Chrome";
-"This extension predates remote reload: click its reload button in chrome://extensions once" = "Esta extensão é anterior ao recarregamento remoto: clique uma vez no botão de recarregar dela em chrome://extensions";
+"Open %@" = "Abrir o %@";
+"This extension predates remote reload: click its reload button in %@ once" = "Esta extensão é anterior ao recarregamento remoto: clique uma vez no botão de recarregar dela em %@";
 "Outdated" = "Desatualizada";
 "Connected" = "Conectado";
 "1 open tab" = "1 aba aberta";
@@ -252,7 +253,7 @@
 "Paste this key into the UseMac extension popup in each Chrome profile." = "Cole esta chave no pop-up da extensão UseMac em cada perfil do Chrome.";
 "Reset…" = "Redefinir…";
 "Add it from the Chrome Web Store, then paste the pairing key into its popup." = "Adicione-a pela Chrome Web Store e depois cole a chave de pareamento no pop-up dela.";
-"In chrome://extensions, turn on Developer mode, click Load unpacked, press ⌘⇧G and paste the path." = "Em chrome://extensions, ative o Modo do desenvolvedor, clique em Carregar sem compactação, pressione ⌘⇧G e cole o caminho.";
+"In chrome://extensions (brave://extensions in Brave, edge://extensions in Edge), turn on Developer mode, click Load unpacked, press ⌘⇧G and paste the path." = "Em chrome://extensions (brave://extensions no Brave, edge://extensions no Edge), ative o Modo do desenvolvedor, clique em Carregar sem compactação, pressione ⌘⇧G e cole o caminho.";
 "Open Web Store" = "Abrir a Web Store";
 "Copy Path" = "Copiar Caminho";
 "Waiting for the pairing key" = "Aguardando a chave de pareamento";
@@ -364,7 +365,7 @@
 "Add from Chrome Web Store" = "Adicionar pela Chrome Web Store";
 "Opens UseMac Browser Bridge in the Chrome Web Store. Click Add to Chrome." = "Abre o UseMac Browser Bridge na Chrome Web Store. Clique em Usar no Chrome.";
 "Open the extensions page" = "Abra a página de extensões";
-"In Chrome, turn on Developer mode at the top right." = "No Chrome, ative o Modo do desenvolvedor no canto superior direito.";
+"In Chrome, turn on Developer mode at the top right. In Brave or Edge, open brave://extensions or edge://extensions and turn it on there." = "No Chrome, ative o Modo do desenvolvedor no canto superior direito. No Brave ou no Edge, abra brave://extensions ou edge://extensions e ative-o lá.";
 "Load the UseMac extension" = "Carregue a extensão do UseMac";
 "Click Load unpacked, press ⌘⇧G, paste the path and click Select." = "Clique em Carregar sem compactação, pressione ⌘⇧G, cole o caminho e clique em Selecionar.";
 "Pair it with this Mac" = "Pareie a extensão com este Mac";
@@ -372,7 +373,7 @@
 "Copy Key" = "Copiar Chave";
 "Add from Chrome Web Store instead" = "Adicionar pela Chrome Web Store";
 "Load it unpacked instead" = "Carregar sem compactação";
-"Connected to Chrome profile “%@”" = "Conectado ao perfil do Chrome “%@”";
+"Connected to %@ profile “%@”" = "Conectado ao %@ (perfil “%@”)";
 "“%@” is waiting for the pairing key" = "“%@” está aguardando a chave de pareamento";
 "Waiting for the extension…" = "Aguardando a extensão…";
 "Connect your AI agent" = "Conecte o seu agente de IA";
