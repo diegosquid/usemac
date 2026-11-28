@@ -20,7 +20,7 @@ extension UseMacCLI {
 
     private static let batchFlagHelp: [(String, String)] = [
         ("--app <name|pid>", "Target app (default: the app in the JSON, else the paired or frontmost app)"),
-        ("--foreground", "Foreground burst: bring the app to the front, run the steps with real input, then give focus back. Refused with USER_ACTIVE if the user typed or used the mouse in the last 1.5 s. Use only when a background step had no effect or failed with TARGET_NOT_FRONTMOST."),
+        ("--foreground", "Foreground burst: bring the app to the front, run the steps with real input, then give focus back. Refused with USER_ACTIVE if the user typed or used the mouse in the last 1.5 s, and with SCREEN_LOCKED while the Mac's screen is locked. Use only when a background step had no effect or failed with TARGET_NOT_FRONTMOST."),
         ("--foreground-fallback", "Automatically escalate to a foreground burst if a background step fails with TARGET_NOT_FRONTMOST"),
         ("--mode <m>", "Post-action observation mode: auto, delta, interactive, full, none"),
         ("--diff-crop", "Crop post-action screenshot to the changed dirty rect"),
@@ -80,7 +80,7 @@ extension UseMacCLI {
                 usage: ["usemac status"],
                 summary: "Show the daemon version, execution mode, Kill Switch, permissions, paired and frontmost app, connected Chrome profiles and telemetry.",
                 examples: ["usemac status"],
-                json: "DaemonStatus {version, pid, socketPath, policy, killSwitchTripped, permissions {accessibilityGranted, screenRecordingGranted}, pairedApp, frontmostApp, browserProfiles, telemetry}"
+                json: "DaemonStatus {version, pid, socketPath, policy, killSwitchTripped, permissions {accessibilityGranted, screenRecordingGranted}, pairedApp, frontmostApp, browserProfiles, telemetry, screenLocked}"
             )
         case "apps":
             return CommandHelp(
