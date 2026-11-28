@@ -122,7 +122,9 @@ final class AskModeTests: XCTestCase {
         service.setGovernancePolicy(.ask)
         let broker = service.approvals
         broker.timeoutInterval = 0.5
-        broker.minimumVisibleInterval = 0.45
+        // Longer than the timeout, so a slow runner can't let the queued prompt expire before the test reads it.
+        // The test denies it at once, so this adds no run time.
+        broker.minimumVisibleInterval = 2
 
         async let first = service.handle(evalRequest("1+1"))
         let shown = try await requirePrompt(broker)
@@ -131,13 +133,15 @@ final class AskModeTests: XCTestCase {
         XCTAssertEqual(both.id, shown.id, "The second request waits behind the first")
         XCTAssertEqual(both.waitingBehind, 1)
 
-        // Nobody answers the first: it times out, and the second reaches the screen with at least 0.45 s to go.
+        // Nobody answers the first: it times out, and the second reaches the screen with the full minimum to go.
+        // Measured from the first prompt's deadline (it can only reach the screen after that), not from when
+        // this test gets to run again.
         let firstResponse = await first
         XCTAssertEqual(firstResponse.error?.code, "APPROVAL_TIMEOUT")
         let next = try XCTUnwrap(broker.currentPrompt)
         XCTAssertNotEqual(next.id, shown.id)
         XCTAssertEqual(next.waitingBehind, 0)
-        XCTAssertGreaterThan(next.deadline.timeIntervalSinceNow, 0.2)
+        XCTAssertGreaterThanOrEqual(next.deadline.timeIntervalSince(shown.deadline), broker.minimumVisibleInterval - 0.01)
         XCTAssertTrue(broker.decide(promptId: next.id, decision: .deny, click: testClick))
         let secondResponse = await second
         XCTAssertEqual(secondResponse.error?.code, "APPROVAL_DENIED")
