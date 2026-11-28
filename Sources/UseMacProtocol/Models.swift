@@ -4,6 +4,11 @@ import Darwin
 public enum UseMacDefaults {
     public static let version = "0.11.0"
     public static let buildNumber = "67"
+    /// Version of the agent-facing protocol (socket methods and fields, error codes, CLI exit codes, MCP tool
+    /// names). Bump it only for a breaking change; additive changes keep it. See docs/COMPATIBILITY.md.
+    public static let protocolVersion = 1
+    /// The socket methods this build answers, sorted. Derived from `RPCMethod` so it cannot drift.
+    public static let protocolCapabilities: [String] = RPCMethod.allCases.map(\.rawValue).sorted()
     public static let applicationSupportFolderName = "UseMac"
 
     /// Private per-user folder (mode 0700) that holds the default socket, like tmux's `/tmp/tmux-$UID`.
@@ -1816,6 +1821,10 @@ public struct BrowserCursorEvent: Codable, Equatable, Sendable {
 
 public struct DaemonStatus: Codable, Equatable, Sendable {
     public var version: String
+    /// nil when an older daemon, from before protocol versions, wrote this status.
+    public var protocolVersion: Int?
+    /// The socket methods the daemon answers, sorted; nil from an older daemon.
+    public var capabilities: [String]?
     public var pid: Int32
     public var socketPath: String
     public var policy: GovernancePolicy
@@ -1828,6 +1837,8 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
 
     public init(
         version: String = UseMacDefaults.version,
+        protocolVersion: Int? = UseMacDefaults.protocolVersion,
+        capabilities: [String]? = UseMacDefaults.protocolCapabilities,
         pid: Int32,
         socketPath: String,
         policy: GovernancePolicy,
@@ -1839,6 +1850,8 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         browserProfiles: [BrowserProfileStatus] = []
     ) {
         self.version = version
+        self.protocolVersion = protocolVersion
+        self.capabilities = capabilities
         self.pid = pid
         self.socketPath = socketPath
         self.policy = policy
@@ -1848,6 +1861,27 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         self.frontmostApp = frontmostApp
         self.telemetry = telemetry
         self.browserProfiles = browserProfiles
+    }
+}
+
+extension DaemonStatus {
+    /// "Protocol: 1 | Capabilities (29): act, app_menu, …", for the CLI and MCP status text.
+    public var protocolSummaryLine: String {
+        let version = protocolVersion.map { "\($0)" } ?? "unknown (older daemon)"
+        let methods = capabilities.map { "(\($0.count)): \($0.joined(separator: ", "))" } ?? ": unknown"
+        return "Protocol: \(version) | Capabilities \(methods)"
+    }
+
+    /// One line when the daemon's protocol version differs from the client's, saying which side is older;
+    /// nil when they match. A status without `protocolVersion` comes from a daemon older than protocol 1.
+    public func protocolMismatchNote(clientProtocolVersion: Int = UseMacDefaults.protocolVersion) -> String? {
+        let daemonVersion = protocolVersion ?? 0
+        guard daemonVersion != clientProtocolVersion else { return nil }
+        if daemonVersion < clientProtocolVersion {
+            let reported = protocolVersion.map { "speaks protocol \($0)" } ?? "reports no protocol version"
+            return "Protocol mismatch: the daemon is older (it \(reported), this CLI speaks protocol \(clientProtocolVersion)). Update or restart UseMac."
+        }
+        return "Protocol mismatch: this CLI is older (it speaks protocol \(clientProtocolVersion), the daemon speaks protocol \(daemonVersion)). Use the usemac CLI that ships with UseMac.app."
     }
 }
 

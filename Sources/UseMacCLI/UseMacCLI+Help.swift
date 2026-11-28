@@ -78,9 +78,10 @@ extension UseMacCLI {
         case "status":
             return CommandHelp(
                 usage: ["usemac status"],
-                summary: "Show the daemon version, execution mode, Kill Switch, permissions, paired and frontmost app, connected Chrome profiles and telemetry.",
+                summary: "Show the daemon version, protocol version and capabilities, execution mode, Kill Switch, permissions, paired and frontmost app, connected Chrome profiles and telemetry.",
+                notes: ["capabilities lists the socket methods the daemon answers; check it before using a newer method. If the daemon's protocolVersion differs from this CLI's, one line says which side is older (on stderr with --json). See docs/COMPATIBILITY.md."],
                 examples: ["usemac status"],
-                json: "DaemonStatus {version, pid, socketPath, policy, killSwitchTripped, permissions {accessibilityGranted, screenRecordingGranted}, pairedApp, frontmostApp, browserProfiles, telemetry}"
+                json: "DaemonStatus {version, protocolVersion, capabilities, pid, socketPath, policy, killSwitchTripped, permissions {accessibilityGranted, screenRecordingGranted}, pairedApp, frontmostApp, browserProfiles, telemetry}"
             )
         case "apps":
             return CommandHelp(

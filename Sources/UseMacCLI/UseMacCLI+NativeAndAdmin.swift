@@ -40,6 +40,8 @@ extension UseMacCLI {
         if options.json {
             if let status = res.status {
                 printEncodableJSON(status)
+                // On stderr, so stdout stays one JSON document.
+                if let note = status.protocolMismatchNote() { writeStderr(note + "\n") }
                 return 0
             }
             printEncodableJSON(res)
@@ -54,6 +56,8 @@ extension UseMacCLI {
             ? "[in-process] (daemon not detected at \(options.socketPath))"
             : "[daemon] (\(s.socketPath))"
         print("UseMac v\(s.version) \(modeNote)")
+        print(s.protocolSummaryLine)
+        if let note = s.protocolMismatchNote() { print(note) }
         print("PID: \(s.pid) | Policy: \(s.policy.rawValue) | Kill Switch: \(s.killSwitchTripped ? "TRIPPED" : "normal")")
         print("Permissions: Accessibility=\(s.permissions.accessibilityGranted ? "ok" : "denied"), Screen Recording=\(s.permissions.screenRecordingGranted ? "ok" : "denied")")
         if let paired = s.pairedApp {
