@@ -82,7 +82,7 @@ Whenever you automate **Google Chrome**, use the `browser_*` methods (socket), `
 | Method | Description |
 | :--- | :--- |
 | `ping` | Health and round-trip check (`pong`). |
-| `status` | Daemon status, execution mode, Kill Switch state, permissions, telemetry and connected Chrome profiles. |
+| `status` | Daemon status, execution mode, Kill Switch state, permissions, telemetry and connected Chrome profiles; `screenLocked` is `true` while the Mac's screen is locked. |
 | `list_apps` | Running macOS GUI apps with PIDs, bundle IDs and window metadata. Leaves out UseMac and apps the user's rules block. |
 | `observe` | Compact Accessibility tree snapshot (`@e1..@eN`, stable across observes, viewport-first, `includeOffscreen` defaults to `false` with `offscreenCount`), server-side `filter` (`role`, `text`, `selector`, `viewportOnly`), optional diff and parallel screenshot. Auto-fuses Apple Vision OCR `@v1..@vN` elements on AX-blind windows. |
 | `act` | Batch of native UI steps (`click`, `setValue`, `type`, `pressKey`, `drag`, `saveFile`, `scroll`, `scrollIntoView`, `axAction`, `waitFor`, `uploadFile`, `assert`, `scrollUntil`, `fillForm`, `menuAction`, `optional: true`), targeted by `elementId` or `match`. Supports `observationMode`, `returnDiffOnly`, `diffCrop`, inline `verify`, `foreground`, `foregroundFallback`, `waitForIdleMs`, and `waitForLeaseMs`. |
@@ -385,7 +385,7 @@ When `UseMac.app` is closed, action commands (`act`, `click`, `set`, `type`, `ke
 | `3` | Daemon required (`DAEMON_REQUIRED`). |
 | `4` | Blocked by a safety rule or the user (`POLICY_BLOCKED`, `POLICY_LOCKED`, `APPROVAL_DENIED`, `APPROVAL_TIMEOUT`, `URL_BLOCKED`, `UPLOAD_BLOCKED`, `SELF_TARGET_BLOCKED`, `TARGET_BLOCKED`, `DEBUG_CAPTURE_OFF`). |
 | `5` | The screen is not what you expected (`STALE_SNAPSHOT`, `ELEMENT_NOT_FOUND`, `WAIT_TIMEOUT`). |
-| `6` | The step needs the app in front, or the user or another task is busy there (`TARGET_NOT_FRONTMOST`, `USER_ACTIVE`, `TARGET_BUSY`). |
+| `6` | The step needs the app in front, or the user or another task is busy there, or the screen is locked (`TARGET_NOT_FRONTMOST`, `USER_ACTIVE`, `TARGET_BUSY`, `SCREEN_LOCKED`). |
 | `7` | This route can't reach it (`RESTRICTED_PAGE`, `CAPTURE_TOO_SMALL`). |
 
 A failed batch exits with the code of its first failed step. With `--json`, success prints the result object itself (`observe` → `WindowSnapshot`, `find` → `{"app","count","matches"}`, `act`/`click`/`set`/`type`/`key` → `BatchActionResult` with `stepResults[].errorCode`, `effect`, `warning`, `resolvedElementId`, `skipped`), and errors go to stdout as:
@@ -462,6 +462,8 @@ A foreground burst brings the target app forward and briefly focuses the pinned 
 2. Pass `"foregroundFallback": true` (opt-in) to let UseMac automatically escalate a `TARGET_NOT_FRONTMOST` / non-responsive step inside the same batch when the user is idle — or rerun just the steps that need it with `"foreground": true` (CLI `--foreground`). UseMac brings the app forward, runs the steps, then gives focus back to the previous app and restores the cursor.
 3. A burst waits up to `waitForIdleMs` (default 2000 ms) for 1.5 s of user inactivity, and is refused with `USER_ACTIVE` if the user keeps typing or moving the mouse. Wait and retry later. Never loop on it or force focus while the user is typing. If the user switches apps mid-burst, the remaining steps fail with `TARGET_NOT_FRONTMOST`.
 
+While the Mac's screen is locked, real keyboard and mouse input would go to the lock screen, so steps that need it and foreground bursts fail with `SCREEN_LOCKED` and nothing is sent. Background steps (`setValue`, `axAction`, `menuAction`, clicks with `AXPress`, events posted to the app) and the `browser_*` methods keep working. Observe and screenshots are not refused; a capture that fails while the screen is locked returns `SCREEN_LOCKED`. `status` reports `screenLocked`.
+
 ### Native file pickers
 
 When an app shows an open panel ("Choose File", "Open…"), don't click through Finder. Find the exact path first (`mdfind`, `ls -lt ~/Downloads`), then send one step to that app:
@@ -508,6 +510,7 @@ UseMac's native overlay marks visible Chromium windows only during restricted-pa
 | `SKILL_NOT_FOUND` | `skill_run` named a skill that does not exist. | List saved skills with `skill_list` before retrying. |
 | `TARGET_NOT_FRONTMOST` | A step needed real input but the app was not in front, or another window was on top of the target window (for keys: the app's focused window was another one). Nothing was sent. | Use a background step (`setValue`, `axAction`, `menuAction`, `scrollIntoView`), or rerun those steps with `foreground: true` / `foregroundFallback: true`. |
 | `USER_ACTIVE` | A foreground burst was refused because the user is typing or using the mouse. | Wait and retry later; never force it. |
+| `SCREEN_LOCKED` | The Mac's screen is locked: a step that needs real keyboard or mouse input, or a foreground burst, was refused, or a capture failed while locked. Nothing was sent. | Use background steps (`setValue`, `axAction`, `menuAction`, `AXPress`) or the `browser_*` methods, or wait until the user unlocks the Mac. Never try to unlock it or type a password. |
 | `TARGET_BUSY` | Another running task is working in this window or tab (it leased it with its first action). Nothing ran. | Wait and retry once it finishes, or work in your own window or tab. Observe and screenshot still work. |
 | `RESTRICTED_PAGE` | The Chrome extension can't script this page (Chrome Web Store, `chrome://`). | Use the hybrid flow above. |
 | `CAPTURE_TOO_SMALL` | The captured window is too small to trust (a helper strip or hidden window). | Don't answer from that image. Observe the app, or bring up the right window and retry. |
@@ -542,6 +545,7 @@ UseMac's native overlay marks visible Chromium windows only during restricted-pa
 - The user's app and site rules (by default: password managers, Keychain Access and password-manager web vaults) are off limits. `list_apps` and `browser_tabs` leave those apps and tabs out, and anything that would reach them returns `TARGET_BLOCKED`. Don't reach them another way (another app, a screenshot, a different URL); only the user changes the rules.
 - Site rules (`TargetRules`) also apply to native `observe`, `act`, `screenshot`, `app_menu`, and `vision_query` in Chromium windows, including display captures that contain Chromium windows. With site rules active, calls are blocked if UseMac can't confirm the Chromium site.
 - Never take focus while the user is typing: no foreground burst after `USER_ACTIVE`, no `open -a` without `-g`.
+- Never try to unlock the Mac or type its password. On `SCREEN_LOCKED`, use background steps or the `browser_*` methods, or wait until the user unlocks it.
 - Never try to change the execution mode, read the pairing key, or work around the Kill Switch.
 
 ---
