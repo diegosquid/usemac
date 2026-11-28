@@ -300,7 +300,8 @@ final class ExtensionReloadBridgeTests: XCTestCase {
         XCTAssertTrue(connected)
 
         // Chrome restarts the extension with the new code, which pairs again.
-        // `connect` reads no state of the test case, and the test awaits this task.
+        // `connect` reads no state of the test case, and the test awaits this task. The task names the class instead
+        // of `Self`: the region checker cannot check a captured dynamic `Self`.
         let test = TaskHandoff(self)
         let reconnect = Task { () -> URLSessionWebSocketTask? in
             let deadline = Date().addingTimeInterval(5)
@@ -308,7 +309,7 @@ final class ExtensionReloadBridgeTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: 20_000_000)
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
-            return try? await test.value.connect(port: port, key: key, version: "0.6.0 beta 3", extensionId: Self.bundledId).0
+            return try? await test.value.connect(port: port, key: key, version: "0.6.0 beta 3", extensionId: ExtensionReloadBridgeTests.bundledId).0
         }
 
         let outcome = await bridge.reloadExtension(reconnectTimeoutSeconds: 5)
