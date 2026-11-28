@@ -74,6 +74,7 @@ flowchart LR
 - **macOS 15** or later
 - **Apple Silicon** (`arm64`)
 - **Google Chrome** (120 or later) for background browser tab automation
+- The app follows the system language: English and Brazilian Portuguese. Agents, the CLI and error codes always use English.
 
 ## Install
 

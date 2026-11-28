@@ -49,7 +49,7 @@ struct ChromeExtensionProfileRow: View {
 
                 StatusDot(
                     color: outdated ? UseMacTheme.statusAmber : UseMacTheme.statusGreen,
-                    label: outdated ? "Outdated" : "Connected"
+                    label: outdated ? String(localized: "Outdated") : String(localized: "Connected")
                 )
             }
         }
@@ -59,13 +59,15 @@ struct ChromeExtensionProfileRow: View {
 
     private var subtitle: String {
         var parts = [
-            "\(profile.tabCount) open \(profile.tabCount == 1 ? "tab" : "tabs")",
-            "extension \(profile.extensionVersion)"
+            profile.tabCount == 1
+                ? String(localized: "1 open tab")
+                : String(localized: "\(profile.tabCount) open tabs"),
+            String(localized: "extension \(profile.extensionVersion)")
         ]
         switch profile.extensionSource {
-        case "app": parts.append("from UseMac")
-        case "web_store": parts.append("from the Chrome Web Store")
-        case "other_folder": parts.append("from another folder")
+        case "app": parts.append(String(localized: "from UseMac"))
+        case "web_store": parts.append(String(localized: "from the Chrome Web Store"))
+        case "other_folder": parts.append(String(localized: "from another folder"))
         default: break
         }
         return parts.joined(separator: " · ")
@@ -88,17 +90,17 @@ extension AppState {
         if outcome.error?.code == "BROWSER_BUSY" {
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "Agents are using Chrome"
-            alert.informativeText = "Reloading the extension in “\(profile.profileName)” stops their browser work."
-            alert.addButton(withTitle: "Reload Anyway")
-            alert.addButton(withTitle: "Cancel")
+            alert.messageText = String(localized: "Agents are using Chrome")
+            alert.informativeText = String(localized: "Reloading the extension in “\(profile.profileName)” stops their browser work.")
+            alert.addButton(withTitle: String(localized: "Reload Anyway"))
+            alert.addButton(withTitle: String(localized: "Cancel"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
             outcome = await engine.chromeBridge.reloadExtension(sessionId: profile.id, force: true)
         }
         if let error = outcome.error {
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "Couldn't reload the extension"
+            alert.messageText = String(localized: "Couldn't reload the extension")
             alert.informativeText = error.message
             alert.runModal()
         }

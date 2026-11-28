@@ -147,7 +147,7 @@ public struct AgentOverlayView: View {
         let localX = rect.x - Double(screenFrame.origin.x)
         let localY = rect.y - screenCGTopY
         let blue = Color(red: 0.102, green: 0.451, blue: 0.910)
-        let label = "UseMac is controlling this window"
+        let label = String(localized: "UseMac is controlling this window")
         let pillText = state.step.flatMap { $0.isEmpty ? nil : "\(label) · \($0)" } ?? label
 
         return RoundedRectangle(cornerRadius: 10, style: .continuous)

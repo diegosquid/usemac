@@ -45,6 +45,27 @@ unpacked in `chrome://extensions`, preferably in a Chrome profile you use only f
   as the entries already there.
 - Fill in the pull request template. CI must pass.
 
+## Translating the app
+
+The app's interface is in English and Brazilian Portuguese. The translations are classic `.strings` files in
+`Assets/Localization/<language>.lproj/Localizable.strings`, whose keys are the English text;
+`scripts/bundle-app.sh` copies them into the app. CLI output, error codes, hints and anything else agents read stay
+in English: don't translate them.
+
+- **Text in a SwiftUI view** (`Text("…")`, `Button("…")`, `Toggle`, `Label`, `.help("…")`, …) is looked up by
+  itself. Text built anywhere else (a `String` property or parameter, an `NSAlert`, an `NSMenuItem`) needs
+  `String(localized: "…")` where it is written.
+- **Add the key** to `pt-BR.lproj/Localizable.strings`, exactly as the code writes it, punctuation and "…" included.
+  An interpolation becomes a format specifier: `%@` for text, `%lld` for an `Int`, `%lf` for a `Double`, so
+  `Text("Step \(n) of \(count)")` is the key `"Step %lld of %lld"`. The translation keeps the same specifiers, in the
+  same order. Use the terms in the glossary at the top of that file.
+- **Check** that every key matches the code and every text has a translation, then run the tests:
+
+  ```bash
+  python3 scripts/check-localization.py            # add --survey to list other literals to review by hand
+  swift test --filter LocalizationTests
+  ```
+
 ## Safety-critical changes
 
 Some paths decide what every user's app downloads, what every user's agents are told, and which limits agents
