@@ -8,11 +8,14 @@ Until 1.0 ships, this is the intended policy, and the [changelog](../CHANGELOG.m
 
 ## Protocol version and capabilities
 
-`status` (socket), `usemac status` (CLI, text and `--json`) and the MCP status (`usemac_discover` with
-`kind: "status"`, or `usemac_session` with `action: "status"`) report two fields:
+The `status` socket result and `usemac status --json` carry two fields:
 
 - `protocolVersion`: an integer that changes only with a breaking change. The current `protocolVersion` is `1`.
 - `capabilities`: the names of the socket methods the daemon answers, sorted.
+
+The text outputs, `usemac status` and the MCP status (`usemac_discover` with `kind: "status"`, or
+`usemac_session` with `action: "status"`), show only the version and the number of methods, for example
+`Protocol: 1 | <count> socket methods`. Read the list from the socket result or `--json`.
 
 A daemon released before protocol versions (0.11.0 and earlier) sends neither field. Treat it as older than
 protocol `1`. When the CLI's own protocol version differs from the daemon's, `usemac status` prints one line that

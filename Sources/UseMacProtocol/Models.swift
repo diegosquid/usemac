@@ -1865,11 +1865,12 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
 }
 
 extension DaemonStatus {
-    /// "Protocol: 1 | Capabilities (29): act, app_menu, …", for the CLI and MCP status text.
+    /// "Protocol: 1 | 29 socket methods", for the CLI and MCP status text. The method names themselves are only
+    /// in the structured result (`capabilities`), to keep what agents read short.
     public var protocolSummaryLine: String {
         let version = protocolVersion.map { "\($0)" } ?? "unknown (older daemon)"
-        let methods = capabilities.map { "(\($0.count)): \($0.joined(separator: ", "))" } ?? ": unknown"
-        return "Protocol: \(version) | Capabilities \(methods)"
+        let methods = capabilities.map { " | \($0.count) socket methods" } ?? ""
+        return "Protocol: \(version)\(methods)"
     }
 
     /// One line when the daemon's protocol version differs from the client's, saying which side is older;

@@ -66,7 +66,7 @@ final class ProtocolCompatibilityTests: XCTestCase {
         XCTAssertEqual(status.pid, 4242)
         XCTAssertNil(status.protocolVersion)
         XCTAssertNil(status.capabilities)
-        XCTAssertEqual(status.protocolSummaryLine, "Protocol: unknown (older daemon) | Capabilities: unknown")
+        XCTAssertEqual(status.protocolSummaryLine, "Protocol: unknown (older daemon)")
 
         let response = try JSONDecoder().decode(
             RPCResponse.self,
@@ -82,11 +82,13 @@ final class ProtocolCompatibilityTests: XCTestCase {
         XCTAssertEqual(future.capabilities, ["ping"])
     }
 
-    func testSummaryLineListsTheCapabilities() {
+    /// The text line carries the version and the number of methods only; the names stay in `capabilities`.
+    func testSummaryLineCountsTheCapabilitiesWithoutListingThem() {
         var status = makeStatus()
+        XCTAssertEqual(status.protocolSummaryLine, "Protocol: \(UseMacDefaults.protocolVersion) | \(RPCMethod.allCases.count) socket methods")
         status.capabilities = ["act", "ping"]
         status.protocolVersion = 1
-        XCTAssertEqual(status.protocolSummaryLine, "Protocol: 1 | Capabilities (2): act, ping")
+        XCTAssertEqual(status.protocolSummaryLine, "Protocol: 1 | 2 socket methods")
     }
 
     // MARK: - CLI mismatch line

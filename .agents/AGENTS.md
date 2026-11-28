@@ -40,7 +40,7 @@ printf '{"method":"status"}\n' | nc -U "/tmp/usemac-$(id -u)/usemac.sock"
 
 Confirm `accessibilityGranted: true` and `screenRecordingGranted: true`, and check `browserProfiles` if you will automate Chrome. If a permission is missing, ask the user to allow it in **UseMac → Settings → General → Permissions**.
 
-`status` also reports `protocolVersion` (changes only with a breaking change) and `capabilities` (the socket methods this daemon answers, sorted). Ignore fields you don't know, and check `capabilities` before using a newer method; a daemon from 0.11.0 or earlier sends neither field. What stays stable between releases, and how long the legacy MCP tool names are accepted, is in the [compatibility policy](https://github.com/diegosquid/usemac/blob/main/docs/COMPATIBILITY.md).
+`status` also reports `protocolVersion` (changes only with a breaking change) and `capabilities` (the socket methods this daemon answers, sorted; text status shows only how many). Ignore fields you don't know, and check `capabilities` before using a newer method; a daemon from 0.11.0 or earlier sends neither field. What stays stable between releases, and how long the legacy MCP tool names are accepted, is in the [compatibility policy](https://github.com/diegosquid/usemac/blob/main/docs/COMPATIBILITY.md).
 
 When `UseMac.app` is closed, the CLI and the MCP server only allow reading; actions return `DAEMON_REQUIRED`. Ask the user to open UseMac.
 
