@@ -32,7 +32,8 @@ let package = Package(
             path: "Sources/UseMacEngine",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
-                .enableUpcomingFeature("StrictConcurrency")
+                .enableUpcomingFeature("StrictConcurrency"),
+                .unsafeFlags(["-warnings-as-errors"])
             ],
             linkerSettings: [
                 .linkedFramework("ApplicationServices"),
@@ -63,7 +64,8 @@ let package = Package(
             path: "Sources/UseMacApp",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
-                .enableUpcomingFeature("StrictConcurrency")
+                .enableUpcomingFeature("StrictConcurrency"),
+                .unsafeFlags(["-warnings-as-errors"])
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -77,7 +79,8 @@ let package = Package(
             path: "Sources/UseMacCLI",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
-                .enableUpcomingFeature("StrictConcurrency")
+                .enableUpcomingFeature("StrictConcurrency"),
+                .unsafeFlags(["-warnings-as-errors"])
             ]
         ),
         .testTarget(
@@ -86,7 +89,8 @@ let package = Package(
             path: "Tests/UseMacTests",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
-                .enableUpcomingFeature("StrictConcurrency")
+                .enableUpcomingFeature("StrictConcurrency"),
+                .unsafeFlags(["-warnings-as-errors"])
             ]
         )
     ]
