@@ -52,8 +52,16 @@ as 64 lowercase hex characters. Proofs are compared in constant time. `|` below 
    (`NativeBrowserSiteRules.knownBrowsers`): the family's first browser (Google Chrome for `chrome`), unless that one
    isn't running and exactly one other browser of the family is (Chrome Canary, Arc, …). A missing, unknown or
    non-string `browser` means Google Chrome. The daemon has no way to identify the process at the other end of the
-   socket, so this is a report, not a proof: it picks names and bundle IDs for display and hints, and which profile
-   the app asks about a native window of that browser, never what the extension may do.
+   socket, so this is a report, not a proof. It picks names and bundle IDs for display and hints, and which profile
+   the app asks about a native window of that browser. It can only add refusals: when the user's denied apps match
+   the profile's browser, every browser command, result, tab list and stream frame of that profile is refused
+   (`TARGET_BLOCKED`, naming the browser), while denying Google Chrome still refuses every profile. Because Chrome's
+   Beta, Dev and Canary builds, Arc and Chromium can map to Google Chrome, the reliable way to keep agents out of a
+   browser is not to pair the extension there.
+
+   `profileName` is the name the user gave the profile in the popup. An unnamed profile is called after the
+   browser family (`Chrome`, `Brave`, `Edge`, `Opera`), so unnamed profiles in Chrome and Brave don't share a name;
+   Arc and Chrome's other builds are called `Chrome` too.
 
    `hello` carries no e-mail, no window titles and no tab count. A `hello` whose `protocol` is not `2`, or whose
    `clientNonce` is not 64 hex characters, gets `{"type":"auth_failed","reason":"bad_hello"}` and the socket is closed.

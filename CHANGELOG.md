@@ -8,7 +8,11 @@ All notable changes to UseMac are documented here. The format follows
 
 ### Added
 
-- **Other Chromium browsers (#18):** the extension also works in Brave, Microsoft Edge, Arc and Chrome Beta or Canary. It reports its browser when it connects, `browser_status` shows each profile's `browserName` and `browserBundleId` (Google Chrome when UseMac can't tell), and restricted-page hints, the live preview and Settings use that browser instead of assuming Google Chrome. The setup guide and Settings name `brave://extensions` and `edge://extensions`.
+- **Other Chromium browsers (#18):** the extension also works in Brave, Microsoft Edge, Arc and Chrome Beta or Canary. It reports its browser when it connects, `browser_status` shows each profile's `browserName` and `browserBundleId` (Google Chrome when UseMac can't tell), and restricted-page hints, the live preview and Settings use that browser instead of assuming Google Chrome. The setup guide and Settings name `brave://extensions` and `edge://extensions`. A profile you haven't named is called after its browser (Brave, Edge), so unnamed profiles in two browsers no longer share the name Chrome.
+
+### Security
+
+- **Block rules for other browsers (#18):** blocking a browser's bundle ID in the app and site rules (for example `com.brave.Browser`) now also blocks the browser tools on the profiles paired in that browser, with `TARGET_BLOCKED` naming it. Blocking Google Chrome still blocks every profile. UseMac can't always tell Chrome's Beta, Dev and Canary builds, Arc or Chromium apart from Google Chrome, so to keep agents out of a browser reliably, don't pair the extension there.
 
 ## [0.11.0] - 2026-11-27
 
