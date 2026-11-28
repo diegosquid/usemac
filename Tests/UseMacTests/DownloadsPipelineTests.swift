@@ -371,11 +371,13 @@ final class DownloadsPipelineTests: XCTestCase {
         let ready = await waitForBridgeCondition { service.chromeBridge.connectedProfiles().first?.profileName == "Work" }
         XCTAssertTrue(ready)
 
+        // nonisolated(unsafe): only the responder task calls it, and the tests' reply closures mutate nothing they capture.
+        nonisolated(unsafe) let replyToRequest = reply
         let responder = Task {
             while !Task.isCancelled {
                 guard let request = try? await receiveBridgeJSON(from: socket) else { break }
                 guard request["type"] as? String == "request", let id = request["id"] as? String else { continue }
-                let payload = reply(request).merging([
+                let payload = replyToRequest(request).merging([
                     "type": "response", "id": id, "ok": true, "profileName": "Work"
                 ]) { value, _ in value }
                 try await sendBridgeJSON(payload, on: socket)
