@@ -51,6 +51,8 @@ NOT_TRANSLATED = {
     "⌥Space", "⇧⌘⎋", "UseMac Browser Bridge",
     "v%@", "v%@ (%@)",  # version numbers
     "JSON Lines (.jsonl)…", "CSV (.csv)…",  # file formats
+    "Skills",  # the glossary keeps "skill"
+    "https://example.com/*",  # a placeholder URL pattern
 }
 
 SPECIFIER = r"(?:%@|%lld|%ld|%d|%lf|%f|%llu|%lu|%u)"

@@ -67,7 +67,7 @@ struct SkillsSectionView: View {
                 HStack(spacing: 10) {
                     Circle().fill(Color.red).frame(width: 7, height: 7)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Recording “\(title.isEmpty ? "Untitled tab" : title)”")
+                        Text("Recording “\(SkillBrowserTab.displayTitle(title))”")
                             .font(.system(size: 13, weight: .medium))
                         Text("\(events.count) steps\(profile.map { " · \($0)" } ?? ""). Typed text is never recorded.")
                             .font(.system(size: 11.5))
@@ -168,12 +168,13 @@ struct SkillsSectionView: View {
     }
 
     private func rowDetail(_ skill: SkillRecord) -> String {
-        var parts = ["\(skill.steps.count) step\(skill.steps.count == 1 ? "" : "s")"]
+        let count = skill.steps.count
+        var parts = [count == 1 ? String(localized: "1 step") : String(localized: "\(count) steps")]
         let params = skill.uiParameterNames
-        if !params.isEmpty { parts.append("params: " + params.joined(separator: ", ")) }
+        if !params.isEmpty { parts.append(String(localized: "params: \(params.joined(separator: ", "))")) }
         if let app = skill.app, !app.isEmpty { parts.append(app) }
         if let pattern = skill.urlPattern, !pattern.isEmpty { parts.append(pattern) }
-        parts.append("run \(skill.runCount)×")
+        parts.append(String(localized: "run \(skill.runCount)×"))
         return parts.joined(separator: " · ")
     }
 }
@@ -194,7 +195,7 @@ private struct ChromeRecorderPicker: View {
             if loading {
                 ProgressView().controlSize(.small)
             } else if tabs.isEmpty {
-                Text(notice ?? "No eligible tabs are open.")
+                Text(notice ?? String(localized: "No eligible tabs are open."))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             } else {
@@ -262,7 +263,7 @@ private struct SkillDraftReviewView: View {
                 Text(presentation.originalName == nil ? "Review new skill" : "Edit skill")
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Text(draft.sourceLabel)
+                Text(Self.localizedSource(draft.sourceLabel))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 if presentation.drafts.count > 1 {
@@ -336,6 +337,17 @@ private struct SkillDraftReviewView: View {
         }
         .onAppear(perform: loadFields)
         .onChange(of: index) { loadFields() }
+    }
+
+    /// The engine names where a draft came from in English (agents read it too); the app shows it translated.
+    static func localizedSource(_ label: String) -> String {
+        switch label {
+        case "Chrome recording": return String(localized: "Chrome recording")
+        case "History session": return String(localized: "History session")
+        case "Imported file": return String(localized: "Imported file")
+        case "Saved skill": return String(localized: "Saved skill")
+        default: return label
+        }
     }
 
     private func issues(forStep step: Int?) -> [SkillValidationIssue] {
@@ -430,7 +442,7 @@ private struct SkillRunPanel: View {
 
             if skill.uiTarget == "browser" {
                 if tabs.isEmpty {
-                    Text(notice ?? "Loading Chrome tabs…")
+                    Text(notice ?? String(localized: "Loading Chrome tabs…"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 } else {
@@ -474,7 +486,8 @@ private struct SkillRunPanel: View {
             app: skill.uiTarget == "native" ? skill.app : nil
         )
         failed = !response.ok
-        result = response.ok ? "Finished." : (response.error?.message ?? "The skill did not finish.")
+        result = response.ok ? String(localized: "Finished.")
+            : (response.error?.message ?? String(localized: "The skill did not finish."))
     }
 }
 
