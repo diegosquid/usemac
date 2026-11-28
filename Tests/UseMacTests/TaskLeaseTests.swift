@@ -324,7 +324,11 @@ final class TaskLeaseTests: XCTestCase {
             block(engine)
             let response = await waiting.value
             XCTAssertEqual(response.error?.code, "POLICY_BLOCKED")
-            XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(200))
+            // The wait sees policy changes on a 50 ms tick, so 200 ms is only four ticks. Shared CI runners can
+            // stall far longer than that (#71); the CI budget still proves the 5 s wait ended early.
+            let isCI = ProcessInfo.processInfo.environment["CI"] != nil
+            let budgetMs = isCI ? 1_000 : 200
+            XCTAssertLessThan(ContinuousClock.now - started, .milliseconds(budgetMs))
             XCTAssertEqual(recorder.count("act"), 0)
         }
     }
