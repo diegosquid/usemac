@@ -56,6 +56,7 @@ extension UseMacCLI {
         print("UseMac v\(s.version) \(modeNote)")
         print("PID: \(s.pid) | Policy: \(s.policy.rawValue) | Kill Switch: \(s.killSwitchTripped ? "TRIPPED" : "normal")")
         print("Permissions: Accessibility=\(s.permissions.accessibilityGranted ? "ok" : "denied"), Screen Recording=\(s.permissions.screenRecordingGranted ? "ok" : "denied")")
+        if s.screenLocked { print("Screen: locked (real input and foreground bursts fail with SCREEN_LOCKED)") }
         if let paired = s.pairedApp {
             print("Paired app: \(paired.name) (pid \(paired.pid))")
         }

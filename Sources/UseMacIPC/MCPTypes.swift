@@ -73,6 +73,8 @@ public enum UseMacErrorGuide {
             return "The app's window changed since your last observe, so nothing ran. Observe again and use the new ids, or target the step with match."
         case "USER_ACTIVE":
             return "The user is typing or using the mouse, so the foreground burst was refused. Wait a few seconds and retry; never force it while the user is active."
+        case "SCREEN_LOCKED":
+            return "The Mac's screen is locked, so UseMac sent no real keyboard or mouse input. Use background steps (setValue, axAction, click on an element with AXPress) or the browser_* tools, or wait until the user unlocks the Mac. Never try to unlock it or type a password."
         case "ELEMENT_NOT_FOUND":
             return "No element matched. Observe again (raise maxDepth/maxElements or scroll the list), loosen the match, or check its index."
         case "WAIT_TIMEOUT":

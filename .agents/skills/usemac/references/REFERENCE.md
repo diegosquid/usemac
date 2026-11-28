@@ -112,7 +112,7 @@ USEMAC="{{USEMAC_BIN}}"
 "$USEMAC" debug capture --window preview [--context] [--frames 12 --interval 100] [--out <dir>]
 ```
 
-Exit codes: `0` success; `1` command/RPC failure; `2` invalid usage/JSON; `3` `DAEMON_REQUIRED`; `4` safety block (`POLICY_BLOCKED`, `POLICY_LOCKED`, `APPROVAL_DENIED`, `APPROVAL_TIMEOUT`, `URL_BLOCKED`, `UPLOAD_BLOCKED`, `SELF_TARGET_BLOCKED`, `TARGET_BLOCKED`, `DEBUG_CAPTURE_OFF`); `5` screen changed (`STALE_SNAPSHOT`, `ELEMENT_NOT_FOUND`, `WAIT_TIMEOUT`); `6` focus/busy (`TARGET_NOT_FRONTMOST`, `USER_ACTIVE`, `TARGET_BUSY`); `7` switch route (`RESTRICTED_PAGE`, `CAPTURE_TOO_SMALL`).
+Exit codes: `0` success; `1` command/RPC failure; `2` invalid usage/JSON; `3` `DAEMON_REQUIRED`; `4` safety block (`POLICY_BLOCKED`, `POLICY_LOCKED`, `APPROVAL_DENIED`, `APPROVAL_TIMEOUT`, `URL_BLOCKED`, `UPLOAD_BLOCKED`, `SELF_TARGET_BLOCKED`, `TARGET_BLOCKED`, `DEBUG_CAPTURE_OFF`); `5` screen changed (`STALE_SNAPSHOT`, `ELEMENT_NOT_FOUND`, `WAIT_TIMEOUT`); `6` focus/busy/locked (`TARGET_NOT_FRONTMOST`, `USER_ACTIVE`, `TARGET_BUSY`, `SCREEN_LOCKED`); `7` switch route (`RESTRICTED_PAGE`, `CAPTURE_TOO_SMALL`).
 
 ---
 
@@ -186,6 +186,7 @@ In Chrome, `browser_open` and `browser_act` intercept JavaScript dialogs (`alert
 | `SKILL_NOT_FOUND` | `skill_run` named a skill that does not exist in `SkillStore`. | Check available skills with `skill_list`. |
 | `TARGET_NOT_FRONTMOST` | Step required real input while app/window wasn't frontmost or was covered. Nothing sent. | Use a background AX step (`setValue`, `axAction`, `menuAction`), or rerun with `foreground: true` / `foregroundFallback: true`. |
 | `USER_ACTIVE` | Foreground burst refused because user interacted within 1.5 s (or after `waitForIdleMs`). | Wait and retry later; never force focus. |
+| `SCREEN_LOCKED` | Mac's screen is locked: real-input step or foreground burst refused (nothing sent), or a native capture failed while locked. `status` shows `screenLocked`. | Use background steps (`setValue`, `axAction`, `menuAction`, `AXPress`) or `browser_*`, or wait for the user to unlock. Never try to unlock it or type a password. |
 | `TARGET_BUSY` | Another running task leased this window or tab. Nothing ran. | Wait and retry later, or open your own tab/window; reads still work. |
 | `RESTRICTED_PAGE` | Chrome extension cannot script this page (`chrome://`, Web Store). | Switch to hybrid native Chrome flow above. |
 | `CAPTURE_TOO_SMALL` | Captured window is too small to trust (helper strip/hidden). | Do not rely on image; observe or target the main window. |

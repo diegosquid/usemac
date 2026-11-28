@@ -1825,6 +1825,8 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
     public var frontmostApp: AppDescriptor?
     public var telemetry: TelemetrySummary
     public var browserProfiles: [BrowserProfileStatus]
+    /// The Mac's screen is locked: real input and foreground bursts fail with `SCREEN_LOCKED`.
+    public var screenLocked: Bool
 
     public init(
         version: String = UseMacDefaults.version,
@@ -1836,7 +1838,8 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         pairedApp: AppDescriptor? = nil,
         frontmostApp: AppDescriptor? = nil,
         telemetry: TelemetrySummary,
-        browserProfiles: [BrowserProfileStatus] = []
+        browserProfiles: [BrowserProfileStatus] = [],
+        screenLocked: Bool = false
     ) {
         self.version = version
         self.pid = pid
@@ -1848,6 +1851,23 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         self.frontmostApp = frontmostApp
         self.telemetry = telemetry
         self.browserProfiles = browserProfiles
+        self.screenLocked = screenLocked
+    }
+
+    /// Status from an older daemon has no `screenLocked`: it decodes as not locked.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try c.decode(String.self, forKey: .version)
+        self.pid = try c.decode(Int32.self, forKey: .pid)
+        self.socketPath = try c.decode(String.self, forKey: .socketPath)
+        self.policy = try c.decode(GovernancePolicy.self, forKey: .policy)
+        self.killSwitchTripped = try c.decode(Bool.self, forKey: .killSwitchTripped)
+        self.permissions = try c.decode(PermissionStatus.self, forKey: .permissions)
+        self.pairedApp = try c.decodeIfPresent(AppDescriptor.self, forKey: .pairedApp)
+        self.frontmostApp = try c.decodeIfPresent(AppDescriptor.self, forKey: .frontmostApp)
+        self.telemetry = try c.decode(TelemetrySummary.self, forKey: .telemetry)
+        self.browserProfiles = try c.decode([BrowserProfileStatus].self, forKey: .browserProfiles)
+        self.screenLocked = try c.decodeIfPresent(Bool.self, forKey: .screenLocked) ?? false
     }
 }
 

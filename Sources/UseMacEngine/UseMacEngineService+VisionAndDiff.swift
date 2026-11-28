@@ -265,6 +265,10 @@ extension UseMacEngineService {
         } catch {
             let latencyMs = elapsedMs(since: startNs)
             appendAudit(method: request.method.rawValue, targetApp: targetApp?.name, summary: error.localizedDescription, latencyMs: latencyMs, success: false)
+            // Captures are not refused up front while the screen is locked; only a failed one says why.
+            if ScreenLockMonitor.isScreenLocked() {
+                return .failure(id: request.id, code: ScreenLockMonitor.errorCode, message: ScreenLockMonitor.captureFailedMessage, latencyMs: latencyMs)
+            }
             return .failure(
                 id: request.id,
                 code: "CAPTURE_FAILED",
@@ -340,6 +344,10 @@ extension UseMacEngineService {
         }
         guard case .image(let input) = resolved else {
             let latencyMs = elapsedMs(since: startNs)
+            // Nothing to look at after the native capture failed: while the screen is locked, say so.
+            if ScreenLockMonitor.isScreenLocked() {
+                return .failure(id: request.id, code: ScreenLockMonitor.errorCode, message: ScreenLockMonitor.captureFailedMessage, latencyMs: latencyMs)
+            }
             return .failure(
                 id: request.id,
                 code: "NO_IMAGE_SOURCE",
