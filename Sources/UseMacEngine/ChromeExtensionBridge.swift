@@ -108,6 +108,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         var extensionId: String?
         var instanceId: String?
         var health: ChromeExtensionHealth?
+        /// Set from hello (`browser`) and the running apps; Google Chrome for extensions that predate the field.
+        var browser = NativeBrowserSiteRules.googleChrome
 
         var ownershipKey: String { instanceId ?? profileName }
 
@@ -157,7 +159,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                 bundledExtensionVersion: health?.bundledVersion,
                 extensionOutdated: health?.outdated,
                 extensionReloadable: health?.reloadable,
-                extensionNote: health?.note
+                extensionNote: health?.note,
+                browserName: browser.appName,
+                browserBundleId: browser.bundleId
             )
         }
     }
@@ -241,9 +245,11 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let profileName: String?
         let clientNonce: String?
         let hasKey: Bool?
+        /// The browser family the extension sees from inside (`chrome`, `edge`, `brave`, `opera`). Informational.
+        let browser: String?
 
         private enum CodingKeys: String, CodingKey {
-            case `protocol`, extensionVersion, extensionId, extensionInstanceId, profileName, clientNonce, hasKey
+            case `protocol`, extensionVersion, extensionId, extensionInstanceId, profileName, clientNonce, hasKey, browser
         }
 
         init(from decoder: Decoder) throws {
@@ -256,6 +262,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             self.profileName = try c.decodeIfPresent(String.self, forKey: .profileName)
             self.clientNonce = try c.decodeIfPresent(String.self, forKey: .clientNonce)
             self.hasKey = try c.decodeIfPresent(Bool.self, forKey: .hasKey)
+            self.browser = try? c.decodeIfPresent(String.self, forKey: .browser)
         }
     }
 
@@ -408,6 +415,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         /// Omitted when nil. What the app knows about this extension, for the extension popup.
         var extensionStatus: ReadyExtensionStatus? = nil
         var ownedTabIds: [Int]? = nil
+        /// The browser the app takes the extension to run in, for its native-fallback hints. Older extensions ignore it.
+        var browserName: String? = nil
+        var browserBundleId: String? = nil
     }
 
     private struct SyncOwnedTabsWireMessage: Encodable {
@@ -619,6 +629,21 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     private var _ownedTabIdsProvider: (@Sendable (String) -> [Int])?
     private var _onPairingStateChanged: (@Sendable () -> Void)?
     private var _onTabStreamEnded: (@Sendable (_ profileName: String, _ tabId: Int, _ reason: String?) -> Void)?
+    private var _runningBundleIds: @Sendable () -> Set<String> = { WorkspaceMonitor.runningBundleIds() }
+
+    /// The running apps' bundle IDs, read at each hello to tell which browser the extension runs in. Tests replace it.
+    internal var runningBundleIds: @Sendable () -> Set<String> {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _runningBundleIds
+        }
+        set {
+            lock.lock()
+            _runningBundleIds = newValue
+            lock.unlock()
+        }
+    }
 
     internal var baseCommandTimeoutSeconds: TimeInterval {
         get {
@@ -979,6 +1004,14 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return readySessionsLocked().map(\.status)
+    }
+
+    /// The browser of the profile that `profileQuery` picks (matched as for browser commands), or Google Chrome
+    /// when no connected profile matches.
+    public func browser(forProfile profileQuery: String?) -> NativeBrowserSiteRules.ChromiumBrowser {
+        lock.lock()
+        defer { lock.unlock() }
+        return resolveSessionLocked(profileQuery: profileQuery)?.browser ?? NativeBrowserSiteRules.googleChrome
     }
 
     public func cancelActiveCommands(tabId: Int? = nil) {
@@ -1792,6 +1825,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     }
 
     private func handleHello(_ payload: HelloPayload?, sessionId: String) {
+        let running = runningBundleIds()
         lock.lock()
         guard let session = sessions[sessionId] else {
             lock.unlock()
@@ -1835,6 +1869,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
             session.profileName = trimmed.isEmpty ? "Chrome" : trimmed
         }
+        // The extension can't tell Chrome's channels or Arc from Chrome; the running apps can (see browser(reported:)).
+        session.browser = NativeBrowserSiteRules.browser(reported: payload.browser, runningBundleIds: running)
         let instanceId = payload.extensionInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines)
         session.instanceId = instanceId?.isEmpty == false ? instanceId : nil
         if let version = payload.extensionVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !version.isEmpty {
@@ -1939,6 +1975,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         var readyMessage = ReadyWireMessage(extensionStatus: session.health.map {
             ReadyExtensionStatus(source: $0.source.rawValue, bundledVersion: $0.bundledVersion, outdated: $0.outdated, reloadable: $0.reloadable, note: $0.note)
         })
+        readyMessage.browserName = session.browser.appName
+        readyMessage.browserBundleId = session.browser.bundleId
         lock.unlock()
 
         timeoutTask.cancel()
