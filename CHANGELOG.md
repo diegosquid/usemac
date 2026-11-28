@@ -6,6 +6,10 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Approval notifications:** when an agent waits for an Ask approval, UseMac posts a macOS notification that says which agent wants to do what and where, and replaces it with a "request expired" notice if nobody answers in time. The notification never answers the prompt; clicking it only brings the prompt forward. Turn it off in **Settings → General → Safety**.
+
 ## [0.11.0] - 2026-11-27
 
 ### Added
