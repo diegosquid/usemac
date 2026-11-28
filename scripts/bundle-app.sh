@@ -154,6 +154,11 @@ if [[ -d "$ROOT_DIR/Extension" ]]; then
   rsync -a --exclude='.DS_Store' --exclude='*.tmp' --exclude='*.bak' --exclude='*.swp' "$ROOT_DIR/Extension/" "$RESOURCES_DIR/chrome-extension/"
 fi
 
+# The interface's translations: one Localizable.strings per language, read from the app's main bundle.
+if [[ -d "$ROOT_DIR/Assets/Localization" ]]; then
+  cp -R "$ROOT_DIR/Assets/Localization/"*.lproj "$RESOURCES_DIR/"
+fi
+
 ICON_PLIST_ENTRY=""
 ICON_GEN_ARGS=("$RESOURCES_DIR/AppIcon.icns")
 if [[ -f "$ROOT_DIR/Assets/usemac-icon-master.png" ]]; then
@@ -186,6 +191,11 @@ cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>pt-BR</string>
+  </array>
   <key>CFBundleDisplayName</key>
   <string>UseMac</string>
   <key>CFBundleExecutable</key>

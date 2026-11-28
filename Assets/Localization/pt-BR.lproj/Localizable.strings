@@ -1,0 +1,455 @@
+/*
+  UseMac app interface: Brazilian Portuguese.
+
+  The key is the English text exactly as the code forms it. An interpolation becomes a format specifier:
+  %@ for text, %lld for a whole number. A translation keeps the same specifiers, in the same order.
+  CLI output, error codes and everything agents read stay in English and are not in this file.
+  How to add or change a string, and how to check this file: CONTRIBUTING.md, "Translating the app".
+
+  Glossary: change a term here and everywhere it appears below.
+    agent                     agente
+    Accessibility             Acessibilidade
+    Screen Recording          Gravação de Tela
+    System Settings           Ajustes do Sistema
+    Settings                  Ajustes
+    Allow / Allowed           Permitir / Permitido
+    Deny                      Negar
+    Block / Blocked           Bloquear / Bloqueado
+    execution mode            modo de execução
+      Autonomous              Autônomo
+      Ask                     Perguntar
+      Block sensitive         Bloquear sensíveis
+      Read-only               Somente leitura
+      Paused                  Pausado
+    Emergency stop            Parada de emergência
+    Stop / Resume Agents      Parar / Retomar Agentes
+    live preview              pré-visualização ao vivo
+    History                   Histórico
+    audit log                 registro de auditoria
+    entry / log               entrada / registro
+    observation / action      observação / ação
+    task / session            tarefa / sessão
+    pairing key / pair        chave de pareamento / parear
+    extension                 extensão
+    tab                       aba
+    Load unpacked             Carregar sem compactação (Chrome's own wording)
+    Developer mode            Modo do desenvolvedor (Chrome's own wording)
+    Add to Chrome             Usar no Chrome (the Chrome Web Store's own wording)
+    setup prompt              prompt de configuração
+    Quit                      Encerrar
+    Reset                     Redefinir
+  Kept as they are: UseMac, Chrome, Chrome Web Store, MCP, CLI, HUD, skill, Unix socket, Apple Vision OCR, and
+  ⌥Space, as the shortcut's key caps show it.
+  Still in English in the app (the code needs a change first): the Ask prompt's buttons and footnote, the problem
+  report window's labels and buttons, Settings → Developer, and text that UseMacEngine creates (activity captions,
+  the menu bar status line, the safety seal and Debug capture notices), which agents read too.
+*/
+
+/* ActivityHUDView: the live preview */
+"Expand Live View" = "Expandir pré-visualização";
+"Hide HUD (⌥Space)" = "Ocultar HUD (⌥Space)";
+"Stopped" = "Parado";
+"Working in Chrome" = "Trabalhando no Chrome";
+"Your own tabs are not shown in the preview." = "Suas próprias abas não aparecem na pré-visualização.";
+"Done" = "Concluído";
+"by %@" = "por %@";
+"Minimize to Pill" = "Minimizar";
+"Close Front Card" = "Fechar cartão da frente";
+"Close Preview (⌥Space)" = "Fechar pré-visualização (⌥Space)";
+"Screen Recording required" = "Gravação de Tela necessária";
+"Enable Live View" = "Ativar pré-visualização";
+
+/* AgentConnectSetupView: Settings → Connect → Quick Setup */
+"Quick Setup" = "Configuração Rápida";
+"Connect All" = "Conectar Todos";
+"Connect all detected clients" = "Conectar todos os clientes detectados";
+"No supported clients were detected on this Mac." = "Nenhum cliente compatível foi detectado neste Mac.";
+"Other supported clients" = "Outros clientes compatíveis";
+"Update" = "Atualizar";
+"Connect" = "Conectar";
+"Configured" = "Configurado";
+"Restart %@ to load the configuration." = "Reinicie o %@ para carregar a configuração.";
+
+/* AgentOverlayWindow */
+"UseMac is controlling this window" = "O UseMac está controlando esta janela";
+
+/* AppState+SafetySeal: the notice in Settings → Safety */
+"OK" = "OK";
+
+/* AppState: alerts and the agent's cursor in the preview */
+"Reset the pairing key?" = "Redefinir a chave de pareamento?";
+"Every Chrome profile will disconnect until you paste the new key into its extension popup." = "Todos os perfis do Chrome serão desconectados até você colar a nova chave no pop-up da extensão de cada um.";
+"Reset key" = "Redefinir chave";
+"Cancel" = "Cancelar";
+"Clicking" = "Clicando";
+"Typing…" = "Digitando…";
+"Scrolling" = "Rolando";
+"Reset permission entries?" = "Redefinir as entradas de permissão?";
+"UseMac will be removed from the missing permission lists in System Settings so you can add it again." = "O UseMac será removido das listas de permissões pendentes nos Ajustes do Sistema para que você possa adicioná-lo de novo.";
+"Reset" = "Redefinir";
+"Agent" = "Agente";
+"Double-clicking" = "Clicando duas vezes";
+"Right-clicking" = "Clicando com o botão direito";
+"Pressing key" = "Pressionando tecla";
+"Focusing" = "Focando";
+"Observing" = "Observando";
+"Inspecting" = "Inspecionando";
+
+/* ApprovalPromptWindow: the Ask prompt. Its buttons and footnote stay in English for now. */
+"Allow this step?" = "Permitir esta etapa?";
+"Denied in %lld s" = "Negado em %lld s";
+
+/* AuditLogView: Settings → History */
+"All" = "Todos";
+"Failed" = "Com falha";
+"History" = "Histórico";
+"Grouped by session, kept for %@ on this Mac." = "Agrupado por sessão, guardado por %@ neste Mac.";
+"Collapse all" = "Recolher tudo";
+"Expand all" = "Expandir tudo";
+"Export" = "Exportar";
+"Export the entries that match the filters" = "Exportar as entradas que correspondem aos filtros";
+"Export the whole history" = "Exportar todo o histórico";
+"Export history" = "Exportar histórico";
+"All agents" = "Todos os agentes";
+"Filter by agent" = "Filtrar por agente";
+"All apps" = "Todos os apps";
+"Filter by app" = "Filtrar por app";
+"Observations" = "Observações";
+"Show observations" = "Mostrar observações";
+"Hide observations to see only what agents changed, with task and settings events" = "Oculte as observações para ver só o que os agentes alteraram, com os eventos de tarefas e de ajustes";
+"Show observations again" = "Mostrar as observações de novo";
+"Clear task filter" = "Limpar filtro de tarefa";
+"Showing the %lld most recent entries. Export to get all of them." = "Mostrando as %lld entradas mais recentes. Exporte para obter todas.";
+"Collapse session" = "Recolher sessão";
+"Expand session" = "Expandir sessão";
+"Copy session title" = "Copiar título da sessão";
+"Show only %@" = "Mostrar só %@";
+"Copy task ID" = "Copiar ID da tarefa";
+"Show only this task" = "Mostrar só esta tarefa";
+"Unknown agent" = "Agente desconhecido";
+"Show only this task: %@" = "Mostrar só esta tarefa: %@";
+"Hide entries" = "Ocultar entradas";
+"Show each entry" = "Mostrar cada entrada";
+"Copy summary" = "Copiar resumo";
+"%@, done" = "%@, concluída";
+"%@, failed" = "%@, com falha";
+"Hide the %lld entries" = "Ocultar as %lld entradas";
+"Show the %lld entries" = "Mostrar as %lld entradas";
+"%lld times, %@" = "%lld vezes, %@";
+"Hides each entry" = "Oculta cada entrada";
+"Shows each entry" = "Mostra cada entrada";
+"Copy entry ID" = "Copiar ID da entrada";
+"Nothing matches these filters" = "Nada corresponde a estes filtros";
+"No history yet" = "Ainda não há histórico";
+"Loading…" = "Carregando…";
+"Try changing or clearing a filter." = "Tente alterar ou limpar um filtro.";
+"Try changing a filter or showing observations." = "Tente alterar um filtro ou mostrar as observações.";
+"Observations and actions your agents run will appear here." = "As observações e ações dos seus agentes aparecerão aqui.";
+"Clear filters" = "Limpar filtros";
+"Export History" = "Exportar Histórico";
+"UseMac History %@.%@" = "Histórico do UseMac %@.%@";
+"Exported 1 entry" = "1 entrada exportada";
+"Exported %lld entries" = "%lld entradas exportadas";
+"Export failed: %@" = "Falha ao exportar: %@";
+"1 year" = "1 ano";
+"1 day" = "1 dia";
+"%lld days" = "%lld dias";
+"1 action" = "1 ação";
+"%lld actions" = "%lld ações";
+"1 read" = "1 leitura";
+"%lld reads" = "%lld leituras";
+"%lld failed" = "%lld com falha";
+"1 event" = "1 evento";
+"%lld events" = "%lld eventos";
+"1 log" = "1 registro";
+"%lld logs" = "%lld registros";
+"Action" = "Ação";
+"Observation" = "Observação";
+"Task or setting" = "Tarefa ou ajuste";
+"Action: changed an app or a page" = "Ação: alterou um app ou uma página";
+"Observation: only read" = "Observação: só leitura";
+"Task or setting change" = "Tarefa ou alteração de ajuste";
+"Keep history" = "Manter histórico";
+"Every observation and action, one file per day in ~/Library/Application Support/UseMac/audit." = "Cada observação e ação, um arquivo por dia em ~/Library/Application Support/UseMac/audit.";
+"Record typed text" = "Gravar texto digitado";
+"On: typed text, set values and page scripts are saved in the history as written." = "Ativado: o texto digitado, os valores definidos e os scripts de página são salvos no histórico como foram escritos.";
+"Off: typed text, set values and page scripts are saved only as their length." = "Desativado: o texto digitado, os valores definidos e os scripts de página são salvos só como o seu tamanho.";
+"Audit log" = "Registro de auditoria";
+"Filter by agent, app and result, or export it as JSON Lines or CSV." = "Filtre por agente, app e resultado, ou exporte como JSON Lines ou CSV.";
+"Show in Finder" = "Mostrar no Finder";
+"Open History" = "Abrir Histórico";
+"Keep only %@ of history?" = "Manter só %@ de histórico?";
+"Delete Older History" = "Apagar Histórico Mais Antigo";
+"History older than that is deleted now and can't be recovered." = "O histórico mais antigo que isso é apagado agora e não pode ser recuperado.";
+
+/* ChromeExtensionProfileRow: Settings → General → Chrome Extension */
+"Reloading…" = "Recarregando…";
+"Reload" = "Recarregar";
+"Reload the extension so Chrome runs the code now in its folder" = "Recarregar a extensão para o Chrome executar o código que está agora na pasta dela";
+"Open Chrome" = "Abrir o Chrome";
+"This extension predates remote reload: click its reload button in chrome://extensions once" = "Esta extensão é anterior ao recarregamento remoto: clique uma vez no botão de recarregar dela em chrome://extensions";
+"Outdated" = "Desatualizada";
+"Connected" = "Conectado";
+"1 open tab" = "1 aba aberta";
+"%lld open tabs" = "%lld abas abertas";
+"extension %@" = "extensão %@";
+"from UseMac" = "do UseMac";
+"from the Chrome Web Store" = "da Chrome Web Store";
+"from another folder" = "de outra pasta";
+"Agents are using Chrome" = "Há agentes usando o Chrome";
+"Reloading the extension in “%@” stops their browser work." = "Recarregar a extensão em “%@” interrompe o trabalho deles no navegador.";
+"Reload Anyway" = "Recarregar Mesmo Assim";
+"Couldn't reload the extension" = "Não foi possível recarregar a extensão";
+
+/* ControlCenterView: Settings */
+"General" = "Geral";
+"Agent active" = "Agente ativo";
+"Background computer control and live window preview." = "Controle do computador em segundo plano e pré-visualização ao vivo das janelas.";
+"UseMac couldn't start" = "Não foi possível iniciar o UseMac";
+"Retry" = "Tentar de Novo";
+"Get started" = "Primeiros passos";
+"Hide" = "Ocultar";
+"Allow Accessibility" = "Permitir Acessibilidade";
+"Allow" = "Permitir";
+"Allow Screen Recording" = "Permitir Gravação de Tela";
+"Pair the Chrome extension" = "Parear a extensão do Chrome";
+"Optional. Needed to control Chrome tabs." = "Opcional. Necessária para controlar abas do Chrome.";
+"Connect your agent" = "Conectar seu agente";
+"Open Connect" = "Abrir Conectar";
+"Completed" = "Concluído";
+"Not completed" = "Não concluído";
+"Live Preview" = "Pré-visualização ao Vivo";
+"Show when agent is active" = "Mostrar quando um agente estiver ativo";
+"Automatically pops up while an agent interacts with an app, and disappears when idle." = "Aparece sozinha enquanto um agente interage com um app e some quando ele fica ocioso.";
+"Preview source" = "Origem da pré-visualização";
+"Stream only the background target window or the entire screen." = "Transmitir só a janela de destino em segundo plano ou a tela inteira.";
+"Window" = "Janela";
+"Full Screen" = "Tela Cheia";
+"Snap corner" = "Canto de encaixe";
+"Drag and flick the preview window to snap magnetically." = "Arraste e solte a janela de pré-visualização para encaixá-la num canto.";
+"Larger preview" = "Pré-visualização maior";
+"Expand the floating preview width from 280 pt to 400 pt." = "Aumentar a largura da pré-visualização flutuante de 280 pt para 400 pt.";
+"Top left" = "Superior esquerdo";
+"Top right" = "Superior direito";
+"Bottom left" = "Inferior esquerdo";
+"Bottom right" = "Inferior direito";
+"Shortcuts" = "Atalhos";
+"Show or hide preview" = "Mostrar ou ocultar a pré-visualização";
+"⌥Space is in use by another app." = "⌥Space está em uso por outro app.";
+"Turn off if another app uses ⌥Space. ⌃⌥Space always works." = "Desative se outro app usar ⌥Space. ⌃⌥Space sempre funciona.";
+"Emergency stop" = "Parada de emergência";
+"⌘⇧⎋ couldn't be registered. Use the menu bar item instead." = "Não foi possível registrar ⌘⇧⎋. Use o item na barra de menus.";
+"Works from any app." = "Funciona em qualquer app.";
+"Chrome Extension" = "Extensão do Chrome";
+"Copy Extension Path" = "Copiar Caminho da Extensão";
+"Copy the extension folder path, for Load unpacked (⌘⇧G) in chrome://extensions" = "Copiar o caminho da pasta da extensão, para Carregar sem compactação (⌘⇧G) em chrome://extensions";
+"Pairing key" = "Chave de pareamento";
+"Paste this key into the UseMac extension popup in each Chrome profile." = "Cole esta chave no pop-up da extensão UseMac em cada perfil do Chrome.";
+"Reset…" = "Redefinir…";
+"Add it from the Chrome Web Store, then paste the pairing key into its popup." = "Adicione-a pela Chrome Web Store e depois cole a chave de pareamento no pop-up dela.";
+"In chrome://extensions, turn on Developer mode, click Load unpacked, press ⌘⇧G and paste the path." = "Em chrome://extensions, ative o Modo do desenvolvedor, clique em Carregar sem compactação, pressione ⌘⇧G e cole o caminho.";
+"Open Web Store" = "Abrir a Web Store";
+"Copy Path" = "Copiar Caminho";
+"Waiting for the pairing key" = "Aguardando a chave de pareamento";
+"Not paired" = "Não pareado";
+"On-Device Vision" = "Visão no Dispositivo";
+"Built into macOS on Apple Neural Engine. Instant text recognition and local verification with zero setup or downloads." = "Integrado ao macOS no Apple Neural Engine. Reconhecimento de texto instantâneo e verificação local, sem configuração nem downloads.";
+"Ready" = "Pronto";
+"Permissions" = "Permissões";
+"Reset stale entries" = "Redefinir entradas antigas";
+"Accessibility" = "Acessibilidade";
+"Inspect UI elements and run clicks or typing in the background." = "Inspecionar elementos da interface e clicar ou digitar em segundo plano.";
+"Screen Recording" = "Gravação de Tela";
+"Stream live previews, take screenshots, and run instant on-device Apple Vision OCR." = "Transmitir pré-visualizações ao vivo, fazer capturas de tela e usar o Apple Vision OCR instantâneo no dispositivo.";
+"Allowed" = "Permitido";
+"Open System Settings" = "Abrir Ajustes do Sistema";
+"Settings" = "Ajustes";
+"Already allowed in System Settings? macOS may need UseMac to restart." = "Já permitiu nos Ajustes do Sistema? O macOS pode precisar que o UseMac reinicie.";
+"Quit & Reopen" = "Encerrar e Reabrir";
+"Safety" = "Segurança";
+"Execution mode" = "Modo de execução";
+"Choose what agents may do on this Mac. Agents can only make it stricter." = "Escolha o que os agentes podem fazer neste Mac. Os agentes só podem torná-lo mais restrito.";
+"Stops every agent now: cancels running actions and blocks reading and acting until you resume." = "Para todos os agentes agora: cancela as ações em andamento e bloqueia leituras e ações até você retomar.";
+"Connect an installed client or copy a setup prompt." = "Conecte um cliente instalado ou copie um prompt de configuração.";
+"Integration Method" = "Método de integração";
+"Fastest path (~0.1 ms, zero MCP token overhead). Installs the skill and connects directly via Unix socket." = "O caminho mais rápido (~0,1 ms, sem custo de tokens do MCP). Instala a skill e conecta direto pelo socket Unix.";
+"Agent Prompt · Unix Socket + Skill (Recommended)" = "Prompt para o agente · Socket Unix + skill (recomendado)";
+"Instructs your agent to register the MCP server and install the background skill." = "Instrui o seu agente a registrar o servidor MCP e instalar a skill de segundo plano.";
+"Agent Prompt · MCP + Skill" = "Prompt para o agente · MCP + skill";
+"Instructs any terminal agent to use the UseMac CLI right away with zero config." = "Instrui qualquer agente de terminal a usar a CLI do UseMac na hora, sem configuração.";
+"Agent Prompt · CLI + Skill" = "Prompt para o agente · CLI + skill";
+"Copied to Pasteboard" = "Copiado para a Área de Transferência";
+"Copy Prompt" = "Copiar Prompt";
+"Agent Files" = "Arquivos para Agentes";
+"Skill & Agent Guide" = "Skill e guia do agente";
+"The usemac skill (SKILL.md) and the agent guide (AGENTS.md), bundled inside UseMac." = "A skill usemac (SKILL.md) e o guia do agente (AGENTS.md), incluídos no UseMac.";
+"Copied" = "Copiado";
+"Paused" = "Pausado";
+"Read-only" = "Somente leitura";
+"Block sensitive" = "Bloquear sensíveis";
+"Offline" = "Offline";
+"Copy key" = "Copiar chave";
+"Unavailable" = "Indisponível";
+"Software Updates" = "Atualizações de Software";
+"Automatic updates" = "Atualizações automáticas";
+"Check silently for signed Sparkle 2 updates in the background." = "Buscar em silêncio, em segundo plano, atualizações assinadas do Sparkle 2.";
+"Beta updates" = "Atualizações beta";
+"Also offer pre-release versions. They get new features first and may have rough edges." = "Oferecer também versões de pré-lançamento. Elas recebem os recursos novos primeiro e podem ter imperfeições.";
+"Check for updates" = "Buscar atualizações";
+"Checks %@ with EdDSA verification." = "Consulta %@ com verificação EdDSA.";
+"Check Now" = "Buscar Agora";
+"Updates" = "Atualizações";
+"This is a development build. Updates are available in release builds." = "Esta é uma versão de desenvolvimento. As atualizações estão disponíveis nas versões de lançamento.";
+
+/* DesignSystem: switches, for VoiceOver */
+"Toggle" = "Alternar";
+"On" = "Ativado";
+"Off" = "Desativado";
+
+/* ExecutionModePicker: the execution modes. UseMacEngine (ExecutionModeChoices) creates this text; agents read it
+   in English, the app shows it in the user's language. */
+"Autonomous" = "Autônomo";
+"Ask" = "Perguntar";
+"Agents can read and act without asking." = "Os agentes podem ler e agir sem perguntar.";
+"Uploads, page scripts and ⌘/⌃ shortcuts wait for your OK." = "Envios de arquivo, scripts de página e atalhos com ⌘/⌃ aguardam a sua aprovação.";
+"Uploads, page scripts and ⌘/⌃ shortcuts are blocked." = "Envios de arquivo, scripts de página e atalhos com ⌘/⌃ são bloqueados.";
+"Agents can look and scroll. Clicks, typing and uploads are blocked." = "Os agentes podem olhar e rolar. Cliques, digitação e envios de arquivo são bloqueados.";
+"Agents can't read the screen or act until you resume." = "Os agentes não podem ler a tela nem agir até você retomar.";
+
+/* PermissionDragHelperPanel */
+"Drag UseMac into Accessibility" = "Arraste o UseMac para Acessibilidade";
+"Drag UseMac into Screen Recording" = "Arraste o UseMac para Gravação de Tela";
+"Drop onto System Settings. If already on after a rebuild, remove it (−) or reset below, then drag again." = "Solte nos Ajustes do Sistema. Se já estiver ativado depois de uma nova compilação, remova-o (−) ou redefina abaixo e arraste de novo.";
+"%@ Granted" = "%@: permissão concedida";
+"You're one step away — grant %@ next." = "Falta só um passo: agora permita %@.";
+"UseMac is ready to inspect and control native apps." = "O UseMac está pronto para inspecionar e controlar apps nativos.";
+"Next" = "Próximo";
+"Already enabled? Reset stale entry" = "Já está ativado? Redefinir a entrada antiga";
+"Open %@ Settings" = "Abrir Ajustes de %@";
+"Reveal UseMac in Finder" = "Mostrar o UseMac no Finder";
+"More options" = "Mais opções";
+"Dismiss" = "Dispensar";
+"Drag UseMac into System Settings" = "Arraste o UseMac para os Ajustes do Sistema";
+
+/* ProblemReportWindow. Its labels and buttons stay in English for now, so the text names
+   "Open issue on GitHub" in English. */
+"An agent prepared this report about a problem with UseMac" = "Um agente preparou este relatório sobre um problema no UseMac";
+"Nothing has been sent. Read it and delete anything you don't want to share. Open issue on GitHub opens a prefilled issue in your browser, and you submit it there." = "Nada foi enviado. Leia o relatório e apague o que não quiser compartilhar. “Open issue on GitHub” abre uma issue preenchida no seu navegador, e você a envia por lá.";
+"Title" = "Título";
+"UseMac already removed typed text, emails, tokens and keys, your home folder, URL query strings and long numbers. Screenshots are never included. Check the rest yourself: app names, page addresses and what the agent wrote stay in." = "O UseMac já removeu o texto digitado, e-mails, tokens e chaves, a sua pasta pessoal, os parâmetros de consulta das URLs e números longos. Capturas de tela nunca são incluídas. Revise o resto você mesmo: os nomes dos apps, os endereços das páginas e o que o agente escreveu continuam no relatório.";
+"This report is too long for a link. Open issue on GitHub copies it, and you paste it into the issue." = "Este relatório é longo demais para um link. “Open issue on GitHub” o copia, e você o cola na issue.";
+"Click with your mouse or trackpad; agents can't check the box or press these buttons." = "Clique com o mouse ou o trackpad; os agentes não podem marcar a caixa nem apertar estes botões.";
+
+/* SetupGuideView: the Setup guide */
+"Welcome to UseMac" = "Boas-vindas ao UseMac";
+"Let your AI agents use real Mac apps and Chrome tabs, quietly in the background, while you stay in control." = "Deixe seus agentes de IA usarem apps reais do Mac e abas do Chrome, discretamente em segundo plano, enquanto você mantém o controle.";
+"Works in the background" = "Funciona em segundo plano";
+"Agents click and type in other apps without taking over your screen." = "Os agentes clicam e digitam em outros apps sem tomar conta da sua tela.";
+"Always visible" = "Sempre visível";
+"A small live preview shows what the agent is doing, as it happens." = "Uma pequena pré-visualização ao vivo mostra o que o agente está fazendo, na hora.";
+"You stay in charge" = "Você continua no comando";
+"Choose what agents may do, and stop them all with ⇧⌘⎋." = "Escolha o que os agentes podem fazer e pare todos com ⇧⌘⎋.";
+"Give UseMac access" = "Dê acesso ao UseMac";
+"macOS asks you to allow these once. You can change them anytime in System Settings." = "O macOS pede que você permita isso uma vez. Você pode mudar quando quiser nos Ajustes do Sistema.";
+"Lets agents read buttons and fields, and click or type in the background." = "Permite que os agentes leiam botões e campos, e cliquem ou digitem em segundo plano.";
+"Lets agents take screenshots, run instant on-device Apple Vision OCR, and shows you a live preview while they work." = "Permite que os agentes façam capturas de tela e usem o Apple Vision OCR instantâneo no dispositivo, e mostra a você uma pré-visualização ao vivo enquanto eles trabalham.";
+"Allowed it already? macOS may need UseMac to reopen." = "Já permitiu? O macOS pode precisar que o UseMac seja reaberto.";
+"Connect Chrome" = "Conectar o Chrome";
+"Optional. Lets agents work in your signed-in Chrome tabs, inside their own UseMac tab group." = "Opcional. Permite que os agentes trabalhem nas abas do Chrome em que você tem sessão iniciada, dentro de um grupo de abas próprio do UseMac.";
+"Add from Chrome Web Store" = "Adicionar pela Chrome Web Store";
+"Opens UseMac Browser Bridge in the Chrome Web Store. Click Add to Chrome." = "Abre o UseMac Browser Bridge na Chrome Web Store. Clique em Usar no Chrome.";
+"Open the extensions page" = "Abra a página de extensões";
+"In Chrome, turn on Developer mode at the top right." = "No Chrome, ative o Modo do desenvolvedor no canto superior direito.";
+"Load the UseMac extension" = "Carregue a extensão do UseMac";
+"Click Load unpacked, press ⌘⇧G, paste the path and click Select." = "Clique em Carregar sem compactação, pressione ⌘⇧G, cole o caminho e clique em Selecionar.";
+"Pair it with this Mac" = "Pareie a extensão com este Mac";
+"Open the extension popup and paste the pairing key." = "Abra o pop-up da extensão e cole a chave de pareamento.";
+"Copy Key" = "Copiar Chave";
+"Add from Chrome Web Store instead" = "Adicionar pela Chrome Web Store";
+"Load it unpacked instead" = "Carregar sem compactação";
+"Connected to Chrome profile “%@”" = "Conectado ao perfil do Chrome “%@”";
+"“%@” is waiting for the pairing key" = "“%@” está aguardando a chave de pareamento";
+"Waiting for the extension…" = "Aguardando a extensão…";
+"Connect your AI agent" = "Conecte o seu agente de IA";
+"Paste this setup prompt into your agent. It installs the UseMac skill and checks the connection." = "Cole este prompt de configuração no seu agente. Ele instala a skill do UseMac e verifica a conexão.";
+"Setup prompt · MCP" = "Prompt de configuração · MCP";
+"Setup prompt · Unix socket" = "Prompt de configuração · Socket Unix";
+"An agent has connected to UseMac" = "Um agente se conectou ao UseMac";
+"Waiting for your agent to connect…" = "Aguardando o seu agente se conectar…";
+"You're all set" = "Tudo pronto";
+"UseMac lives in your menu bar. Ask your agent to do something on your Mac and watch it work in the corner." = "O UseMac fica na barra de menus. Peça ao seu agente para fazer algo no seu Mac e acompanhe o trabalho no canto da tela.";
+"What agents may do" = "O que os agentes podem fazer";
+"Stop every agent" = "Parar todos os agentes";
+"Works from any app. Resume from the menu bar." = "Funciona em qualquer app. Retome pela barra de menus.";
+"Show or hide the live preview" = "Mostrar ou ocultar a pré-visualização ao vivo";
+"You can turn this shortcut off in Settings." = "Você pode desativar este atalho nos Ajustes.";
+"Back" = "Voltar";
+"Get Started" = "Começar";
+"Continue" = "Continuar";
+"Start Using UseMac" = "Começar a Usar o UseMac";
+"Skip for Now" = "Pular por Enquanto";
+"Other (MCP)" = "Outro (MCP)";
+"Step %lld of %lld" = "Etapa %lld de %lld";
+
+/* TargetRulesSettingsView: Settings → App and site rules */
+"App and site rules" = "Regras de apps e sites";
+"Restore Defaults" = "Restaurar Padrões";
+"Restore Block listed with the built-in blocks and clear custom rules" = "Voltar para Bloquear os listados com os bloqueios padrão e apagar as regras personalizadas";
+"Blocked apps" = "Apps bloqueados";
+"Agents never see, capture or control these apps, and the live preview never shows them." = "Os agentes nunca veem, capturam nem controlam estes apps, e a pré-visualização ao vivo nunca os mostra.";
+"Block" = "Bloquear";
+"Blocked sites" = "Sites bloqueados";
+"Chrome tabs on these sites and their subdomains are hidden from agents and never streamed." = "As abas do Chrome nestes sites e nos subdomínios deles ficam ocultas para os agentes e nunca são transmitidas.";
+"Allowed apps" = "Apps permitidos";
+"Apps agents can use without an extra restriction. More restrictive rules take precedence." = "Apps que os agentes podem usar sem restrição extra. As regras mais restritivas têm prioridade.";
+"Allowed sites" = "Sites permitidos";
+"Sites agents can use without an extra restriction. More restrictive rules take precedence." = "Sites que os agentes podem usar sem restrição extra. As regras mais restritivas têm prioridade.";
+"Mode" = "Modo";
+"Agents can use only targets listed under Allow, Read-only or Ask. Blocked targets stay blocked." = "Os agentes só podem usar os alvos listados em Permitidos, Somente leitura ou Perguntar. Os alvos bloqueados continuam bloqueados.";
+"Unlisted apps and sites are allowed. Listed targets follow the most restrictive rule." = "Apps e sites fora das listas são permitidos. Os alvos listados seguem a regra mais restritiva.";
+"Block listed" = "Bloquear os listados";
+"Allow only listed" = "Permitir só os listados";
+"Read-only apps" = "Apps somente leitura";
+"Agents can observe and capture, but mutating actions are blocked." = "Os agentes podem observar e capturar, mas as ações que alteram algo são bloqueadas.";
+"Set Read-only" = "Definir como Somente leitura";
+"Read-only sites" = "Sites somente leitura";
+"Ask before acting — apps" = "Perguntar antes de agir — apps";
+"Mutating actions wait for your approval in the HUD, even in Autonomous mode." = "As ações que alteram algo aguardam a sua aprovação no HUD, mesmo no modo Autônomo.";
+"Require Approval" = "Exigir Aprovação";
+"Ask before acting — sites" = "Perguntar antes de agir — sites";
+"No apps" = "Nenhum app";
+"Remove %@" = "Remover %@";
+"Bundle ID, e.g. com.example.app" = "ID do pacote, por exemplo com.example.app";
+"Add" = "Adicionar";
+"Choose App…" = "Escolher App…";
+"Enter a bundle ID such as com.example.app, or com.example.* for all of a vendor's apps." = "Digite um ID de pacote como com.example.app, ou com.example.* para todos os apps de um fornecedor.";
+"Choose apps for this rule." = "Escolha os apps para esta regra.";
+"No sites" = "Nenhum site";
+"This host only" = "Só este host";
+"Site, e.g. bank.com" = "Site, por exemplo banco.com.br";
+"Enter a host such as bank.com, a URL, or host:port. Start with a dot (.bank.com) for that host only." = "Digite um host como banco.com.br, uma URL ou host:porta. Comece com um ponto (.banco.com.br) para só esse host.";
+
+/* UseMacAppMain: the menu bar menu and the app menus */
+"Mode: %@" = "Modo: %@";
+"Change it in Settings → Safety" = "Altere em Ajustes → Segurança";
+"Open Settings → Developer" = "Abrir Ajustes → Developer";
+"Allow Permissions…" = "Conceder Permissões…";
+"Resume Agents" = "Retomar Agentes";
+"Stop All Agents" = "Parar Todos os Agentes";
+"Hide Live Preview" = "Ocultar Pré-visualização ao Vivo";
+"Show Live Preview" = "Mostrar Pré-visualização ao Vivo";
+"Setup Guide…" = "Guia de Configuração…";
+"Settings…" = "Ajustes…";
+"Check for Updates…" = "Buscar Atualizações…";
+"Quit" = "Encerrar";
+"About UseMac" = "Sobre o UseMac";
+"Hide UseMac" = "Ocultar UseMac";
+"Quit UseMac" = "Encerrar UseMac";
+"Edit" = "Editar";
+"Undo" = "Desfazer";
+"Redo" = "Refazer";
+"Cut" = "Recortar";
+"Copy" = "Copiar";
+"Paste" = "Colar";
+"Select All" = "Selecionar Tudo";
+"Close" = "Fechar";
