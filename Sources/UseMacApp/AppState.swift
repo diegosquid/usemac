@@ -535,6 +535,8 @@ public final class AppState: ObservableObject {
             }
         }
         engine.liveStreamer.onFrame = { [weak self] surface, width, height, sourceBounds, sourceName, isWindow, windowId, pid in
+            // nonisolated(unsafe): an IOSurface may be used from any thread, and the streamer keeps no reference to it.
+            nonisolated(unsafe) let frameSurface = surface
             Task { @MainActor [weak self] in
                 guard let self, self.isStreamActive, !self.isBrowserStreamActive,
                       !self.showingFrozenBrowserFrame, !self.chromePreviewHidden else { return }
@@ -543,7 +545,7 @@ public final class AppState: ObservableObject {
                     guard isWindow, pid == target.pid, windowId == targetWindowId else { return }
                 }
                 self.videoSink.pushFrame(
-                    surface: surface,
+                    surface: frameSurface,
                     width: width,
                     height: height,
                     sourceBounds: sourceBounds,
@@ -553,7 +555,7 @@ public final class AppState: ObservableObject {
                     pid: pid
                 )
                 // Use the frame's window identity, not the PID-only thumbnail callback.
-                guard isWindow, let surface = surface as? IOSurface,
+                guard isWindow, let surface = frameSurface as? IOSurface,
                       let front = self.hudDeck.first, !front.isBrowser, let app = front.appDescriptor,
                       pid == app.pid, app.windowId == nil || windowId == app.windowId else { return }
                 let now = ProcessInfo.processInfo.systemUptime

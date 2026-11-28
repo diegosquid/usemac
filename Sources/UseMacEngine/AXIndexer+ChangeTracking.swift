@@ -211,7 +211,12 @@ extension AXIndexer {
         observerRunLoopLock.unlock()
 
         let ready = DispatchSemaphore(value: 0)
-        var createdRunLoop: CFRunLoop?
+        // The observer thread hands its run loop to this one; `lock` guards `runLoop`.
+        final class RunLoopHandoff: @unchecked Sendable {
+            let lock = NSLock()
+            var runLoop: CFRunLoop?
+        }
+        let createdRunLoop = RunLoopHandoff()
         let thread = Thread {
             let rl = CFRunLoopGetCurrent()
             var ctx = CFRunLoopSourceContext()
@@ -219,7 +224,7 @@ extension AXIndexer {
             if let keepAlive {
                 CFRunLoopAddSource(rl, keepAlive, .defaultMode)
             }
-            createdRunLoop = rl
+            createdRunLoop.lock.withLock { createdRunLoop.runLoop = rl }
             ready.signal()
             CFRunLoopRun()
             if let keepAlive {
@@ -232,7 +237,7 @@ extension AXIndexer {
         _ = ready.wait(timeout: .now() + .seconds(2))
 
         observerRunLoopLock.lock()
-        observerRunLoop = createdRunLoop
+        observerRunLoop = createdRunLoop.lock.withLock { createdRunLoop.runLoop }
         let result = observerRunLoop
         observerRunLoopLock.unlock()
         return result

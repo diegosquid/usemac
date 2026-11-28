@@ -441,7 +441,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
             queue: .main
         ) { [weak self] _ in
             // The closing window is still visible here; re-check once it is gone.
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     self?.updateActivationPolicy()
                 }

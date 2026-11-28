@@ -61,7 +61,8 @@ public final class ControlCenterWindowController {
     private let appState: AppState
     private let router = ControlCenterRouter()
     private var window: NSWindow?
-    private var keyObserver: NSObjectProtocol?
+    // nonisolated(unsafe): set on the main actor; the nonisolated deinit reads it once nothing else holds the object.
+    nonisolated(unsafe) private var keyObserver: NSObjectProtocol?
 
     public init(appState: AppState) {
         self.appState = appState

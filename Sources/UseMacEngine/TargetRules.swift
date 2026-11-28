@@ -473,7 +473,7 @@ public final class TargetRulesStore: @unchecked Sendable {
         if persist {
             handler?(cleaned)
         }
-        let post = { NotificationCenter.default.post(name: Self.didChangeNotification, object: self) }
+        let post: @Sendable () -> Void = { NotificationCenter.default.post(name: Self.didChangeNotification, object: self) }
         if Thread.isMainThread { post() } else { DispatchQueue.main.async(execute: post) }
     }
 

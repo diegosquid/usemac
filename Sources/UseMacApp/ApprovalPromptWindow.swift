@@ -32,7 +32,8 @@ final class ApprovalPromptController {
     /// A reminder in Notification Center; it never answers the prompt.
     private let notifier = ApprovalNotifier.shared
     private var cancellables: Set<AnyCancellable> = []
-    private var screenObserver: NSObjectProtocol?
+    // nonisolated(unsafe): set on the main actor; the nonisolated deinit reads it once nothing else holds the object.
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
 
     private let width: CGFloat = 316
     private let gap: CGFloat = 8
