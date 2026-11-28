@@ -429,10 +429,36 @@ public final class AppState: ObservableObject {
         return true
     }
 
+    /// The browser the setup buttons open: Google Chrome when it is installed, else the first other Chromium
+    /// browser UseMac knows that is installed (Brave, Edge, Arc, …).
+    public var setupBrowser: NativeBrowserSiteRules.ChromiumBrowser {
+        let workspace = NSWorkspace.shared
+        if workspace.urlForApplication(withBundleIdentifier: TargetRules.chromeBundleId) != nil {
+            return NativeBrowserSiteRules.googleChrome
+        }
+        return NativeBrowserSiteRules.knownBrowsers.first {
+            workspace.urlForApplication(withBundleIdentifier: $0.bundleId) != nil
+        } ?? NativeBrowserSiteRules.googleChrome
+    }
+
     public func openChromeExtensionsPage() {
+        let browser = setupBrowser
+        openBrowserPage(browser.extensionsPage, in: browser)
+    }
+
+    /// Opens the extensions page of the browser `profile` runs in (Settings > Chrome Extension).
+    public func openExtensionsPage(for profile: BrowserProfileStatus) {
+        let browser = NativeBrowserSiteRules.browser(bundleId: profile.browserBundleId) ?? NativeBrowserSiteRules.googleChrome
+        openBrowserPage(browser.extensionsPage, in: browser)
+    }
+
+    private func openBrowserPage(_ url: String, in browser: NativeBrowserSiteRules.ChromiumBrowser) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-a", "Google Chrome", "chrome://extensions"]
+        // Google Chrome keeps the arguments UseMac always used; other browsers are picked by bundle ID.
+        process.arguments = browser == NativeBrowserSiteRules.googleChrome
+            ? ["-a", "Google Chrome", url]
+            : ["-b", browser.bundleId, url]
         try? process.run()
     }
 
@@ -440,17 +466,14 @@ public final class AppState: ObservableObject {
         UseMacDefaults.chromeWebStoreExtensionId
     }
 
-    /// Opens the extension's Chrome Web Store page in Chrome, where the user clicks Add to Chrome.
+    /// Opens the extension's Chrome Web Store page in Chrome (or `setupBrowser`), where the user clicks Add to Chrome.
     /// Returns false while no valid store ID is set (beta builds load the extension unpacked).
     @discardableResult
     public func installPublishedChromeExtension() -> Bool {
         guard let storeURL = UseMacDefaults.chromeWebStoreListingURL else {
             return false
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-a", "Google Chrome", storeURL.absoluteString]
-        try? process.run()
+        openBrowserPage(storeURL.absoluteString, in: setupBrowser)
         return true
     }
 
@@ -467,10 +490,10 @@ public final class AppState: ObservableObject {
     public func confirmAndResetBridgePairingKey() {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Reset the pairing key?"
-        alert.informativeText = "Every Chrome profile will disconnect until you paste the new key into its extension popup."
-        alert.addButton(withTitle: "Reset key")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = String(localized: "Reset the pairing key?")
+        alert.informativeText = String(localized: "Every Chrome profile will disconnect until you paste the new key into its extension popup.")
+        alert.addButton(withTitle: String(localized: "Reset key"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
         if alert.runModal() == .alertFirstButtonReturn {
             _ = engine.resetBridgePairingKey()
             refreshState()
@@ -626,11 +649,11 @@ public final class AppState: ObservableObject {
                 let label: String?
                 switch event.phase {
                 case "click":
-                    label = event.label ?? "Clicking"
+                    label = event.label ?? String(localized: "Clicking")
                 case "type":
-                    label = "Typing…"
+                    label = String(localized: "Typing…")
                 case "scroll":
-                    label = "Scrolling"
+                    label = String(localized: "Scrolling")
                 default:
                     label = event.label
                 }
@@ -1092,10 +1115,10 @@ public final class AppState: ObservableObject {
 
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Reset permission entries?"
-        alert.informativeText = "UseMac will be removed from the missing permission lists in System Settings so you can add it again."
-        alert.addButton(withTitle: "Reset")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = String(localized: "Reset permission entries?")
+        alert.informativeText = String(localized: "UseMac will be removed from the missing permission lists in System Settings so you can add it again.")
+        alert.addButton(withTitle: String(localized: "Reset"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else {
             return
         }
@@ -1324,20 +1347,25 @@ public final class AppState: ObservableObject {
                 let title = front.title
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    let browserBundleId = self.engine.chromeBridge.browser(forProfile: profile).bundleId
                     let focusedByExt = await self.engine.chromeBridge.focusTab(profileQuery: profile, tabId: tabId)
                     if focusedByExt {
-                        NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
+                        NSRunningApplication.runningApplications(withBundleIdentifier: browserBundleId)
                             .first?
                             .activate(options: [])
                         // Re-focus once Chrome is active so macOS raises the exact window & tab across Spaces.
                         try? await Task.sleep(nanoseconds: 60_000_000)
                         _ = await self.engine.chromeBridge.focusTab(profileQuery: profile, tabId: tabId)
                     } else {
-                        let focusedByScript = await Task.detached(priority: .userInitiated) {
-                            Self.focusChromeTabViaAppleScript(tabId: tabId, url: url, title: title)
-                        }.value
+                        // The script names Google Chrome, so it would launch Chrome for a tab in another browser.
+                        var focusedByScript = false
+                        if browserBundleId == TargetRules.chromeBundleId {
+                            focusedByScript = await Task.detached(priority: .userInitiated) {
+                                Self.focusChromeTabViaAppleScript(tabId: tabId, url: url, title: title)
+                            }.value
+                        }
                         if !focusedByScript {
-                            NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
+                            NSRunningApplication.runningApplications(withBundleIdentifier: browserBundleId)
                                 .first?
                                 .activate(options: [])
                         }
@@ -1547,7 +1575,7 @@ public final class AppState: ObservableObject {
                 browserTabId: browserTabId,
                 browserUrl: browserUrl,
                 appDescriptor: appDescriptor,
-                title: (title?.isEmpty == false) ? title! : (browserProfile.map { "Chrome (\($0))" } ?? appDescriptor?.name ?? "Agent"),
+                title: (title?.isEmpty == false) ? title! : (browserProfile.map { "Chrome (\($0))" } ?? appDescriptor?.name ?? String(localized: "Agent")),
                 previewImage: previewImage,
                 sourceBounds: sourceBounds,
                 aspectRatio: aspectRatio ?? (268.0 / 172.0),
@@ -1864,9 +1892,11 @@ public final class AppState: ObservableObject {
         let key = "\(target.pid):\(target.windowId.map(String.init) ?? "-"):\(title)"
         let cached = (chromeWindowCheck?.key == key) ? chromeWindowCheck : nil
         if cached == nil || Date().timeIntervalSince(cached!.checkedAt) > 2, chromeWindowCheckTask == nil {
+            // Ask the profile that runs in this window's browser when UseMac can tell which one it is.
+            let profile = NativeBrowserSiteRules.profileName(forAppBundleId: target.bundleId, in: connectedBrowserProfiles)
             chromeWindowCheckTask = Task { [weak self] in
                 guard let self else { return }
-                let response = await self.engine.chromeBridge.tabs(BrowserTabsParams())
+                let response = await self.engine.chromeBridge.tabs(BrowserTabsParams(profile: profile))
                 let allowed = UsemacTabPrivacy.windowShowsUsemacTab(windowTitle: title, tabs: response.tabs ?? [])
                 await MainActor.run {
                     self.chromeWindowCheckTask = nil
@@ -2288,15 +2318,15 @@ public final class AppState: ObservableObject {
 
     private func friendlyActionLabel(for item: LiveActivityItem) -> String? {
         let title = item.title
-        if title.hasPrefix("Double-clicked") { return "Double-clicking" }
-        if title.hasPrefix("Right-clicked") { return "Right-clicking" }
-        if title.hasPrefix("Clicked") { return "Clicking" }
-        if title.hasPrefix("Set ") || title.hasPrefix("Typed") { return "Typing…" }
-        if title.hasPrefix("Pressed") { return "Pressing key" }
-        if title.hasPrefix("Scrolled") { return "Scrolling" }
-        if title.hasPrefix("Focused") { return "Focusing" }
-        if item.kind == .observe { return "Observing" }
-        if item.kind == .highlight { return "Inspecting" }
+        if title.hasPrefix("Double-clicked") { return String(localized: "Double-clicking") }
+        if title.hasPrefix("Right-clicked") { return String(localized: "Right-clicking") }
+        if title.hasPrefix("Clicked") { return String(localized: "Clicking") }
+        if title.hasPrefix("Set ") || title.hasPrefix("Typed") { return String(localized: "Typing…") }
+        if title.hasPrefix("Pressed") { return String(localized: "Pressing key") }
+        if title.hasPrefix("Scrolled") { return String(localized: "Scrolling") }
+        if title.hasPrefix("Focused") { return String(localized: "Focusing") }
+        if item.kind == .observe { return String(localized: "Observing") }
+        if item.kind == .highlight { return String(localized: "Inspecting") }
         return nil
     }
 
@@ -2305,11 +2335,11 @@ public final class AppState: ObservableObject {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("@") else { return nil }
         let lower = trimmed.lowercased()
-        if lower.contains("double") { return "Double-clicking" }
-        if lower.contains("right") { return "Right-clicking" }
-        if lower.contains("click") { return "Clicking" }
-        if lower.contains("type") || lower.contains("set") { return "Typing…" }
-        if lower.contains("scroll") { return "Scrolling" }
+        if lower.contains("double") { return String(localized: "Double-clicking") }
+        if lower.contains("right") { return String(localized: "Right-clicking") }
+        if lower.contains("click") { return String(localized: "Clicking") }
+        if lower.contains("type") || lower.contains("set") { return String(localized: "Typing…") }
+        if lower.contains("scroll") { return String(localized: "Scrolling") }
         return trimmed
     }
 
@@ -2522,7 +2552,7 @@ public final class AppState: ObservableObject {
             virtualAgentMoveTask?.cancel()
             virtualAgentEventTarget = target
             virtualAgentPoint = cursorPoint
-            virtualAgentLabel = friendlyCursorLabel(from: label) ?? "Inspecting"
+            virtualAgentLabel = friendlyCursorLabel(from: label) ?? String(localized: "Inspecting")
             scheduleVirtualAgentFade()
 
             let clampedMs = max(200, durationMs)

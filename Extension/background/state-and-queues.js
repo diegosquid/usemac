@@ -60,6 +60,7 @@ const state = {
   lastPongAt: 0,
   profileName: "Chrome",
   profileInitialized: false,
+  appBrowser: null, // { name, bundleId } from the app's `ready` (browserFromApp)
   tabSessions: new Map(), // tabId -> session
   tabQueues: new Map(), // tabId -> Promise
   cancelGeneration: 0,

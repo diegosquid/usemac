@@ -1155,6 +1155,10 @@ public struct BrowserProfileStatus: Codable, Equatable, Identifiable, Sendable {
     public var extensionReloadable: Bool?
     /// One line for people and agents when the extension needs attention (outdated, or loaded from another folder).
     public var extensionNote: String?
+    /// The browser the profile runs in: its app name, as native observe/act take it ("Brave Browser"), and its
+    /// bundle ID. Google Chrome when UseMac can't tell. Apps that predate the fields send neither.
+    public var browserName: String?
+    public var browserBundleId: String?
 
     public init(
         id: String,
@@ -1170,7 +1174,9 @@ public struct BrowserProfileStatus: Codable, Equatable, Identifiable, Sendable {
         bundledExtensionVersion: String? = nil,
         extensionOutdated: Bool? = nil,
         extensionReloadable: Bool? = nil,
-        extensionNote: String? = nil
+        extensionNote: String? = nil,
+        browserName: String? = nil,
+        browserBundleId: String? = nil
     ) {
         self.id = id
         self.profileName = profileName
@@ -1186,6 +1192,8 @@ public struct BrowserProfileStatus: Codable, Equatable, Identifiable, Sendable {
         self.extensionOutdated = extensionOutdated
         self.extensionReloadable = extensionReloadable
         self.extensionNote = extensionNote
+        self.browserName = browserName
+        self.browserBundleId = browserBundleId
     }
 }
 

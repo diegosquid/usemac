@@ -119,6 +119,42 @@ final class TargetRulesTests: XCTestCase {
         XCTAssertTrue(TargetRules(deniedApps: ["com.google.Chrome"]).hasSiteRules)
     }
 
+    func testDenyingAProfilesBrowserBlocksOnlyThatBrowsersProfiles() {
+        let brave = NativeBrowserSiteRules.browser(reported: "brave")
+        let chrome = NativeBrowserSiteRules.googleChrome
+        let denyBrave = TargetRules(deniedApps: ["com.brave.Browser"])
+        XCTAssertTrue(denyBrave.blocksBrowserApp(bundleId: "com.brave.Browser"))
+        XCTAssertTrue(denyBrave.blocksBrowserApp(bundleId: "COM.BRAVE.BROWSER"))
+        XCTAssertFalse(denyBrave.blocksBrowserApp(bundleId: "com.google.Chrome"))
+        XCTAssertFalse(denyBrave.blocksBrowser, "denying Brave leaves Chrome's profiles alone")
+        XCTAssertTrue(TargetRules(deniedApps: ["com.brave.*"]).blocksBrowserApp(bundleId: "com.brave.Browser.beta"))
+        XCTAssertTrue(TargetRules(deniedApps: ["com.google.Chrome.canary"]).blocksBrowserApp(bundleId: "com.google.Chrome.canary"))
+        XCTAssertFalse(TargetRules(deniedApps: ["com.google.Chrome.canary"]).blocksBrowser)
+        // Only the deny list counts: allow mode, Ask and Read-only never block a browser's tools.
+        XCTAssertFalse(TargetRules(mode: .allow, allowedSites: ["example.com"]).blocksBrowserApp(bundleId: "com.brave.Browser"))
+        XCTAssertFalse(TargetRules(askApps: ["com.brave.Browser"], readOnlyApps: ["com.microsoft.edgemac"]).blocksBrowserApp(bundleId: "com.brave.Browser"))
+        for browser in NativeBrowserSiteRules.knownBrowsers {
+            XCTAssertFalse(TargetRules.defaults.blocksBrowserApp(bundleId: browser.bundleId), browser.bundleId)
+            XCTAssertNil(ChromeExtensionBridge.browserRefusalMessage(browser: browser, rules: .defaults), browser.bundleId)
+        }
+
+        // The bridge's refusal names the denied browser; denying Chrome still blocks every profile, as before.
+        XCTAssertEqual(ChromeExtensionBridge.browserRefusalMessage(browser: brave, rules: denyBrave), TargetRules.blockedAppMessage("Brave Browser"))
+        XCTAssertTrue(TargetRules.blockedAppMessage("Brave Browser").hasPrefix("Brave Browser is blocked by the user's UseMac rules"))
+        XCTAssertNil(ChromeExtensionBridge.browserRefusalMessage(browser: chrome, rules: denyBrave))
+        let denyChrome = TargetRules(deniedApps: ["com.google.Chrome"])
+        XCTAssertEqual(ChromeExtensionBridge.browserRefusalMessage(browser: chrome, rules: denyChrome), TargetRules.blockedBrowserMessage)
+        XCTAssertEqual(ChromeExtensionBridge.browserRefusalMessage(browser: brave, rules: denyChrome), TargetRules.blockedBrowserMessage)
+        XCTAssertNil(ChromeExtensionBridge.browserRefusalMessage(browser: brave, rules: TargetRules()))
+
+        // Results follow the same rule; without a browser they are judged as Google Chrome's, as before.
+        let page = "https://example.com/"
+        XCTAssertEqual(ChromeExtensionBridge.targetRulesResultRefusal(url: page, tabId: 1, profileName: "Home", rules: denyBrave, browser: brave)?.error?.code, "TARGET_BLOCKED")
+        XCTAssertNil(ChromeExtensionBridge.targetRulesResultRefusal(url: page, tabId: 1, profileName: "Work", rules: denyBrave, browser: chrome))
+        XCTAssertNil(ChromeExtensionBridge.targetRulesResultRefusal(url: page, tabId: 1, profileName: "Work", rules: denyBrave))
+        XCTAssertEqual(ChromeExtensionBridge.targetRulesResultRefusal(url: page, tabId: 1, profileName: "Work", rules: denyChrome)?.error?.message, TargetRules.blockedBrowserMessage)
+    }
+
     func testVisibleAppsLeavesBlockedAppsOut() {
         let apps = [
             AppDescriptor(pid: 1, name: "TextEdit", bundleId: "com.apple.TextEdit", isActive: false),
@@ -510,6 +546,119 @@ final class TargetRulesTests: XCTestCase {
         // A frame cached before the site was blocked is not handed out afterwards.
         use(TargetRules(deniedSites: ["fine.example"]))
         XCTAssertNil(bridge.latestFrame(tabId: 6))
+    }
+
+    /// Answers every request from the bridge (stop_stream needs no answer) and logs its command.
+    private func answerRequests(on ws: URLSessionWebSocketTask, profileName: String, tabId: Int, log: CommandLog) -> Task<Void, Never> {
+        Task {
+            while !Task.isCancelled {
+                guard let obj = try? await receiveBridgeJSON(from: ws) else { break }
+                guard (obj["type"] as? String) == "request", let id = obj["id"] as? String,
+                      let command = obj["command"] as? String else { continue }
+                log.append(command)
+                guard command != "stop_stream" else { continue }
+                var resp: [String: Any] = [
+                    "type": "response", "id": id, "ok": true, "profileName": profileName,
+                    "tabId": tabId, "url": "https://fine.example/\(tabId)"
+                ]
+                if command == "tabs" {
+                    resp["tabs"] = [["tabId": tabId, "title": "Fine", "url": "https://fine.example/\(tabId)", "active": true, "usemac": true]]
+                }
+                try? await sendBridgeJSON(resp, on: ws)
+            }
+        }
+    }
+
+    func testDenyingAProfilesBrowserBlocksItsBrowserToolsAndLeavesOtherBrowsersAlone() async throws {
+        let keyDir = makeTemporaryBridgeKeyDirectory()
+        defer { try? FileManager.default.removeItem(at: keyDir) }
+        let bridge = ChromeExtensionBridge(port: 0, pairingStore: BridgePairingStore(directory: keyDir))
+        bridge.baseCommandTimeoutSeconds = 3
+        bridge.runningBundleIds = { [] }
+        let forwarded = CommandLog()
+        bridge.onBrowserFrame = { tabId, _, _, _, _, _ in forwarded.append("\(tabId ?? -1)") }
+        bridge.start()
+        defer { bridge.stop() }
+        let port = await waitForListeningPort(of: bridge)
+        let key = try XCTUnwrap(bridge.pairingKeyText().flatMap(BridgeKey.init(text:)))
+        let chromeWs = try await connectAuthenticatedMockExtension(port: port, key: key, profileName: "Work")
+        defer { chromeWs.cancel(with: .goingAway, reason: nil) }
+        let braveWs = try await connectAuthenticatedMockExtension(port: port, key: key, profileName: "Home", browser: "brave")
+        defer { braveWs.cancel(with: .goingAway, reason: nil) }
+        let ready = await waitForBridgeCondition { bridge.connectedProfiles().count == 2 }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(bridge.browser(forProfile: "Home").bundleId, "com.brave.Browser")
+        XCTAssertEqual(bridge.browser(forProfile: "Work"), NativeBrowserSiteRules.googleChrome)
+
+        let chromeLog = CommandLog()
+        let braveLog = CommandLog()
+        let chromeResponder = answerRequests(on: chromeWs, profileName: "Work", tabId: 6, log: chromeLog)
+        defer { chromeResponder.cancel() }
+        let braveResponder = answerRequests(on: braveWs, profileName: "Home", tabId: 5, log: braveLog)
+        defer { braveResponder.cancel() }
+
+        // No rule: both profiles work.
+        use(TargetRules())
+        let braveFree = await bridge.observe(BrowserObserveParams(profile: "Home"))
+        XCTAssertTrue(braveFree.ok, String(describing: braveFree.error))
+        let chromeFree = await bridge.observe(BrowserObserveParams(profile: "Work"))
+        XCTAssertTrue(chromeFree.ok, String(describing: chromeFree.error))
+
+        // Brave denied: every browser tool on the Brave profile is refused, naming Brave, and nothing is sent there.
+        use(TargetRules(deniedApps: ["com.brave.Browser"]))
+        braveLog.reset()
+        let braveBlocked = TargetRules.blockedAppMessage("Brave Browser")
+        let observe = await bridge.observe(BrowserObserveParams(profile: "Home"))
+        XCTAssertEqual(observe.error?.code, "TARGET_BLOCKED")
+        XCTAssertEqual(observe.error?.message, braveBlocked)
+        let open = await bridge.open(BrowserOpenParams(url: "https://fine.example/", profile: "Home"))
+        XCTAssertEqual(open.error?.code, "TARGET_BLOCKED")
+        let act = await bridge.act(BrowserActParams(profile: "Home", steps: [ActionStep(action: .click, elementId: "@b1")]))
+        XCTAssertEqual(act.error?.code, "TARGET_BLOCKED")
+        let downloads = await bridge.extract(BrowserExtractParams(profile: "Home", mode: "downloads"))
+        XCTAssertEqual(downloads.error?.code, "TARGET_BLOCKED")
+        let vision = await bridge.targetRulesVisionPreflight(VisionQueryParams(mode: "ask", query: "what is shown?", profile: "Home"))
+        XCTAssertEqual(vision?.error?.code, "TARGET_BLOCKED")
+        let governed = await bridge.governedSiteDecision(profile: "Home", tabId: nil, candidateURLs: [], checksTab: true)
+        XCTAssertEqual(governed.failure?.error?.message, braveBlocked)
+        XCTAssertEqual(braveLog.all, [], "nothing was sent to the Brave profile")
+        let braveTabs = await bridge.tabs(BrowserTabsParams(profile: "Home"))
+        XCTAssertEqual(braveTabs.error?.code, "TARGET_BLOCKED")
+        XCTAssertNil(braveTabs.tabs)
+
+        // Its stream frames are dropped and its stream stops; the Chrome profile's frames still arrive.
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xD9]).base64EncodedString()
+        func frame(_ profileName: String, tabId: Int) -> [String: Any] {
+            ["type": "frame", "tabId": tabId, "profileName": profileName, "url": "https://fine.example/\(tabId)", "title": "T",
+             "viewportWidth": 800, "viewportHeight": 600, "jpegBase64": jpeg]
+        }
+        try await sendBridgeJSON(frame("Home", tabId: 5), on: braveWs)
+        let stopped = await waitForBridgeCondition { braveLog.all.contains("stop_stream") }
+        XCTAssertTrue(stopped, "the Brave stream was not stopped")
+        try await sendBridgeJSON(frame("Work", tabId: 6), on: chromeWs)
+        let cached = await waitForBridgeCondition { bridge.latestFrame(tabId: 6) != nil }
+        XCTAssertTrue(cached)
+        XCTAssertNotEqual(bridge.latestFrame(tabId: 5)?.tabId, 5, "the Brave frame was never cached")
+        XCTAssertEqual(forwarded.all, ["6"])
+
+        // The Chrome profile is unaffected.
+        let chromeObserve = await bridge.observe(BrowserObserveParams(profile: "Work"))
+        XCTAssertTrue(chromeObserve.ok, String(describing: chromeObserve.error))
+        let chromeTabs = await bridge.tabs(BrowserTabsParams(profile: "Work"))
+        XCTAssertEqual(chromeTabs.tabs?.map(\.tabId), [6])
+
+        // Denying Google Chrome still blocks every profile, with the old message, and hides cached frames.
+        use(TargetRules(deniedApps: ["com.google.Chrome"]))
+        for profile in ["Work", "Home"] {
+            let blocked = await bridge.observe(BrowserObserveParams(profile: profile))
+            XCTAssertEqual(blocked.error?.code, "TARGET_BLOCKED", profile)
+            XCTAssertEqual(blocked.error?.message, TargetRules.blockedBrowserMessage, profile)
+        }
+        XCTAssertNil(bridge.latestFrame(tabId: 6))
+
+        // Denying Brave alone leaves the Chrome profile's cached frame available.
+        use(TargetRules(deniedApps: ["com.brave.Browser"]))
+        XCTAssertEqual(bridge.latestFrame(tabId: 6)?.tabId, 6)
     }
 
     func testReadOnlySiteRefusesMutationPreflightButStillAllowsObserve() async throws {

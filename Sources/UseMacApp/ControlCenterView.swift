@@ -9,6 +9,15 @@ public enum ControlCenterSection: String, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
+    /// The section's name in the sidebar, in the user's language.
+    public var title: String {
+        switch self {
+        case .overview: return String(localized: "General")
+        case .connect: return String(localized: "Connect")
+        case .audit: return String(localized: "History")
+        }
+    }
+
     public var icon: String {
         switch self {
         case .overview: return "slider.horizontal.3"
@@ -227,7 +236,7 @@ public struct ControlCenterView: View {
                     .foregroundStyle(isSelected ? .primary : .secondary)
                     .frame(width: 18)
 
-                Text(section.rawValue)
+                Text(section.title)
                     .font(.system(size: 13.5, weight: isSelected ? .medium : .regular))
                     .foregroundStyle(isSelected ? .primary : .secondary)
 
@@ -272,7 +281,7 @@ public struct ControlCenterView: View {
     private var sidebarQuietFooter: some View {
         let isActing = appState.isActivityIndicatorLit && !appState.status.killSwitchTripped && appState.status.policy != .paused
         let dotColor = isActing ? UseMacTheme.accentActive : daemonStatusColor
-        let labelText = isActing ? "Agent active" : daemonStatusLabel
+        let labelText = isActing ? String(localized: "Agent active") : daemonStatusLabel
 
         return HStack(spacing: 7) {
             Circle()
@@ -406,7 +415,7 @@ public struct ControlCenterView: View {
         let chromeDone = !appState.connectedBrowserProfiles.isEmpty
         let agentDone = appState.hasEverConnectedAgent
 
-        return SettingsGroup(title: "Get started") {
+        return SettingsGroup(title: String(localized: "Get started")) {
             if accessibilityDone && screenRecordingDone {
                 Button {
                     appState.dismissOnboarding()
@@ -419,7 +428,7 @@ public struct ControlCenterView: View {
             }
         } content: {
             onboardingRow(
-                title: "Allow Accessibility",
+                title: String(localized: "Allow Accessibility"),
                 subtitle: nil,
                 done: accessibilityDone
             ) {
@@ -434,7 +443,7 @@ public struct ControlCenterView: View {
             InsetDivider(leading: 18)
 
             onboardingRow(
-                title: "Allow Screen Recording",
+                title: String(localized: "Allow Screen Recording"),
                 subtitle: nil,
                 done: screenRecordingDone
             ) {
@@ -449,8 +458,8 @@ public struct ControlCenterView: View {
             InsetDivider(leading: 18)
 
             onboardingRow(
-                title: "Pair the Chrome extension",
-                subtitle: "Optional. Needed to control Chrome tabs.",
+                title: String(localized: "Pair the Chrome extension"),
+                subtitle: String(localized: "Optional. Needed to control Chrome tabs."),
                 done: chromeDone
             ) {
                 if !chromeDone {
@@ -464,7 +473,7 @@ public struct ControlCenterView: View {
             InsetDivider(leading: 18)
 
             onboardingRow(
-                title: "Connect your agent",
+                title: String(localized: "Connect your agent"),
                 subtitle: nil,
                 done: agentDone
             ) {
@@ -512,27 +521,27 @@ public struct ControlCenterView: View {
     }
 
     private var livePreviewGroup: some View {
-        SettingsGroup(title: "Live Preview") {
+        SettingsGroup(title: String(localized: "Live Preview")) {
             EmptyView()
         } content: {
             codexRow(
-                title: "Show when agent is active",
-                subtitle: "Automatically pops up while an agent interacts with an app, and disappears when idle."
+                title: String(localized: "Show when agent is active"),
+                subtitle: String(localized: "Automatically pops up while an agent interacts with an app, and disappears when idle.")
             ) {
                 CodexToggle(
                     isOn: Binding(
                         get: { appState.autoShowHUDOnActivity },
                         set: { appState.setAutoShowHUDOnActivity($0) }
                     ),
-                    accessibilityLabel: "Show when agent is active"
+                    accessibilityLabel: String(localized: "Show when agent is active")
                 )
             }
 
             InsetDivider(leading: 18)
 
             codexRow(
-                title: "Preview source",
-                subtitle: "Stream only the background target window or the entire screen."
+                title: String(localized: "Preview source"),
+                subtitle: String(localized: "Stream only the background target window or the entire screen.")
             ) {
                 CodexSegmentedControl(
                     selection: Binding(
@@ -540,8 +549,8 @@ public struct ControlCenterView: View {
                         set: { appState.setHUDStreamMode($0) }
                     ),
                     options: [
-                        CodexSegmentOption(value: HUDStreamMode.autoWindow, label: "Window"),
-                        CodexSegmentOption(value: HUDStreamMode.fullDisplay, label: "Full Screen")
+                        CodexSegmentOption(value: HUDStreamMode.autoWindow, label: String(localized: "Window")),
+                        CodexSegmentOption(value: HUDStreamMode.fullDisplay, label: String(localized: "Full Screen"))
                     ]
                 )
             }
@@ -549,8 +558,8 @@ public struct ControlCenterView: View {
             InsetDivider(leading: 18)
 
             codexRow(
-                title: "Snap corner",
-                subtitle: "Drag and flick the preview window to snap magnetically."
+                title: String(localized: "Snap corner"),
+                subtitle: String(localized: "Drag and flick the preview window to snap magnetically.")
             ) {
                 CodexSegmentedControl(
                     selection: Binding(
@@ -561,7 +570,7 @@ public struct ControlCenterView: View {
                         CodexSegmentOption(
                             value: $0,
                             symbolName: $0.symbolName,
-                            helpText: $0.displayName,
+                            helpText: hudCornerAccessibilityLabel($0),
                             accessibilityLabel: hudCornerAccessibilityLabel($0)
                         )
                     }
@@ -571,15 +580,15 @@ public struct ControlCenterView: View {
             InsetDivider(leading: 18)
 
             codexRow(
-                title: "Larger preview",
-                subtitle: "Expand the floating preview width from 280 pt to 400 pt."
+                title: String(localized: "Larger preview"),
+                subtitle: String(localized: "Expand the floating preview width from 280 pt to 400 pt.")
             ) {
                 CodexToggle(
                     isOn: Binding(
                         get: { appState.isHUDLarge },
                         set: { appState.setHUDLarge($0) }
                     ),
-                    accessibilityLabel: "Larger preview"
+                    accessibilityLabel: String(localized: "Larger preview")
                 )
             }
         }
@@ -587,10 +596,10 @@ public struct ControlCenterView: View {
 
     private func hudCornerAccessibilityLabel(_ corner: HUDCorner) -> String {
         switch corner {
-        case .topLeading: return "Top left"
-        case .topTrailing: return "Top right"
-        case .bottomLeading: return "Bottom left"
-        case .bottomTrailing: return "Bottom right"
+        case .topLeading: return String(localized: "Top left")
+        case .topTrailing: return String(localized: "Top right")
+        case .bottomLeading: return String(localized: "Bottom left")
+        case .bottomTrailing: return String(localized: "Bottom right")
         }
     }
 
@@ -598,7 +607,7 @@ public struct ControlCenterView: View {
         let optionSpaceFailed = appState.isOptionSpaceShortcutEnabled && appState.failedShortcuts.contains("⌥Space")
         let killSwitchFailed = appState.failedShortcuts.contains("⌘⇧⎋")
 
-        return SettingsGroup(title: "Shortcuts") {
+        return SettingsGroup(title: String(localized: "Shortcuts")) {
             EmptyView()
         } content: {
             HStack(spacing: 16) {
@@ -624,7 +633,7 @@ public struct ControlCenterView: View {
                         get: { appState.isOptionSpaceShortcutEnabled },
                         set: { appState.setOptionSpaceShortcutEnabled($0) }
                     ),
-                    accessibilityLabel: "Show or hide preview"
+                    accessibilityLabel: String(localized: "Show or hide preview")
                 )
             }
             .padding(.horizontal, 18)
@@ -658,12 +667,12 @@ public struct ControlCenterView: View {
     private var chromeExtensionGroup: some View {
         let hasProfilesOrPending = !appState.connectedBrowserProfiles.isEmpty || !appState.pendingBrowserPairings.isEmpty
 
-        return SettingsGroup(title: "Chrome Extension") {
+        return SettingsGroup(title: String(localized: "Chrome Extension")) {
             if hasProfilesOrPending {
                 Button {
                     copyWithFeedback(feedbackKey: "extension-path-header") { appState.copyChromeExtensionPath() }
                 } label: {
-                    Text(feedbackLabel(for: "extension-path-header", default: "Copy Extension Path"))
+                    Text(feedbackLabel(for: "extension-path-header", default: String(localized: "Copy Extension Path")))
                         .font(.system(size: 11.5, weight: .regular))
                         .foregroundStyle(.secondary)
                 }
@@ -672,8 +681,8 @@ public struct ControlCenterView: View {
             }
         } content: {
             codexRow(
-                title: "Pairing key",
-                subtitle: "Paste this key into the UseMac extension popup in each Chrome profile."
+                title: String(localized: "Pairing key"),
+                subtitle: String(localized: "Paste this key into the UseMac extension popup in each Chrome profile.")
             ) {
                 HStack(spacing: 8) {
                     Button(pairingKeyButtonLabel(for: "chrome-pairing-key")) {
@@ -694,8 +703,8 @@ public struct ControlCenterView: View {
                 codexRow(
                     title: "UseMac Browser Bridge",
                     subtitle: appState.chromeWebStoreExtensionId != nil
-                        ? "Add it from the Chrome Web Store, then paste the pairing key into its popup."
-                        : "In chrome://extensions, turn on Developer mode, click Load unpacked, press ⌘⇧G and paste the path."
+                        ? String(localized: "Add it from the Chrome Web Store, then paste the pairing key into its popup.")
+                        : String(localized: "In chrome://extensions (brave://extensions in Brave, edge://extensions in Edge), turn on Developer mode, click Load unpacked, press ⌘⇧G and paste the path.")
                 ) {
                     HStack(spacing: 8) {
                         if appState.chromeWebStoreExtensionId != nil {
@@ -704,7 +713,7 @@ public struct ControlCenterView: View {
                             }
                             .buttonStyle(SubtleOutlineButtonStyle())
                         } else {
-                            Button(feedbackLabel(for: "extension-path", default: "Copy Path")) {
+                            Button(feedbackLabel(for: "extension-path", default: String(localized: "Copy Path"))) {
                                 copyWithFeedback(feedbackKey: "extension-path") { appState.copyChromeExtensionPath() }
                             }
                             .buttonStyle(SubtleOutlineButtonStyle())
@@ -721,9 +730,9 @@ public struct ControlCenterView: View {
                     InsetDivider(leading: 18)
                     codexRow(
                         title: pendingName,
-                        subtitle: "Waiting for the pairing key"
+                        subtitle: String(localized: "Waiting for the pairing key")
                     ) {
-                        StatusDot(color: UseMacTheme.statusAmber, label: "Not paired")
+                        StatusDot(color: UseMacTheme.statusAmber, label: String(localized: "Not paired"))
                     }
                 }
 
@@ -736,14 +745,14 @@ public struct ControlCenterView: View {
     }
 
     private var visionGroup: some View {
-        SettingsGroup(title: "On-Device Vision") {
+        SettingsGroup(title: String(localized: "On-Device Vision")) {
             EmptyView()
         } content: {
             codexRow(
                 title: "Apple Vision OCR",
-                subtitle: "Built into macOS on Apple Neural Engine. Instant text recognition and local verification with zero setup or downloads."
+                subtitle: String(localized: "Built into macOS on Apple Neural Engine. Instant text recognition and local verification with zero setup or downloads.")
             ) {
-                StatusDot(color: UseMacTheme.statusGreen, label: "Ready")
+                StatusDot(color: UseMacTheme.statusGreen, label: String(localized: "Ready"))
             }
         }
     }
@@ -752,7 +761,7 @@ public struct ControlCenterView: View {
         let perms = appState.status.permissions
         let needsRepair = !perms.accessibilityGranted || !perms.screenRecordingGranted
 
-        return SettingsGroup(title: "Permissions") {
+        return SettingsGroup(title: String(localized: "Permissions")) {
             if needsRepair {
                 Button {
                     appState.resetStalePermissions()
@@ -765,8 +774,8 @@ public struct ControlCenterView: View {
             }
         } content: {
             permissionRow(
-                title: "Accessibility",
-                subtitle: "Inspect UI elements and run clicks or typing in the background.",
+                title: String(localized: "Accessibility"),
+                subtitle: String(localized: "Inspect UI elements and run clicks or typing in the background."),
                 granted: perms.accessibilityGranted,
                 showRestartHint: !perms.accessibilityGranted && appState.attemptedAccessibilityGrant,
                 onGrant: { appState.triggerPermissionFlow(for: .accessibility, prompt: true) },
@@ -776,8 +785,8 @@ public struct ControlCenterView: View {
             InsetDivider(leading: 18)
 
             permissionRow(
-                title: "Screen Recording",
-                subtitle: "Stream live previews, take screenshots, and run instant on-device Apple Vision OCR.",
+                title: String(localized: "Screen Recording"),
+                subtitle: String(localized: "Stream live previews, take screenshots, and run instant on-device Apple Vision OCR."),
                 granted: perms.screenRecordingGranted,
                 showRestartHint: !perms.screenRecordingGranted && appState.attemptedScreenRecordingGrant,
                 onGrant: { appState.triggerPermissionFlow(for: .screenRecording, prompt: true) },
@@ -842,7 +851,7 @@ public struct ControlCenterView: View {
     }
 
     private var safetyGroup: some View {
-        SettingsGroup(title: "Safety") {
+        SettingsGroup(title: String(localized: "Safety")) {
             EmptyView()
         } content: {
             SafetySealNoticeRow(appState: appState)
@@ -897,7 +906,7 @@ public struct ControlCenterView: View {
                         set: { appState.setKillSwitch($0) }
                     ),
                     activeColor: UseMacTheme.statusRed,
-                    accessibilityLabel: "Emergency stop"
+                    accessibilityLabel: String(localized: "Emergency stop")
                 )
             }
             .padding(.horizontal, 18)
@@ -965,22 +974,22 @@ public struct ControlCenterView: View {
                 case .socket:
                     agentPromptCard(
                         key: "socket-prompt",
-                        subtitle: "Fastest path (~0.1 ms, zero MCP token overhead). Installs the skill and connects directly via Unix socket.",
-                        headerLabel: "Agent Prompt · Unix Socket + Skill (Recommended)",
+                        subtitle: String(localized: "Fastest path (~0.1 ms, zero MCP token overhead). Installs the skill and connects directly via Unix socket."),
+                        headerLabel: String(localized: "Agent Prompt · Unix Socket + Skill (Recommended)"),
                         prompt: socketAgentPrompt
                     )
                 case .mcp:
                     agentPromptCard(
                         key: "mcp-prompt",
-                        subtitle: "Instructs your agent to register the MCP server and install the background skill.",
-                        headerLabel: "Agent Prompt · MCP + Skill",
+                        subtitle: String(localized: "Instructs your agent to register the MCP server and install the background skill."),
+                        headerLabel: String(localized: "Agent Prompt · MCP + Skill"),
                         prompt: mcpAgentPrompt
                     )
                 case .cli:
                     agentPromptCard(
                         key: "cli-prompt",
-                        subtitle: "Instructs any terminal agent to use the UseMac CLI right away with zero config.",
-                        headerLabel: "Agent Prompt · CLI + Skill",
+                        subtitle: String(localized: "Instructs any terminal agent to use the UseMac CLI right away with zero config."),
+                        headerLabel: String(localized: "Agent Prompt · CLI + Skill"),
                         prompt: cliAgentPrompt
                     )
                 }
@@ -1059,12 +1068,12 @@ public struct ControlCenterView: View {
 
     private var bundledSkillFilesGroup: some View {
         let skillPath = "\(appState.resolvedAgentDocsDir)/skills/usemac/SKILL.md"
-        return SettingsGroup(title: "Agent Files") {
+        return SettingsGroup(title: String(localized: "Agent Files")) {
             EmptyView()
         } content: {
             codexRow(
-                title: "Skill & Agent Guide",
-                subtitle: "The usemac skill (SKILL.md) and the agent guide (AGENTS.md), bundled inside UseMac."
+                title: String(localized: "Skill & Agent Guide"),
+                subtitle: String(localized: "The usemac skill (SKILL.md) and the agent guide (AGENTS.md), bundled inside UseMac.")
             ) {
                 HStack(spacing: 8) {
                     Button {
@@ -1098,15 +1107,15 @@ public struct ControlCenterView: View {
     }
 
     private var daemonStatusLabel: String {
-        if appState.status.killSwitchTripped { return "Stopped" }
-        if appState.status.policy == .paused { return "Paused" }
-        if appState.status.policy == .readOnly { return "Read-only" }
-        if appState.status.policy == .confirmSensitive { return "Block sensitive" }
-        return appState.isServerRunning ? "Ready" : "Offline"
+        if appState.status.killSwitchTripped { return String(localized: "Stopped") }
+        if appState.status.policy == .paused { return String(localized: "Paused") }
+        if appState.status.policy == .readOnly { return String(localized: "Read-only") }
+        if appState.status.policy == .confirmSensitive { return String(localized: "Block sensitive") }
+        return appState.isServerRunning ? String(localized: "Ready") : String(localized: "Offline")
     }
 
     private func pairingKeyButtonLabel(for key: String) -> String {
-        feedbackLabel(for: key, default: "Copy key")
+        feedbackLabel(for: key, default: String(localized: "Copy key"))
     }
 
     private func feedbackLabel(for key: String, default defaultLabel: String) -> String {
@@ -1121,7 +1130,7 @@ public struct ControlCenterView: View {
     private func copyWithFeedback(feedbackKey: String, _ copy: () -> Bool) {
         let copied = copy()
         let token = UUID()
-        pairingKeyFeedback[feedbackKey] = copied ? "Copied" : "Unavailable"
+        pairingKeyFeedback[feedbackKey] = copied ? String(localized: "Copied") : String(localized: "Unavailable")
         pairingKeyFeedbackTokens[feedbackKey] = token
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             if pairingKeyFeedbackTokens[feedbackKey] == token {
@@ -1148,7 +1157,7 @@ private struct SoftwareUpdatesGroupView: View {
     @ObservedObject var updater: UpdateController
 
     var body: some View {
-        SettingsGroup(title: "Software Updates") {
+        SettingsGroup(title: String(localized: "Software Updates")) {
             Text("v\(updater.currentVersion) (\(updater.buildNumber))")
                 .font(.system(size: 11.5, weight: .regular))
                 .foregroundStyle(.secondary)
@@ -1172,7 +1181,7 @@ private struct SoftwareUpdatesGroupView: View {
                             get: { updater.automaticallyChecksForUpdates },
                             set: { updater.setAutomaticallyChecks($0) }
                         ),
-                        accessibilityLabel: "Automatic updates"
+                        accessibilityLabel: String(localized: "Automatic updates")
                     )
                 }
                 .padding(.horizontal, 18)
@@ -1197,7 +1206,7 @@ private struct SoftwareUpdatesGroupView: View {
                             get: { updater.receivesBetaUpdates },
                             set: { updater.setReceivesBetaUpdates($0) }
                         ),
-                        accessibilityLabel: "Beta updates"
+                        accessibilityLabel: String(localized: "Beta updates")
                     )
                 }
                 .padding(.horizontal, 18)

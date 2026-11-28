@@ -11,10 +11,17 @@ All notable changes to UseMac are documented here. The format follows
 - **Locked screen:** while the Mac's screen is locked, steps that need real keyboard or mouse input and foreground bursts fail with the new `SCREEN_LOCKED` error (CLI exit code 6) before anything is sent, so typed text can't land in the password field. Background steps and the Chrome tools keep working. A native capture that fails while the screen is locked also returns `SCREEN_LOCKED`, and `status` reports `screenLocked`.
 - **Approval notifications:** when an agent waits for an Ask approval, UseMac posts a macOS notification that says which agent wants to do what and where, and replaces it with a "request expired" notice if nobody answers in time. The notification never answers the prompt; clicking it only brings the prompt forward. Turn it off in **Settings → General → Safety**.
 - **Protocol version and capabilities:** the `status` socket result and `usemac status --json` report `protocolVersion` (now `1`) and `capabilities`, the sorted socket methods the daemon answers. The text status of the CLI and MCP shows the protocol version and the number of methods. `usemac status` prints one line when the CLI and the daemon speak different protocol versions and says which side is older. A status from an older daemon still decodes. [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) says what stays stable within a major version, how additive and breaking changes are made, and that the legacy MCP tool names are accepted throughout 1.x.
+- **Brazilian Portuguese (#21):** the app's interface follows the system language, in English or Brazilian Portuguese. Agent-facing text (CLI output, error codes, hints, the agent prompts and the audit log) stays in English.
+- **Quick Setup:** connect GitHub Copilot (VS Code and Copilot CLI), Gemini CLI, Zed, and LM Studio, too. UseMac now edits only its own entry, so the order and formatting of the rest of a config stay as they were, and it keeps the file's permissions. A config with comments or trailing commas, such as most Zed settings, is left untouched, and Quick Setup shows the entry to paste instead. **Disconnect** removes UseMac's MCP entry and backs up the config first; the skill stays installed.
+- **Other Chromium browsers (#18):** the extension also works in Brave, Microsoft Edge, Arc and Chrome Beta or Canary. It reports its browser when it connects, `browser_status` shows each profile's `browserName` and `browserBundleId` (Google Chrome when UseMac can't tell), and restricted-page hints, the live preview and Settings use that browser instead of assuming Google Chrome. The setup guide and Settings name `brave://extensions` and `edge://extensions`. A profile you haven't named is called after its browser (Brave, Edge), so unnamed profiles in two browsers no longer share the name Chrome.
 
 ### Changed
 
 - Split the Swift accessibility indexer (`AXIndexer.swift`) into smaller files without changing its behaviour.
+
+### Security
+
+- **Block rules for other browsers (#18):** blocking a browser's bundle ID in the app and site rules (for example `com.brave.Browser`) now also blocks the browser tools on the profiles paired in that browser, with `TARGET_BLOCKED` naming it. Blocking Google Chrome still blocks every profile. UseMac can't always tell Chrome's Beta, Dev and Canary builds, Arc or Chromium apart from Google Chrome, so to keep agents out of a browser reliably, don't pair the extension there.
 
 ## [0.11.0] - 2026-11-27
 

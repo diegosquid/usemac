@@ -37,7 +37,7 @@ as 64 lowercase hex characters. Proofs are compared in constant time. `|` below 
 1. Extension → daemon, first frame after the socket opens:
 
    ```json
-   {"type":"hello","protocol":2,"extensionVersion":"0.6.0 beta 3","extensionId":"<32 letters a-p>","profileName":"Work","clientNonce":"<64 hex>","hasKey":true}
+   {"type":"hello","protocol":2,"extensionVersion":"0.6.0 beta 3","extensionId":"<32 letters a-p>","profileName":"Work","clientNonce":"<64 hex>","hasKey":true,"browser":"chrome"}
    ```
 
    `extensionVersion` is the manifest's `version_name`, else its `version`. `extensionId` (optional) is
@@ -45,6 +45,23 @@ as 64 lowercase hex characters. Proofs are compared in constant time. `|` below 
    `extensionId` that is not a string. For extensions that predate the field, the daemon takes the ID from the
    upgrade's `Origin` header (`chrome-extension://<id>`) when every upgrade since that connection was accepted came
    from the same ID.
+
+   `browser` (optional, informational) is the browser family the extension sees from inside: `chrome`, `edge`,
+   `brave` or `opera`, from the user agent, `navigator.brave` and `navigator.userAgentData.brands`. Arc, Chromium
+   and Chrome's Beta, Dev and Canary builds report `chrome`. The daemon maps it to a browser
+   (`NativeBrowserSiteRules.knownBrowsers`): the family's first browser (Google Chrome for `chrome`), unless that one
+   isn't running and exactly one other browser of the family is (Chrome Canary, Arc, …). A missing, unknown or
+   non-string `browser` means Google Chrome. The daemon has no way to identify the process at the other end of the
+   socket, so this is a report, not a proof. It picks names and bundle IDs for display and hints, and which profile
+   the app asks about a native window of that browser. It can only add refusals: when the user's denied apps match
+   the profile's browser, every browser command, result, tab list and stream frame of that profile is refused
+   (`TARGET_BLOCKED`, naming the browser), while denying Google Chrome still refuses every profile. Because Chrome's
+   Beta, Dev and Canary builds, Arc and Chromium can map to Google Chrome, the reliable way to keep agents out of a
+   browser is not to pair the extension there.
+
+   `profileName` is the name the user gave the profile in the popup. An unnamed profile is called after the
+   browser family (`Chrome`, `Brave`, `Edge`, `Opera`), so unnamed profiles in Chrome and Brave don't share a name;
+   Arc and Chrome's other builds are called `Chrome` too.
 
    `hello` carries no e-mail, no window titles and no tab count. A `hello` whose `protocol` is not `2`, or whose
    `clientNonce` is not 64 hex characters, gets `{"type":"auth_failed","reason":"bad_hello"}` and the socket is closed.
@@ -73,7 +90,10 @@ as 64 lowercase hex characters. Proofs are compared in constant time. `|` below 
    `clientProof = HMAC-SHA256(K, utf8("usemac-bridge-v2|client|" + clientNonce + "|" + serverNonce))`
 
    The daemon verifies it. On success it answers `{"type":"ready"}`, optionally with `extensionStatus` (see
-   "Outdated or wrong-source extension" below). On failure it answers
+   "Outdated or wrong-source extension" below) and the browser it mapped `hello` to,
+   `"browserName":"Google Chrome","browserBundleId":"com.google.Chrome"`. The extension uses that name and bundle ID
+   in its native-fallback hints and snapshots (`app "Arc"`); without them, or when they are not short plain strings,
+   it uses its own family's (older apps send neither). On failure it answers
    `{"type":"auth_failed","reason":"bad_proof"}` and closes the socket. Each `challenge` is valid for one `auth`.
 
 5. After `ready`, the extension sends `{"type":"profile_info","profileName":"Work","tabCount":12}` and repeats it
