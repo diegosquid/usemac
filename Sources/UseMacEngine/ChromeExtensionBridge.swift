@@ -315,6 +315,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         public let capturedAt: Date
         /// The frame shows UseMac's tab indicator (border and pill), so agents must not get it as a screenshot.
         public var showsIndicator: Bool = false
+        /// The browser of the profile that sent it, so a frame cached before the user denied that browser is dropped.
+        public var browser: NativeBrowserSiteRules.ChromiumBrowser = NativeBrowserSiteRules.googleChrome
     }
 
     private struct ResponsePayload: Decodable {
@@ -1290,7 +1292,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     /// The freshest cached frame for the tab or profile, never one of a page the user's rules block.
     public func latestFrame(profileQuery: String? = nil, tabId: Int? = nil) -> CachedBrowserFrame? {
         guard let frame = cachedFrame(profileQuery: profileQuery, tabId: tabId),
-              !Self.targetRulesBlockFrame(url: frame.url) else { return nil }
+              !Self.targetRulesBlockFrame(url: frame.url, browser: frame.browser) else { return nil }
         return frame
     }
 
@@ -1334,7 +1336,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let response = await sendCommand(profileQuery: params.profile) { requestId in
             TabsWireCommand(id: requestId, query: params.query)
         }
-        return Self.hidingBlockedTabs(response)
+        return Self.hidingBlockedTabs(response, browser: browser(forProfile: response.profileName ?? params.profile))
     }
 
     /// Every tab, blocked ones included: only the rules check reads it, to find the tab a command would run on.
@@ -2047,8 +2049,12 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
               let jpegData = Data(base64Encoded: b64) else {
             return
         }
-        // A page the user's rules block is never cached or previewed, and its stream stops.
-        if Self.targetRulesBlockFrame(url: payload.url) {
+        // A page the user's rules block, or a frame from a denied browser, is never cached or previewed, and its
+        // stream stops.
+        lock.lock()
+        let sessionBrowser = sessions[sessionId]?.browser ?? NativeBrowserSiteRules.googleChrome
+        lock.unlock()
+        if Self.targetRulesBlockFrame(url: payload.url, browser: sessionBrowser) {
             lock.lock()
             let profileName = sessions[sessionId]?.profileName
             lock.unlock()
@@ -2084,7 +2090,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             url: payload.url ?? session.streamingUrl,
             title: title,
             capturedAt: Date(),
-            showsIndicator: payload.indicator == true
+            showsIndicator: payload.indicator == true,
+            browser: session.browser
         )
         let frameKey = "\(profileName.lowercased()):\(payload.tabId ?? -1)"
         cachedFramesByTab[frameKey] = cached
@@ -2174,6 +2181,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         }
         let sessionProfileKey = (payload.profileName?.isEmpty == false ? payload.profileName! : session.profileName).lowercased()
         let ownershipKey = session.ownershipKey
+        let sessionBrowser = session.browser
         if downloadsExtract == nil {
             if let listedTabs = payload.tabs {
                 var map = tabUrlsByProfile[sessionProfileKey] ?? [:]
@@ -2193,7 +2201,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             url: pageURL,
             tabId: downloadsExtract == nil ? payload.tabId : nil,
             profileName: payload.profileName,
-            rules: rules
+            rules: rules,
+            browser: sessionBrowser
         ) {
             completePendingRequest(id: payload.id, sessionId: sessionId, response: blocked)
             return
@@ -2282,7 +2291,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                 tabId: payload.tabId,
                 url: payload.url,
                 title: payload.title ?? "",
-                capturedAt: Date()
+                capturedAt: Date(),
+                browser: sessionBrowser
             )
             let frameKey = "\(cached.profileName.lowercased()):\(payload.tabId ?? -1)"
             cachedFramesByTab[frameKey] = cached
