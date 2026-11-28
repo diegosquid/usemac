@@ -222,23 +222,29 @@ final class ProtocolAndIPCTests: XCTestCase {
         let initLine = #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"xctest","version":"1.0"}}}"#
         _ = await mcp.processLine(initLine)
 
-        try await Task.sleep(nanoseconds: 50_000_000)
+        // The server counts a client on its accept thread and drops it when its read loop sees EOF, both after
+        // the MCP side has moved on, so wait for the count instead of sleeping a fixed time.
+        let registered = await waitForBridgeCondition { engine.currentStatus().telemetry.activeClients == 1 }
+        XCTAssertTrue(registered)
         XCTAssertEqual(engine.currentStatus().telemetry.activeClients, 1)
 
         // Restart server and verify ensureConnected recovers persistent connection
         server.stop()
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let droppedOnStop = await waitForBridgeCondition { engine.currentStatus().telemetry.activeClients == 0 }
+        XCTAssertTrue(droppedOnStop)
         XCTAssertEqual(engine.currentStatus().telemetry.activeClients, 0)
 
         try server.start()
         let listLine = #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#
         _ = await mcp.processLine(listLine)
 
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let reconnected = await waitForBridgeCondition { engine.currentStatus().telemetry.activeClients == 1 }
+        XCTAssertTrue(reconnected)
         XCTAssertEqual(engine.currentStatus().telemetry.activeClients, 1)
 
         mcp.close()
-        try await Task.sleep(nanoseconds: 50_000_000)
+        let droppedOnClose = await waitForBridgeCondition { engine.currentStatus().telemetry.activeClients == 0 }
+        XCTAssertTrue(droppedOnClose)
         XCTAssertEqual(engine.currentStatus().telemetry.activeClients, 0)
     }
 
