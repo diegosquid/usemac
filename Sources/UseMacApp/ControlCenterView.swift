@@ -871,6 +871,11 @@ public struct ControlCenterView: View {
 
             InsetDivider(leading: 18)
 
+            // A reminder for Ask prompts, not a safety limit: plain UserDefaults, outside the safety seal.
+            ApprovalNotificationSettingsRow(notifier: ApprovalNotifier.shared)
+
+            InsetDivider(leading: 18)
+
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
