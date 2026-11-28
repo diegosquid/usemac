@@ -103,7 +103,8 @@ struct AgentConnectSetupGroup: View {
                     StatusDot(color: UseMacTheme.statusGreen, label: String(localized: "Configured"))
                         .help(status.detail)
                     AgentSetupClickButton(
-                        title: "Disconnect", accessibilityTitle: "Disconnect \(status.client.rawValue)"
+                        title: String(localized: "Disconnect"),
+                        accessibilityTitle: String(localized: "Disconnect \(status.client.rawValue)")
                     ) { click in
                         disconnect(status.client, confirmedBy: click)
                     }

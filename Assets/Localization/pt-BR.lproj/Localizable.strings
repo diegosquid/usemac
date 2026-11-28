@@ -69,6 +69,11 @@
 "Connect" = "Conectar";
 "Configured" = "Configurado";
 "Restart %@ to load the configuration." = "Reinicie o %@ para carregar a configuração.";
+"Disconnect" = "Desconectar";
+"Disconnect %@" = "Desconectar %@";
+"Remove the UseMac MCP server from this client. The skill files stay installed." = "Remove o servidor MCP do UseMac deste cliente. Os arquivos da skill continuam instalados.";
+"Copy Entry" = "Copiar Entrada";
+"Copy the UseMac entry for %@" = "Copiar a entrada do UseMac para %@";
 
 /* AgentOverlayWindow */
 "UseMac is controlling this window" = "O UseMac está controlando esta janela";
