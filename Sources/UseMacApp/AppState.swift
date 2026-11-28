@@ -467,10 +467,10 @@ public final class AppState: ObservableObject {
     public func confirmAndResetBridgePairingKey() {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Reset the pairing key?"
-        alert.informativeText = "Every Chrome profile will disconnect until you paste the new key into its extension popup."
-        alert.addButton(withTitle: "Reset key")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = String(localized: "Reset the pairing key?")
+        alert.informativeText = String(localized: "Every Chrome profile will disconnect until you paste the new key into its extension popup.")
+        alert.addButton(withTitle: String(localized: "Reset key"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
         if alert.runModal() == .alertFirstButtonReturn {
             _ = engine.resetBridgePairingKey()
             refreshState()
@@ -624,11 +624,11 @@ public final class AppState: ObservableObject {
                 let label: String?
                 switch event.phase {
                 case "click":
-                    label = event.label ?? "Clicking"
+                    label = event.label ?? String(localized: "Clicking")
                 case "type":
-                    label = "Typing…"
+                    label = String(localized: "Typing…")
                 case "scroll":
-                    label = "Scrolling"
+                    label = String(localized: "Scrolling")
                 default:
                     label = event.label
                 }
@@ -1090,10 +1090,10 @@ public final class AppState: ObservableObject {
 
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Reset permission entries?"
-        alert.informativeText = "UseMac will be removed from the missing permission lists in System Settings so you can add it again."
-        alert.addButton(withTitle: "Reset")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = String(localized: "Reset permission entries?")
+        alert.informativeText = String(localized: "UseMac will be removed from the missing permission lists in System Settings so you can add it again.")
+        alert.addButton(withTitle: String(localized: "Reset"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else {
             return
         }
@@ -1545,7 +1545,7 @@ public final class AppState: ObservableObject {
                 browserTabId: browserTabId,
                 browserUrl: browserUrl,
                 appDescriptor: appDescriptor,
-                title: (title?.isEmpty == false) ? title! : (browserProfile.map { "Chrome (\($0))" } ?? appDescriptor?.name ?? "Agent"),
+                title: (title?.isEmpty == false) ? title! : (browserProfile.map { "Chrome (\($0))" } ?? appDescriptor?.name ?? String(localized: "Agent")),
                 previewImage: previewImage,
                 sourceBounds: sourceBounds,
                 aspectRatio: aspectRatio ?? (268.0 / 172.0),
@@ -2286,15 +2286,15 @@ public final class AppState: ObservableObject {
 
     private func friendlyActionLabel(for item: LiveActivityItem) -> String? {
         let title = item.title
-        if title.hasPrefix("Double-clicked") { return "Double-clicking" }
-        if title.hasPrefix("Right-clicked") { return "Right-clicking" }
-        if title.hasPrefix("Clicked") { return "Clicking" }
-        if title.hasPrefix("Set ") || title.hasPrefix("Typed") { return "Typing…" }
-        if title.hasPrefix("Pressed") { return "Pressing key" }
-        if title.hasPrefix("Scrolled") { return "Scrolling" }
-        if title.hasPrefix("Focused") { return "Focusing" }
-        if item.kind == .observe { return "Observing" }
-        if item.kind == .highlight { return "Inspecting" }
+        if title.hasPrefix("Double-clicked") { return String(localized: "Double-clicking") }
+        if title.hasPrefix("Right-clicked") { return String(localized: "Right-clicking") }
+        if title.hasPrefix("Clicked") { return String(localized: "Clicking") }
+        if title.hasPrefix("Set ") || title.hasPrefix("Typed") { return String(localized: "Typing…") }
+        if title.hasPrefix("Pressed") { return String(localized: "Pressing key") }
+        if title.hasPrefix("Scrolled") { return String(localized: "Scrolling") }
+        if title.hasPrefix("Focused") { return String(localized: "Focusing") }
+        if item.kind == .observe { return String(localized: "Observing") }
+        if item.kind == .highlight { return String(localized: "Inspecting") }
         return nil
     }
 
@@ -2303,11 +2303,11 @@ public final class AppState: ObservableObject {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("@") else { return nil }
         let lower = trimmed.lowercased()
-        if lower.contains("double") { return "Double-clicking" }
-        if lower.contains("right") { return "Right-clicking" }
-        if lower.contains("click") { return "Clicking" }
-        if lower.contains("type") || lower.contains("set") { return "Typing…" }
-        if lower.contains("scroll") { return "Scrolling" }
+        if lower.contains("double") { return String(localized: "Double-clicking") }
+        if lower.contains("right") { return String(localized: "Right-clicking") }
+        if lower.contains("click") { return String(localized: "Clicking") }
+        if lower.contains("type") || lower.contains("set") { return String(localized: "Typing…") }
+        if lower.contains("scroll") { return String(localized: "Scrolling") }
         return trimmed
     }
 
@@ -2520,7 +2520,7 @@ public final class AppState: ObservableObject {
             virtualAgentMoveTask?.cancel()
             virtualAgentEventTarget = target
             virtualAgentPoint = cursorPoint
-            virtualAgentLabel = friendlyCursorLabel(from: label) ?? "Inspecting"
+            virtualAgentLabel = friendlyCursorLabel(from: label) ?? String(localized: "Inspecting")
             scheduleVirtualAgentFade()
 
             let clampedMs = max(200, durationMs)

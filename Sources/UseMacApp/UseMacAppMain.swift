@@ -322,10 +322,12 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
 
         // "Mode: Read-only" while the mode isn't Autonomous, so a mode the user didn't mean to keep can't hide.
         let policy = appState.status.policy
-        if let modeTitle = ExecutionModeNotice.menuTitle(policy: policy) {
-            let modeItem = NSMenuItem(title: modeTitle, action: #selector(openSafetySettings), keyEquivalent: "")
-            modeItem.subtitle = ExecutionModeNotice.menuSubtitle(policy: policy)
-            modeItem.toolTip = "Change it in Settings → Safety"
+        if ExecutionModeNotice.menuTitle(policy: policy) != nil {
+            // ExecutionModeNotice.menuTitle and menuSubtitle, in the user's language.
+            let modeName = localizedEngineText(ExecutionModeNotice.name(of: policy))
+            let modeItem = NSMenuItem(title: String(localized: "Mode: \(modeName)"), action: #selector(openSafetySettings), keyEquivalent: "")
+            modeItem.subtitle = ExecutionModeNotice.menuSubtitle(policy: policy).map(localizedEngineText)
+            modeItem.toolTip = String(localized: "Change it in Settings → Safety")
             modeItem.target = self
             menu.addItem(modeItem)
         }
@@ -334,7 +336,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         if appState.isDebugCaptureEnabled {
             let debugItem = NSMenuItem(title: DebugCaptureNotice.menuTitle, action: #selector(openDeveloperSettings), keyEquivalent: "")
             debugItem.subtitle = DebugCaptureNotice.menuSubtitle
-            debugItem.toolTip = "Open Settings → Developer"
+            debugItem.toolTip = String(localized: "Open Settings → Developer")
             debugItem.target = self
             menu.addItem(debugItem)
 
@@ -346,7 +348,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         let perms = appState.status.permissions
         if !perms.accessibilityGranted || !perms.screenRecordingGranted {
             let permsItem = NSMenuItem(
-                title: "Allow Permissions…",
+                title: String(localized: "Allow Permissions…"),
                 action: #selector(openControlCenter),
                 keyEquivalent: ""
             )
@@ -356,7 +358,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
 
         menu.addItem(.separator())
 
-        let pauseTitle = appState.isAutomationPaused ? "Resume Agents" : "Stop All Agents"
+        let pauseTitle = appState.isAutomationPaused ? String(localized: "Resume Agents") : String(localized: "Stop All Agents")
         let pauseItem = NSMenuItem(
             title: pauseTitle,
             action: #selector(toggleKillSwitch),
@@ -367,7 +369,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         menu.addItem(pauseItem)
 
         let previewItem = NSMenuItem(
-            title: appState.isHUDVisible ? "Hide Live Preview" : "Show Live Preview",
+            title: appState.isHUDVisible ? String(localized: "Hide Live Preview") : String(localized: "Show Live Preview"),
             action: #selector(toggleHUD),
             keyEquivalent: ""
         )
@@ -375,7 +377,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         menu.addItem(previewItem)
 
         let setupGuideItem = NSMenuItem(
-            title: "Setup Guide…",
+            title: String(localized: "Setup Guide…"),
             action: #selector(openSetupGuide),
             keyEquivalent: ""
         )
@@ -383,7 +385,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         menu.addItem(setupGuideItem)
 
         let settingsItem = NSMenuItem(
-            title: "Settings…",
+            title: String(localized: "Settings…"),
             action: #selector(openControlCenter),
             keyEquivalent: ","
         )
@@ -393,7 +395,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
 
         if appState.updater.isConfiguredForRelease {
             let updateItem = NSMenuItem(
-                title: "Check for Updates…",
+                title: String(localized: "Check for Updates…"),
                 action: #selector(checkForUpdates),
                 keyEquivalent: ""
             )
@@ -405,7 +407,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(
-            title: "Quit",
+            title: String(localized: "Quit"),
             action: #selector(quitApp),
             keyEquivalent: "q"
         )
@@ -466,36 +468,36 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
 
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "UseMac")
-        appMenu.addItem(withTitle: "About UseMac", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: String(localized: "About UseMac"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        let guideItem = appMenu.addItem(withTitle: "Setup Guide…", action: #selector(openSetupGuide), keyEquivalent: "")
+        let guideItem = appMenu.addItem(withTitle: String(localized: "Setup Guide…"), action: #selector(openSetupGuide), keyEquivalent: "")
         guideItem.target = self
-        let settingsItem = appMenu.addItem(withTitle: "Settings…", action: #selector(openControlCenter), keyEquivalent: ",")
+        let settingsItem = appMenu.addItem(withTitle: String(localized: "Settings…"), action: #selector(openControlCenter), keyEquivalent: ",")
         settingsItem.target = self
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Hide UseMac", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: String(localized: "Hide UseMac"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(.separator())
-        let quit = appMenu.addItem(withTitle: "Quit UseMac", action: #selector(quitApp), keyEquivalent: "q")
+        let quit = appMenu.addItem(withTitle: String(localized: "Quit UseMac"), action: #selector(quitApp), keyEquivalent: "q")
         quit.target = self
         appItem.submenu = appMenu
         mainMenu.addItem(appItem)
 
         let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        let redo = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
+        let editMenu = NSMenu(title: String(localized: "Edit"))
+        editMenu.addItem(withTitle: String(localized: "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: String(localized: "Redo"), action: Selector(("redo:")), keyEquivalent: "z")
         redo.keyEquivalentModifierMask = [.command, .shift]
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: String(localized: "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: String(localized: "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: String(localized: "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: String(localized: "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         mainMenu.addItem(editItem)
 
         let windowItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "Window")
-        windowMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let windowMenu = NSMenu(title: String(localized: "Window"))
+        windowMenu.addItem(withTitle: String(localized: "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windowItem.submenu = windowMenu
         mainMenu.addItem(windowItem)
 

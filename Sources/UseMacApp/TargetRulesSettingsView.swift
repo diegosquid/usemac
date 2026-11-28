@@ -23,7 +23,7 @@ struct TargetRulesGroupView: View {
     }
 
     var body: some View {
-        SettingsGroup(title: "App and site rules") {
+        SettingsGroup(title: String(localized: "App and site rules")) {
             if rules != TargetRules.defaults {
                 Button("Restore Defaults") {
                     save(TargetRules.defaults)
@@ -38,20 +38,20 @@ struct TargetRulesGroupView: View {
 
             InsetDivider(leading: 18)
             appList(
-                title: "Blocked apps",
-                subtitle: "Agents never see, capture or control these apps, and the live preview never shows them.",
+                title: String(localized: "Blocked apps"),
+                subtitle: String(localized: "Agents never see, capture or control these apps, and the live preview never shows them."),
                 patterns: rules.deniedApps,
                 draft: $deniedAppDraft,
                 field: .deniedApp,
-                prompt: "Block",
+                prompt: String(localized: "Block"),
                 remove: { pattern in update { $0.deniedApps.removeAll { $0 == pattern } } },
                 add: { pattern in update { $0.deniedApps.append(pattern) } }
             )
 
             InsetDivider(leading: 18)
             siteList(
-                title: "Blocked sites",
-                subtitle: "Chrome tabs on these sites and their subdomains are hidden from agents and never streamed.",
+                title: String(localized: "Blocked sites"),
+                subtitle: String(localized: "Chrome tabs on these sites and their subdomains are hidden from agents and never streamed."),
                 patterns: rules.deniedSites,
                 draft: $deniedSiteDraft,
                 field: .deniedSite,
@@ -62,20 +62,20 @@ struct TargetRulesGroupView: View {
             if rules.mode == .allow {
                 InsetDivider(leading: 18)
                 appList(
-                    title: "Allowed apps",
-                    subtitle: "Apps agents can use without an extra restriction. More restrictive rules take precedence.",
+                    title: String(localized: "Allowed apps"),
+                    subtitle: String(localized: "Apps agents can use without an extra restriction. More restrictive rules take precedence."),
                     patterns: rules.allowedApps,
                     draft: $allowedAppDraft,
                     field: .allowedApp,
-                    prompt: "Allow",
+                    prompt: String(localized: "Allow"),
                     remove: { pattern in update { $0.allowedApps.removeAll { $0 == pattern } } },
                     add: { pattern in update { $0.allowedApps.append(pattern) } }
                 )
 
                 InsetDivider(leading: 18)
                 siteList(
-                    title: "Allowed sites",
-                    subtitle: "Sites agents can use without an extra restriction. More restrictive rules take precedence.",
+                    title: String(localized: "Allowed sites"),
+                    subtitle: String(localized: "Sites agents can use without an extra restriction. More restrictive rules take precedence."),
                     patterns: rules.allowedSites,
                     draft: $allowedSiteDraft,
                     field: .allowedSite,
@@ -113,8 +113,8 @@ struct TargetRulesGroupView: View {
                     set: { mode in update { $0.mode = mode } }
                 ),
                 options: [
-                    CodexSegmentOption(value: TargetRules.Mode.deny, label: "Block listed"),
-                    CodexSegmentOption(value: TargetRules.Mode.allow, label: "Allow only listed")
+                    CodexSegmentOption(value: TargetRules.Mode.deny, label: String(localized: "Block listed")),
+                    CodexSegmentOption(value: TargetRules.Mode.allow, label: String(localized: "Allow only listed"))
                 ]
             )
         }
@@ -128,19 +128,19 @@ struct TargetRulesGroupView: View {
         Group {
             InsetDivider(leading: 18)
             appList(
-                title: "Read-only apps",
-                subtitle: "Agents can observe and capture, but mutating actions are blocked.",
+                title: String(localized: "Read-only apps"),
+                subtitle: String(localized: "Agents can observe and capture, but mutating actions are blocked."),
                 patterns: rules.readOnlyApps,
                 draft: $readOnlyAppDraft,
                 field: .readOnlyApp,
-                prompt: "Set Read-only",
+                prompt: String(localized: "Set Read-only"),
                 remove: { pattern in update { $0.readOnlyApps.removeAll { $0 == pattern } } },
                 add: { pattern in update { $0.readOnlyApps.append(pattern) } }
             )
             InsetDivider(leading: 18)
             siteList(
-                title: "Read-only sites",
-                subtitle: "Agents can observe and capture, but mutating actions are blocked.",
+                title: String(localized: "Read-only sites"),
+                subtitle: String(localized: "Agents can observe and capture, but mutating actions are blocked."),
                 patterns: rules.readOnlySites,
                 draft: $readOnlySiteDraft,
                 field: .readOnlySite,
@@ -149,19 +149,19 @@ struct TargetRulesGroupView: View {
             )
             InsetDivider(leading: 18)
             appList(
-                title: "Ask before acting — apps",
-                subtitle: "Mutating actions wait for your approval in the HUD, even in Autonomous mode.",
+                title: String(localized: "Ask before acting — apps"),
+                subtitle: String(localized: "Mutating actions wait for your approval in the HUD, even in Autonomous mode."),
                 patterns: rules.askApps,
                 draft: $askAppDraft,
                 field: .askApp,
-                prompt: "Require Approval",
+                prompt: String(localized: "Require Approval"),
                 remove: { pattern in update { $0.askApps.removeAll { $0 == pattern } } },
                 add: { pattern in update { $0.askApps.append(pattern) } }
             )
             InsetDivider(leading: 18)
             siteList(
-                title: "Ask before acting — sites",
-                subtitle: "Mutating actions wait for your approval in the HUD, even in Autonomous mode.",
+                title: String(localized: "Ask before acting — sites"),
+                subtitle: String(localized: "Mutating actions wait for your approval in the HUD, even in Autonomous mode."),
                 patterns: rules.askSites,
                 draft: $askSiteDraft,
                 field: .askSite,
@@ -187,7 +187,7 @@ struct TargetRulesGroupView: View {
             listHeader(title: title, subtitle: subtitle)
 
             if patterns.isEmpty {
-                emptyLine("No apps")
+                emptyLine(String(localized: "No apps"))
             } else {
                 VStack(spacing: 0) {
                     ForEach(patterns, id: \.self) { pattern in
@@ -196,7 +196,7 @@ struct TargetRulesGroupView: View {
                             icon: info.icon.map { Image(nsImage: $0) },
                             title: info.name,
                             detail: info.name == pattern ? nil : pattern,
-                            removeLabel: "Remove \(info.name)",
+                            removeLabel: String(localized: "Remove \(info.name)"),
                             remove: { remove(pattern) }
                         )
                     }
@@ -204,7 +204,7 @@ struct TargetRulesGroupView: View {
             }
 
             HStack(spacing: 8) {
-                draftField("Bundle ID, e.g. com.example.app", text: draft, field: field) {
+                draftField(String(localized: "Bundle ID, e.g. com.example.app"), text: draft, field: field) {
                     commitApp(draft, field: field, add: add)
                 }
                 Button("Add") {
@@ -221,7 +221,7 @@ struct TargetRulesGroupView: View {
                 .buttonStyle(SubtleOutlineButtonStyle())
             }
             if draftError == field {
-                errorLine("Enter a bundle ID such as com.example.app, or com.example.* for all of a vendor's apps.")
+                errorLine(String(localized: "Enter a bundle ID such as com.example.app, or com.example.* for all of a vendor's apps."))
             }
         }
         .padding(.horizontal, 18)
@@ -255,7 +255,7 @@ struct TargetRulesGroupView: View {
         panel.canChooseDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
         panel.prompt = prompt
-        panel.message = "Choose apps for this rule."
+        panel.message = String(localized: "Choose apps for this rule.")
         guard panel.runModal() == .OK else { return [] }
         return panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
     }
@@ -275,7 +275,7 @@ struct TargetRulesGroupView: View {
             listHeader(title: title, subtitle: subtitle)
 
             if patterns.isEmpty {
-                emptyLine("No sites")
+                emptyLine(String(localized: "No sites"))
             } else {
                 VStack(spacing: 0) {
                     ForEach(patterns, id: \.self) { pattern in
@@ -283,8 +283,8 @@ struct TargetRulesGroupView: View {
                             icon: nil,
                             symbol: "globe",
                             title: pattern,
-                            detail: pattern.hasPrefix(".") ? "This host only" : nil,
-                            removeLabel: "Remove \(pattern)",
+                            detail: pattern.hasPrefix(".") ? String(localized: "This host only") : nil,
+                            removeLabel: String(localized: "Remove \(pattern)"),
                             remove: { remove(pattern) }
                         )
                     }
@@ -292,7 +292,7 @@ struct TargetRulesGroupView: View {
             }
 
             HStack(spacing: 8) {
-                draftField("Site, e.g. bank.com", text: draft, field: field) {
+                draftField(String(localized: "Site, e.g. bank.com"), text: draft, field: field) {
                     commitSite(draft, field: field, add: add)
                 }
                 Button("Add") {
@@ -302,7 +302,7 @@ struct TargetRulesGroupView: View {
                 .disabled(draft.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if draftError == field {
-                errorLine("Enter a host such as bank.com, a URL, or host:port. Start with a dot (.bank.com) for that host only.")
+                errorLine(String(localized: "Enter a host such as bank.com, a URL, or host:port. Start with a dot (.bank.com) for that host only."))
             }
         }
         .padding(.horizontal, 18)

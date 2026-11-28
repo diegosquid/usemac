@@ -7,24 +7,24 @@ public enum PermissionKind: Equatable, Sendable {
 
     public var title: String {
         switch self {
-        case .accessibility: return "Accessibility"
-        case .screenRecording: return "Screen Recording"
+        case .accessibility: return String(localized: "Accessibility")
+        case .screenRecording: return String(localized: "Screen Recording")
         }
     }
 
     public var dragPromptTitle: String {
         switch self {
-        case .accessibility: return "Drag UseMac into Accessibility"
-        case .screenRecording: return "Drag UseMac into Screen Recording"
+        case .accessibility: return String(localized: "Drag UseMac into Accessibility")
+        case .screenRecording: return String(localized: "Drag UseMac into Screen Recording")
         }
     }
 
     public var dragPromptSubtitle: String {
         switch self {
         case .accessibility:
-            return "Drop onto System Settings. If already on after a rebuild, remove it (−) or reset below, then drag again."
+            return String(localized: "Drop onto System Settings. If already on after a rebuild, remove it (−) or reset below, then drag again.")
         case .screenRecording:
-            return "Drop onto System Settings. If already on after a rebuild, remove it (−) or reset below, then drag again."
+            return String(localized: "Drop onto System Settings. If already on after a rebuild, remove it (−) or reset below, then drag again.")
         }
     }
 
@@ -374,7 +374,7 @@ private struct PermissionDragHelperView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(model.isGranted ? "\(model.kind.title) Granted" : model.kind.dragPromptTitle)
+                    Text(model.isGranted ? String(localized: "\(model.kind.title) Granted") : model.kind.dragPromptTitle)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
@@ -382,7 +382,9 @@ private struct PermissionDragHelperView: View {
 
                 Text(
                     model.isGranted
-                        ? (model.otherMissing ? "You're one step away — grant \(model.kind.other.title) next." : "UseMac is ready to inspect and control native apps.")
+                        ? (model.otherMissing
+                            ? String(localized: "You're one step away — grant \(model.kind.other.title) next.")
+                            : String(localized: "UseMac is ready to inspect and control native apps."))
                         : model.kind.dragPromptSubtitle
                 )
                 .font(.system(size: 11.5))

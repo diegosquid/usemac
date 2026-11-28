@@ -33,9 +33,12 @@ struct AgentConnectSetupGroup: View {
         let pending = installed.filter { $0.state != .configured }
         let otherClients = statuses.filter { !$0.isInstalled }
 
-        SettingsGroup(title: "Quick Setup") {
+        SettingsGroup(title: String(localized: "Quick Setup")) {
             if pending.count >= 2 {
-                AgentSetupClickButton(title: "Connect All", accessibilityTitle: "Connect all detected clients") { click in
+                AgentSetupClickButton(
+                    title: String(localized: "Connect All"),
+                    accessibilityTitle: String(localized: "Connect all detected clients")
+                ) { click in
                     connectAll(pending: pending, confirmedBy: click)
                 }
             }
@@ -79,7 +82,7 @@ struct AgentConnectSetupGroup: View {
     }
 
     private func clientRow(_ status: AgentClientStatus) -> some View {
-        let action = status.state == .needsUpdate ? "Update" : "Connect"
+        let action = status.state == .needsUpdate ? String(localized: "Update") : String(localized: "Connect")
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -94,7 +97,7 @@ struct AgentConnectSetupGroup: View {
                 Spacer(minLength: 8)
 
                 if status.state == .configured {
-                    StatusDot(color: UseMacTheme.statusGreen, label: "Configured")
+                    StatusDot(color: UseMacTheme.statusGreen, label: String(localized: "Configured"))
                         .help(status.detail)
                 } else {
                     AgentSetupClickButton(title: action, accessibilityTitle: "\(action) \(status.client.rawValue)") { click in
@@ -150,7 +153,7 @@ struct AgentConnectSetupGroup: View {
     private func show(_ result: Result<AgentClientStatus, Error>, for client: AgentClientID) {
         switch result {
         case .success:
-            feedback[client] = Feedback(message: "Restart \(client.rawValue) to load the configuration.", isError: false)
+            feedback[client] = Feedback(message: String(localized: "Restart \(client.rawValue) to load the configuration."), isError: false)
         case .failure(let error):
             feedback[client] = Feedback(message: error.localizedDescription, isError: true)
         }
