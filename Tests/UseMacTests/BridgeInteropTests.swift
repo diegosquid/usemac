@@ -223,12 +223,12 @@ final class BridgeInteropTests: XCTestCase {
         }
         XCTAssertTrue(connected, "Extension states: \(first.output.lines)")
 
-        // nonisolated(unsafe): `launchExtension` reads no state of the test case, and the test awaits this task.
-        nonisolated(unsafe) let test = self
+        // `launchExtension` reads no state of the test case, and the test awaits this task.
+        let test = TaskHandoff(self)
         let restarted = Task { () -> ExtensionProcess? in
             let reloaded = await waitForBridgeCondition(timeoutMs: 5000) { first.output.lines.contains("RELOAD") }
             guard reloaded else { return nil }
-            return try? test.launchExtension(node: node, port: port, key: keyText, profile: "Reload", environment: id.merging(["USEMAC_TEST_EXTENSION_VERSION": "0.6.1"]) { _, new in new })
+            return try? test.value.launchExtension(node: node, port: port, key: keyText, profile: "Reload", environment: id.merging(["USEMAC_TEST_EXTENSION_VERSION": "0.6.1"]) { _, new in new })
         }
         let response = await service.handle(RPCRequest(method: .browserReloadExtension))
         let second = await restarted.value

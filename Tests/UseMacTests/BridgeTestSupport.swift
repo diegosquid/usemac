@@ -4,6 +4,16 @@ import XCTest
 
 let testExtensionOrigin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
 
+/// Hands a value that is not Sendable (the test case, a JSON dictionary, a reply closure) to the one `Task` that uses
+/// it. @unchecked: only that task reads the value, and the test awaits or cancels the task.
+final class TaskHandoff<Value>: @unchecked Sendable {
+    let value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+}
+
 enum BridgeTestError: Error, LocalizedError {
     case invalidURL
     case unexpectedMessageType(expected: String, actual: String?)
