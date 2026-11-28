@@ -1,7 +1,7 @@
 # UseMac Browser Bridge protocol (v2)
 
 Contract between the Chrome extension (`Extension/`) and the daemon bridge
-(`Sources/UseMacEngine/ChromeExtensionBridge.swift`). Both sides must implement it exactly.
+(`Sources/UseMacEngine/ChromeExtensionBridge.swift` and its `ChromeExtensionBridge+*.swift` extensions). Both sides must implement it exactly.
 
 ## Transport
 
