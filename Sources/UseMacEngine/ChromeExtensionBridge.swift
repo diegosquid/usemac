@@ -87,92 +87,6 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         public let reason: String?
     }
 
-    enum AuthState {
-        case awaitingHello
-        case pairingRequired
-        case challenged(clientNonce: String, serverNonce: String, timeoutTask: Task<Void, Never>)
-        case ready
-    }
-
-    // @unchecked: the `var` fields are written only while the bridge's `lock` is held (sessions live in `sessions`).
-    final class ExtensionSession: @unchecked Sendable {
-        let id: String
-        let connection: NWConnection
-        var authState: AuthState
-        var profileName: String
-        var extensionVersion: String
-        var tabCount: Int
-        var streamingTabId: Int?
-        var streamingUrl: String?
-        var streamingTitle: String?
-        let acceptedAt = Date()
-        var extensionId: String?
-        var instanceId: String?
-        var health: ChromeExtensionHealth?
-        /// Set from hello (`browser`) and the running apps; Google Chrome for extensions that predate the field.
-        var browser = NativeBrowserSiteRules.googleChrome
-
-        var ownershipKey: String { instanceId ?? profileName }
-
-        init(id: String, connection: NWConnection) {
-            self.id = id
-            self.connection = connection
-            self.authState = .awaitingHello
-            self.profileName = "Chrome"
-            self.extensionVersion = "0.1.0"
-            self.tabCount = 0
-            self.streamingTabId = nil
-            self.streamingUrl = nil
-            self.streamingTitle = nil
-        }
-
-        var isReady: Bool {
-            if case .ready = authState {
-                return true
-            }
-            return false
-        }
-
-        var isPairingRequired: Bool {
-            if case .pairingRequired = authState {
-                return true
-            }
-            return false
-        }
-
-        func cancelChallengeTimeout() {
-            if case .challenged(_, _, let task) = authState {
-                task.cancel()
-            }
-        }
-
-        var status: BrowserProfileStatus {
-            BrowserProfileStatus(
-                id: id,
-                profileName: profileName,
-                extensionVersion: extensionVersion,
-                tabCount: tabCount,
-                streamingTabId: streamingTabId,
-                streamingUrl: streamingUrl,
-                streamingTitle: streamingTitle,
-                extensionId: extensionId,
-                extensionSource: health?.source.rawValue,
-                bundledExtensionVersion: health?.bundledVersion,
-                extensionOutdated: health?.outdated,
-                extensionReloadable: health?.reloadable,
-                extensionNote: health?.note,
-                browserName: browser.appName,
-                browserBundleId: browser.bundleId
-            )
-        }
-    }
-
-    struct PendingRequest {
-        let sessionId: String
-        let continuation: CheckedContinuation<BridgeResponse, Never>
-        let timeoutTask: Task<Void, Never>
-    }
-
     public struct CachedBrowserFrame: Sendable {
         public let jpegData: Data
         public let viewportWidth: Int
@@ -188,14 +102,14 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         public var browser: NativeBrowserSiteRules.ChromiumBrowser = NativeBrowserSiteRules.googleChrome
     }
 
-    private static let maxUnreadySessions = 8
+    static let maxUnreadySessions = 8
     private static let challengeTimeoutSeconds: UInt64 = 10
     static let maxActTimeoutSeconds: TimeInterval = 120.0
     static let notPairedMessage = "A Chrome profile is connected but not paired. Open the UseMac extension popup and paste the pairing key from UseMac → Settings → General → Chrome Extension."
 
     private let configuredPort: UInt16
     private let pairingStore: BridgePairingStore
-    private let queue = DispatchQueue(label: "app.usemac.chrome-bridge", qos: .userInitiated)
+    let queue = DispatchQueue(label: "app.usemac.chrome-bridge", qos: .userInitiated)
     let lock = NSLock()
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
@@ -203,7 +117,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     private var listener: NWListener?
     private var activeKey: BridgeKey?
     var sessions: [String: ExtensionSession] = [:]
-    private var sessionOrder: [String] = []
+    var sessionOrder: [String] = []
     var pendingRequests: [String: PendingRequest] = [:]
     var cachedFramesByTab: [String: CachedBrowserFrame] = [:]
     var latestCachedFrame: CachedBrowserFrame?
@@ -223,7 +137,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     private var _onBrowserStreamPaused: (@Sendable (_ profileName: String, _ tabId: Int) -> Void)?
     var _onProfilesChanged: (@Sendable ([BrowserProfileStatus]) -> Void)?
     private var _ownedTabIdsProvider: (@Sendable (String) -> [Int])?
-    private var _onPairingStateChanged: (@Sendable () -> Void)?
+    var _onPairingStateChanged: (@Sendable () -> Void)?
     private var _onTabStreamEnded: (@Sendable (_ profileName: String, _ tabId: Int, _ reason: String?) -> Void)?
     private var _runningBundleIds: @Sendable () -> Set<String> = { WorkspaceMonitor.runningBundleIds() }
 
@@ -623,175 +537,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
     var _onUserStopRequested: (@Sendable (_ profileName: String, _ tabId: Int?) -> Void)?
 
-    // MARK: - Connection Management
-
-    private func acceptConnection(_ connection: NWConnection) {
-        let sessionId = UUID().uuidString
-        let session = ExtensionSession(id: sessionId, connection: connection)
-
-        connection.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
-            switch state {
-            case .ready:
-                self.lock.lock()
-                let prevPending = self.pendingPairingProfilesLocked()
-                var evictedSessions: [ExtensionSession] = []
-                if self.sessions[sessionId] == nil {
-                    self.sessions[sessionId] = session
-                    self.sessionOrder.append(sessionId)
-
-                    var unreadyIds = self.sessionOrder.filter { id in
-                        guard let candidate = self.sessions[id] else { return false }
-                        return !candidate.isReady
-                    }
-                    while unreadyIds.count > Self.maxUnreadySessions {
-                        let oldestId = unreadyIds.removeFirst()
-                        if let evicted = self.sessions.removeValue(forKey: oldestId) {
-                            self.sessionOrder.removeAll { $0 == oldestId }
-                            evictedSessions.append(evicted)
-                        }
-                    }
-                }
-                let pairingChanged = prevPending != self.pendingPairingProfilesLocked()
-                let pairingHandler = pairingChanged ? self._onPairingStateChanged : nil
-                self.lock.unlock()
-
-                for evicted in evictedSessions {
-                    evicted.cancelChallengeTimeout()
-                    evicted.connection.cancel()
-                }
-                pairingHandler?()
-                self.receiveNext(on: connection, sessionId: sessionId)
-            case .failed(let error):
-                self.handleDisconnect(sessionId: sessionId, reason: error.localizedDescription)
-            case .cancelled:
-                self.handleDisconnect(sessionId: sessionId, reason: "Connection cancelled")
-            default:
-                break
-            }
-        }
-
-        connection.start(queue: queue)
-    }
-
-    private func receiveNext(on connection: NWConnection, sessionId: String) {
-        connection.receiveMessage { [weak self] data, context, _, error in
-            guard let self else { return }
-            if let error {
-                self.handleDisconnect(sessionId: sessionId, reason: error.localizedDescription)
-                return
-            }
-
-            let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
-            if let wsMeta {
-                switch wsMeta.opcode {
-                case .close:
-                    self.handleDisconnect(sessionId: sessionId, reason: "WebSocket closed")
-                    return
-                case .ping:
-                    self.sendPongFrame(on: connection)
-                case .text, .binary, .cont:
-                    if let data, !data.isEmpty {
-                        self.handleIncomingMessage(data, sessionId: sessionId)
-                    }
-                case .pong:
-                    break
-                @unknown default:
-                    if let data, !data.isEmpty {
-                        self.handleIncomingMessage(data, sessionId: sessionId)
-                    }
-                }
-            } else if let data, !data.isEmpty {
-                self.handleIncomingMessage(data, sessionId: sessionId)
-            }
-
-            if self.isSessionActive(sessionId) {
-                self.receiveNext(on: connection, sessionId: sessionId)
-            }
-        }
-    }
-
-    private func handleDisconnect(sessionId: String, reason: String) {
-        lock.lock()
-        let prevPending = pendingPairingProfilesLocked()
-        let removedSession = sessions.removeValue(forKey: sessionId)
-        sessionOrder.removeAll { $0 == sessionId }
-
-        var failedRequests: [PendingRequest] = []
-        let keysToRemove = pendingRequests.compactMap { key, value in
-            value.sessionId == sessionId ? key : nil
-        }
-        for key in keysToRemove {
-            if let req = pendingRequests.removeValue(forKey: key) {
-                failedRequests.append(req)
-            }
-        }
-
-        let wasReady = removedSession?.isReady ?? false
-        let wasStreaming = wasReady && removedSession?.streamingTabId != nil
-        let removedTabId = removedSession?.streamingTabId
-        let removedProfile = removedSession?.profileName ?? ""
-        if wasReady, !removedProfile.isEmpty {
-            let profileKey = removedProfile.lowercased()
-            let stillHasProfile = readySessionsLocked().contains { $0.profileName.lowercased() == profileKey }
-            if !stillHasProfile {
-                tabUrlsByProfile.removeValue(forKey: profileKey)
-                tabUrlPushProfiles.remove(profileKey)
-            }
-        }
-        let snapshot = readySessionsLocked().map(\.status)
-        let pairingChanged = prevPending != pendingPairingProfilesLocked()
-        let profilesHandler = wasReady ? _onProfilesChanged : nil
-        let pairingHandler = pairingChanged ? _onPairingStateChanged : nil
-        let stoppedHandler = _onBrowserStreamStopped
-        lock.unlock()
-
-        guard let removedSession else { return }
-        removedSession.cancelChallengeTimeout()
-        removedSession.connection.cancel()
-
-        for req in failedRequests {
-            req.timeoutTask.cancel()
-            req.continuation.resume(returning: BridgeResponse(
-                ok: false,
-                error: RPCErrorPayload(
-                    code: "EXTENSION_NOT_CONNECTED",
-                    message: "Chrome extension disconnected: \(reason)"
-                )
-            ))
-        }
-
-        if wasStreaming {
-            stoppedHandler?(removedProfile, removedTabId)
-        }
-        profilesHandler?(snapshot)
-        pairingHandler?()
-    }
-
-    private func expireChallenge(sessionId: String) {
-        lock.lock()
-        guard let session = sessions[sessionId],
-              case .challenged = session.authState else {
-            lock.unlock()
-            return
-        }
-        sessions.removeValue(forKey: sessionId)
-        sessionOrder.removeAll { $0 == sessionId }
-        let connection = session.connection
-        lock.unlock()
-
-        connection.cancel()
-    }
-
-    private func isSessionActive(_ sessionId: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return sessions[sessionId] != nil
-    }
-
     // MARK: - Message Handling
 
-    private func handleIncomingMessage(_ data: Data, sessionId: String) {
+    func handleIncomingMessage(_ data: Data, sessionId: String) {
         guard let message = try? decoder.decode(IncomingMessage.self, from: data) else {
             return
         }
@@ -1380,7 +1128,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         }
     }
 
-    private func pendingPairingProfilesLocked() -> [String] {
+    func pendingPairingProfilesLocked() -> [String] {
         sessionOrder.compactMap { id in
             guard let session = sessions[id], session.isPairingRequired else { return nil }
             return session.profileName
@@ -1588,7 +1336,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         connection.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
     }
 
-    private func sendPongFrame(on connection: NWConnection) {
+    func sendPongFrame(on connection: NWConnection) {
         let metadata = NWProtocolWebSocket.Metadata(opcode: .pong)
         let context = NWConnection.ContentContext(identifier: "usemac-ws-pong", metadata: [metadata])
         connection.send(content: Data(), contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
