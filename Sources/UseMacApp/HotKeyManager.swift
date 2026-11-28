@@ -1,7 +1,9 @@
 import Foundation
 import Carbon
 
-public final class HotKeyManager {
+public final class HotKeyManager: @unchecked Sendable {
+    // @unchecked: confined to the main thread. The app delegate (@MainActor) owns and calls it, and Carbon delivers
+    // the hot-key events on the main run loop.
     public static let optionSpaceDefaultsKey = "usemac.hotkeys.optionSpaceEnabled"
 
     public var onToggleHUD: (() -> Void)?
