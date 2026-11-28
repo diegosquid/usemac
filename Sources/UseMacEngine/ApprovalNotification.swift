@@ -32,7 +32,6 @@ public enum ApprovalNotificationText {
     /// The app-only setting, in plain UserDefaults. It is not a safety limit (turning it off removes a reminder,
     /// not a check), so it is not part of the safety seal.
     public static let enabledDefaultsKey = "usemac.notifications.approvalPrompts"
-    public static let settingTitle = "Notify me when an agent asks for approval"
     public static let waitingTitle = "UseMac needs your approval"
     public static let expiredTitle = "UseMac request expired"
     public static let answerHint = "Answer in the prompt next to the UseMac preview."

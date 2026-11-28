@@ -237,7 +237,7 @@ struct ApprovalNotificationSettingsRow: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 2.5) {
-                    Text(ApprovalNotificationText.settingTitle)
+                    Text("Notify me when an agent asks for approval")
                         .font(.system(size: 13.5, weight: .medium))
                     Text(subtitle)
                         .font(.system(size: 12))
@@ -252,7 +252,7 @@ struct ApprovalNotificationSettingsRow: View {
                         get: { notifier.isEnabled },
                         set: { notifier.setEnabled($0) }
                     ),
-                    accessibilityLabel: ApprovalNotificationText.settingTitle
+                    accessibilityLabel: String(localized: "Notify me when an agent asks for approval")
                 )
             }
             .padding(.horizontal, 18)
@@ -284,8 +284,8 @@ struct ApprovalNotificationSettingsRow: View {
 
     private var subtitle: String {
         if notifier.authorization == .unavailable {
-            return "Available when UseMac runs as an app."
+            return String(localized: "Available when UseMac runs as an app.")
         }
-        return "A macOS notification while an Ask prompt waits, and when one expires. It can't answer the prompt."
+        return String(localized: "A macOS notification while an Ask prompt waits, and when one expires. It can't answer the prompt.")
     }
 }

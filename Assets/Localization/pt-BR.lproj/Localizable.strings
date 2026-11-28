@@ -453,3 +453,10 @@
 "Paste" = "Colar";
 "Select All" = "Selecionar Tudo";
 "Close" = "Fechar";
+
+/* ApprovalNotifier: Settings → General → Safety, the approval notification row */
+"Notify me when an agent asks for approval" = "Avisar quando um agente pedir aprovação";
+"Available when UseMac runs as an app." = "Disponível quando o UseMac é executado como aplicativo.";
+"A macOS notification while an Ask prompt waits, and when one expires. It can't answer the prompt." = "Uma notificação do macOS enquanto um pedido de aprovação aguarda e quando um expira. Ela não responde ao pedido.";
+"Notifications for UseMac are turned off in System Settings." = "As notificações do UseMac estão desativadas nos Ajustes do Sistema.";
+"Open Notifications" = "Abrir Notificações";
