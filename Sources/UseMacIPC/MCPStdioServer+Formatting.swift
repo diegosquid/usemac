@@ -490,10 +490,12 @@ extension MCPStdioServer {
     private func formatStatus(_ status: DaemonStatus) -> String {
         var lines: [String] = [
             "UseMac daemon v\(status.version) (pid \(status.pid))",
+            status.protocolSummaryLine,
             "Socket: \(status.socketPath)",
             "Policy: \(status.policy.rawValue) | KillSwitch: \(status.killSwitchTripped)",
             "Permissions: accessibility=\(status.permissions.accessibilityGranted), screenRecording=\(status.permissions.screenRecordingGranted)"
         ]
+        if status.screenLocked { lines.append("Screen: locked (real input and foreground bursts fail with SCREEN_LOCKED; background steps and browser tools work)") }
         if let paired = status.pairedApp {
             lines.append("Paired App: \(paired.name) (pid \(paired.pid))")
         }

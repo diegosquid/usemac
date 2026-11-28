@@ -141,12 +141,13 @@ struct UseMacCLI {
         "WAIT_TIMEOUT"
     ]
 
-    /// Exit code 6: the step needs the app in front, or the user or another task is busy there. Use a background
-    /// step, or wait and retry.
+    /// Exit code 6: the step needs the app in front, or the user or another task is busy there (or the screen is
+    /// locked). Use a background step, or wait and retry.
     private static let focusCodes: Set<String> = [
         "TARGET_NOT_FRONTMOST",
         "USER_ACTIVE",
-        "TARGET_BUSY"
+        "TARGET_BUSY",
+        "SCREEN_LOCKED"
     ]
 
     /// Exit code 7: this route cannot reach the content. Switch route (hybrid Chrome flow, observe instead of a capture).
@@ -982,7 +983,7 @@ struct UseMacCLI {
           3  Daemon required (DAEMON_REQUIRED): ask the user to open UseMac
           4  Blocked by a safety rule or the user (POLICY_BLOCKED, POLICY_LOCKED, APPROVAL_DENIED, APPROVAL_TIMEOUT, URL_BLOCKED, UPLOAD_BLOCKED, SELF_TARGET_BLOCKED, TARGET_BLOCKED, DEBUG_CAPTURE_OFF): stop and tell the user
           5  The screen is not what you expected (STALE_SNAPSHOT, ELEMENT_NOT_FOUND, WAIT_TIMEOUT): observe again, then retry
-          6  Needs the app (and its window) in front, or the user or another task is busy there (TARGET_NOT_FRONTMOST, USER_ACTIVE, TARGET_BUSY): use a background step, or wait and retry
+          6  Needs the app (and its window) in front, or the user or another task is busy there, or the screen is locked (TARGET_NOT_FRONTMOST, USER_ACTIVE, TARGET_BUSY, SCREEN_LOCKED): use a background step, or wait and retry
           7  This route cannot reach it (RESTRICTED_PAGE, CAPTURE_TOO_SMALL): switch route (see 'usemac help browser')
 
         JSON output (--json):

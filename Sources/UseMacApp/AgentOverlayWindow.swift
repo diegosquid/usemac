@@ -29,8 +29,9 @@ public final class AgentOverlayPanel: NSPanel {
 public final class AgentOverlayCoordinator {
     private let appState: AppState
     private var panels: [AgentOverlayPanel] = []
-    private var screenObserver: NSObjectProtocol?
-    private var activeSpaceObserver: NSObjectProtocol?
+    // nonisolated(unsafe): set on the main actor; the nonisolated deinit reads them once nothing else holds the object.
+    nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var activeSpaceObserver: NSObjectProtocol?
 
     public init(appState: AppState) {
         self.appState = appState

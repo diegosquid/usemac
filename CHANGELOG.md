@@ -6,6 +6,16 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Locked screen:** while the Mac's screen is locked, steps that need real keyboard or mouse input and foreground bursts fail with the new `SCREEN_LOCKED` error (CLI exit code 6) before anything is sent, so typed text can't land in the password field. Background steps and the Chrome tools keep working. A native capture that fails while the screen is locked also returns `SCREEN_LOCKED`, and `status` reports `screenLocked`.
+- **Approval notifications:** when an agent waits for an Ask approval, UseMac posts a macOS notification that says which agent wants to do what and where, and replaces it with a "request expired" notice if nobody answers in time. The notification never answers the prompt; clicking it only brings the prompt forward. Turn it off in **Settings → General → Safety**.
+- **Protocol version and capabilities:** the `status` socket result and `usemac status --json` report `protocolVersion` (now `1`) and `capabilities`, the sorted socket methods the daemon answers. The text status of the CLI and MCP shows the protocol version and the number of methods. `usemac status` prints one line when the CLI and the daemon speak different protocol versions and says which side is older. A status from an older daemon still decodes. [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) says what stays stable within a major version, how additive and breaking changes are made, and that the legacy MCP tool names are accepted throughout 1.x.
+
+### Changed
+
+- Split the Swift accessibility indexer (`AXIndexer.swift`) into smaller files without changing its behaviour.
+
 ## [0.11.0] - 2026-11-27
 
 ### Added

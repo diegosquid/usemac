@@ -45,6 +45,10 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         state.onShowPermissionHelper = { [weak self] kind in
             self?.permissionHelperController.show(for: kind)
         }
+        // A click on an "expired" approval notification opens History.
+        ApprovalNotifier.shared.onOpenHistory = { [weak self] in
+            self?.controlCenterController.show(section: .audit)
+        }
 
         let hotKeys = HotKeyManager()
         hotKeys.onToggleHUD = { [weak self] in
@@ -435,7 +439,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
             queue: .main
         ) { [weak self] _ in
             // The closing window is still visible here; re-check once it is gone.
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated {
                     self?.updateActivationPolicy()
                 }
