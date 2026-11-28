@@ -2,7 +2,8 @@ import Darwin
 import Foundation
 import UseMacProtocol
 
-public final class MCPStdioServer: @unchecked Sendable {
+// Checked Sendable: every stored property is a Sendable `let` (the client and the task scope guard their own state).
+public final class MCPStdioServer: Sendable {
     private static let supportedProtocolVersions: Set<String> = ["2025-03-26", "2024-11-05"]
     private static let defaultProtocolVersion = "2024-11-05"
     private static let initializeInstructions = """

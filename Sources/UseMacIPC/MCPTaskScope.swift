@@ -7,6 +7,7 @@ import UseMacProtocol
 /// `taskId` belongs to that task. When it started several (subagents sharing the connection, or a task never
 /// finished), it stamps nothing and the daemon's own rules apply, so it never ties a request to the wrong task.
 final class MCPTaskScope: @unchecked Sendable {
+    // @unchecked: `lock` guards `openTasks` and `_clientName`.
     /// Same as the daemon's idle expiry (TaskTabRegistry.idleExpiry): a task idle this long is gone there too.
     static let idleExpiry: TimeInterval = 30 * 60
 

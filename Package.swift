@@ -23,7 +23,7 @@ let package = Package(
             name: "UseMacProtocol",
             path: "Sources/UseMacProtocol",
             swiftSettings: [
-                .swiftLanguageMode(.v5)
+                .swiftLanguageMode(.v6)
             ]
         ),
         .target(
@@ -48,7 +48,7 @@ let package = Package(
             dependencies: ["UseMacProtocol"],
             path: "Sources/UseMacIPC",
             swiftSettings: [
-                .swiftLanguageMode(.v5)
+                .swiftLanguageMode(.v6)
             ]
         ),
         .executableTarget(
