@@ -6,6 +6,10 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Brazilian Portuguese (#21):** the app's interface follows the system language, in English or Brazilian Portuguese. Agent-facing text (CLI output, error codes, hints, the agent prompts and the audit log) stays in English.
+
 ## [0.11.0] - 2026-11-27
 
 ### Added
