@@ -88,6 +88,25 @@ test("hello reports the browser family the extension runs in", async (t) => {
   assert.equal(hello.profileName, "Chrome");
 });
 
+test("an unnamed profile is named after its browser; Chrome keeps Chrome and a named profile keeps its name", async (t) => {
+  assert.equal((await sentHello(withSandbox(t))).profileName, "Chrome");
+  assert.equal((await sentHello(withSandbox(t, { navigator: BRAVE }))).profileName, "Brave");
+  assert.equal((await sentHello(withSandbox(t, { userAgent: EDGE_UA }))).profileName, "Edge");
+
+  const named = withSandbox(t, { navigator: BRAVE });
+  named.chrome.storage.local.get = async () => ({ profileName: "Work" });
+  await named.call("resolveProfileInfo", true);
+  assert.equal((await sentHello(named)).profileName, "Work");
+
+  // Clearing the name in the popup goes back to the browser's default.
+  named.chrome.storage.local.get = async () => ({});
+  const answer = await new Promise((resolve) => {
+    named.chrome.runtime.onMessage.emit({ type: "setProfileName", profileName: "  " }, {}, resolve);
+  });
+  assert.equal(answer.ok, true);
+  assert.equal(answer.profileName, "Brave");
+});
+
 // --- Native-fallback hints and snapshots -------------------------------------------------------------------------
 
 test("Google Chrome keeps its app name and bundle ID", async (t) => {

@@ -13,7 +13,7 @@ async function resolveProfileInfo(forceRefresh = false) {
     }
   } catch (_) {}
 
-  state.profileName = storedName || "Chrome";
+  state.profileName = storedName || defaultProfileName();
   state.profileInitialized = true;
   return { profileName: state.profileName };
 }

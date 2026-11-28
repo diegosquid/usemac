@@ -255,6 +255,13 @@ const BROWSER_EXTENSIONS_PAGES = {
   brave: "brave://extensions",
   opera: "opera://extensions"
 };
+// The name of a profile the user has not named. It follows the browser, so unnamed profiles in Chrome and Brave
+// don't share a name; Google Chrome keeps "Chrome" (as do Arc and Chrome's other builds, which look like Chrome here).
+const DEFAULT_PROFILE_NAMES = { chrome: "Chrome", edge: "Edge", brave: "Brave", opera: "Opera" };
+
+function defaultProfileName() {
+  return DEFAULT_PROFILE_NAMES[BROWSER_FLAVOR] || "Chrome";
+}
 
 // The browser as the app names it in `ready`, or null when the app sent none (older UseMac) or something unusable.
 // The app also knows Chrome's channels and Arc apart, so its name wins in the native-fallback hints below.
