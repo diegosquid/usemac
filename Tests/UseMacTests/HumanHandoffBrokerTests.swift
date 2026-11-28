@@ -191,6 +191,46 @@ final class HumanHandoffBrokerTests: XCTestCase {
         await complete(broker, id: id)
     }
 
+    func testDoneInTheTabResumesOnlyTheCurrentHandoffOnItsOwnTabAndExtension() async throws {
+        let tab = HumanHandoffTargetIdentity(
+            kind: .browser, browserProfile: "Chrome", extensionInstanceId: "ext-1", browserTabId: 42,
+            targetDisplayName: "Portal"
+        )
+        let key = TargetReservationKey.browser(extensionInstanceId: "ext-1", tabId: 42)
+        let broker = HumanHandoffBroker()
+        let id = try await admit(broker, target: tab).operationId
+        let executor = enterWait(broker, id: id, target: tab, key: key)
+        _ = try await waitForPrompt(broker, id: id)
+
+        let wrongTab = await broker.decideFromTab(instanceId: "ext-1", tabId: 43, decision: .continue)
+        let wrongExtension = await broker.decideFromTab(instanceId: "ext-2", tabId: 42, decision: .continue)
+        let takeOver = await broker.decideFromTab(instanceId: "ext-1", tabId: 42, decision: .takeOver)
+        XCTAssertFalse(wrongTab)
+        XCTAssertFalse(wrongExtension)
+        XCTAssertFalse(takeOver, "Take over has no meaning from inside the tab.")
+        let pending = await broker.status(handoffId: id, callerScope: "client", correlationRequestId: "status")
+        guard case .pending = pending else { return XCTFail("A refused tab decision must leave the handoff waiting.") }
+
+        let done = await broker.decideFromTab(instanceId: "ext-1", tabId: 42, decision: .continue)
+        XCTAssertTrue(done)
+        let resumed = await executor.value
+        XCTAssertEqual(resumed, HumanHandoffResumeEvent.continuedInTab)
+        await complete(broker, id: id)
+    }
+
+    func testDoneInTheTabIsRefusedForANativeHandoff() async throws {
+        let broker = HumanHandoffBroker()
+        let id = try await admit(broker).operationId
+        let executor = enterWait(broker, id: id)
+        _ = try await waitForPrompt(broker, id: id)
+        let refused = await broker.decideFromTab(instanceId: "ext-1", tabId: 42, decision: .continue)
+        XCTAssertFalse(refused)
+        let cancelled = await broker.cancelFromUI(handoffId: id, generation: (await broker.currentPrompt())?.generation ?? 0,
+                                                  reason: "test")
+        XCTAssertTrue(cancelled)
+        _ = await executor.value
+    }
+
     func testCancelAllWinsOverLateContinueAndPredicate() async throws {
         let reservations = TargetReservationStore()
         let broker = HumanHandoffBroker(reservations: reservations)

@@ -93,11 +93,29 @@ function usemacTabIndicatorPage(cmd) {
       .stop[hidden], .resume[hidden], .human-step[hidden] { display: none; }
       .frame.user_paused .edge { background: #d97706; box-shadow: 0 0 14px 4px rgba(217, 119, 6, 0.35); }
       .frame.user_paused .pill { background: #b45309; }
-      .frame.human_handoff .edge { background: #D97706; box-shadow: 0 0 14px 4px rgba(217, 119, 6, 0.35); }
-      .frame.human_handoff .pill, .frame.recording .pill {
+      .frame.human_handoff .edge { background: #111; box-shadow: 0 0 10px 2px rgba(0, 0, 0, 0.12); }
+      .frame.human_handoff .edge.top, .frame.human_handoff .edge.bottom { height: 2px; }
+      .frame.human_handoff .edge.left, .frame.human_handoff .edge.right { width: 2px; }
+      .frame.human_handoff .pill { top: 14px; height: 38px; gap: 10px; padding: 0 5px 0 14px; border-radius: 19px;
+        background: #fff; color: #111; border: 0.5px solid rgba(0, 0, 0, 0.14);
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06); font-size: 13px; }
+      .frame.human_handoff .dot { width: 8px; height: 8px; background: #d97706;
+        box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.18); }
+      .frame.human_handoff .text { color: #555; }
+      .lead { flex: none; color: #111; font-weight: 600; }
+      .lead[hidden] { display: none; }
+      .frame.human_handoff .stop, .done { height: 28px; padding: 0 14px; border-radius: 14px;
+        font: 500 12.5px/28px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .frame.human_handoff .stop { background: transparent; color: #555; }
+      .frame.human_handoff .stop:hover { background: #f2f2f2; color: #111; }
+      .done { all: unset; flex: none; box-sizing: border-box; height: 28px; padding: 0 14px; border-radius: 14px;
+        background: #111; color: #fff; cursor: pointer;
+        font: 500 12.5px/28px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .done:hover { background: #333; }
+      .done[hidden] { display: none; }
+      .frame.recording .pill {
         width: max-content; max-width: calc(100vw - 24px); height: auto; min-height: 30px;
         flex-wrap: wrap; padding: 4px 8px; white-space: normal; line-height: 1.2; }
-      .frame.human_handoff .pill { background: #92400e; }
       .frame.recording .edge, .frame.recording .pill { background: #a21caf; }
       .human-step { color: #86198f; }
       .resume { color: #92400e; }
@@ -116,6 +134,8 @@ function usemacTabIndicatorPage(cmd) {
     let stopEl = null;
     let resumeEl = null;
     let humanStepEl = null;
+    let doneEl = null;
+    let leadEl = null;
     let observer = null;
     let leaseTimer = null;
     let leaseFlip = false;
@@ -148,6 +168,9 @@ function usemacTabIndicatorPage(cmd) {
       pillEl.className = "pill";
       const dot = doc.createElement("span");
       dot.className = "dot";
+      leadEl = doc.createElement("span");
+      leadEl.className = "lead";
+      leadEl.textContent = "Your turn";
       textEl = doc.createElement("span");
       textEl.className = "text";
       stopEl = doc.createElement("button");
@@ -165,11 +188,18 @@ function usemacTabIndicatorPage(cmd) {
       humanStepEl.setAttribute("type", "button");
       humanStepEl.setAttribute("tabindex", "-1");
       humanStepEl.textContent = "Add Human Step";
+      doneEl = doc.createElement("button");
+      doneEl.className = "done";
+      doneEl.setAttribute("type", "button");
+      doneEl.setAttribute("tabindex", "-1");
+      doneEl.textContent = "Done";
       pillEl.appendChild(dot);
+      pillEl.appendChild(leadEl);
       pillEl.appendChild(textEl);
       pillEl.appendChild(resumeEl);
       pillEl.appendChild(humanStepEl);
       pillEl.appendChild(stopEl);
+      pillEl.appendChild(doneEl);
       frameEl.appendChild(pillEl);
       shadow.appendChild(style);
       shadow.appendChild(frameEl);
@@ -187,7 +217,11 @@ function usemacTabIndicatorPage(cmd) {
       // A real pointer click only: not a script (isTrusted), not a keyboard or accessibility press (detail 0).
       if (!event.isTrusted || !(event.detail >= 1)) return;
       if (inert || captureHidden || !shown) return;
-      if (event.target === stopEl && mode !== "stopped") {
+      if (mode === "human_handoff") {
+        // Done resumes the agent; Cancel ends only this handoff (not the emergency stop).
+        if (event.target === doneEl) reportAction("handoff_done");
+        else if (event.target === stopEl) reportAction("handoff_cancel");
+      } else if (event.target === stopEl && mode !== "stopped") {
         reportAction("stop");
       } else if (event.target === resumeEl && mode === "user_paused") {
         reportAction("resume");
@@ -291,10 +325,15 @@ function usemacTabIndicatorPage(cmd) {
       if (frameEl.className !== frameClass) frameEl.className = frameClass;
       let text = step ? "UseMac is controlling this tab · " + step : "UseMac is controlling this tab";
       if (mode === "stopped") text = "Stopped";
-      if (mode === "human_handoff") text = "Your turn · Click Continue in UseMac";
       if (mode === "recording") text = "Recording skill";
       if (mode === "user_paused") text = "You're using this tab, agent paused";
+      // In a handoff "Your turn" leads in bold, then the step the agent asked for (as text: it is untrusted).
+      if (mode === "human_handoff") text = step ? "· " + step : "";
       if (textEl.textContent !== text) textEl.textContent = text;
+      leadEl.toggleAttribute("hidden", mode !== "human_handoff");
+      const stopLabel = mode === "human_handoff" ? "Cancel" : "Stop";
+      if (stopEl.textContent !== stopLabel) stopEl.textContent = stopLabel;
+      doneEl.toggleAttribute("hidden", mode !== "human_handoff");
       stopEl.toggleAttribute("hidden", mode === "stopped");
       resumeEl.toggleAttribute("hidden", mode !== "user_paused");
       humanStepEl.toggleAttribute("hidden", mode !== "recording");
@@ -558,6 +597,7 @@ function handleTabControlMessage(msg) {
     session.privateHandoff = entering;
     session.handoffEpoch += 1;
     ind.humanHandoff = entering;
+    ind.handoffTitle = entering && typeof msg.title === "string" ? msg.title.slice(0, 80) : null;
     ind.controlled = true;
     ind.stopped = false;
     ind.step = null;
@@ -665,7 +705,7 @@ async function renderTabIndicatorNow(tabId, session) {
       show: visible,
       mode: ind.stopped ? "stopped" : ind.humanHandoff ? "human_handoff"
         : ind.recording ? "recording" : ind.userPaused ? "user_paused" : "active",
-      step: ind.stopped ? "" : ind.step || "",
+      step: ind.stopped ? "" : ind.humanHandoff ? ind.handoffTitle || "" : ind.step || "",
       lease: ind.stopped ? TAB_INDICATOR_TIMING.stoppedLingerMs : TAB_INDICATOR_TIMING.leaseMs,
       binding: TAB_INDICATOR_BINDING,
       token: ind.token,
@@ -895,6 +935,12 @@ function handleTabIndicatorBinding(tabId, session, params) {
     payload = JSON.parse(params.payload);
   } catch (_) {}
   if (!payload || payload.token !== ind.token) return;
+  if (payload.action === "handoff_done" || payload.action === "handoff_cancel") {
+    // Only while this tab is in human handoff and the pill is really on screen (not hidden for a capture).
+    if (!ind.humanHandoff || !ind.shown || ind.inert) return;
+    sendWS({ type: "handoff_decision", tabId, decision: payload.action === "handoff_done" ? "continue" : "cancel" });
+    return;
+  }
   if ((!ind.controlled && !ind.recording) || ind.stopped || !ind.shown) return;
   if (payload.action === "user_input") {
     if (ind.humanHandoff || ind.recording || ind.userPaused) return;

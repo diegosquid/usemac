@@ -574,9 +574,12 @@ extension UseMacEngineService {
                     return .failure(id: request.id, code: failure.code, message: failure.message)
                 case .success(let event):
                     if case .autoResumed(let condition) = event { run.matchedCondition = condition }
-                    if case .continuedByUser = event {
+                    switch event {
+                    case .continuedByUser, .continuedInTab:
                         run.matchedCondition = nil
                         if let pid = target.identity.pid { run.userFocusedTarget = WindowResolver.isFrontmost(pid: pid) }
+                    default:
+                        break
                     }
                     if case .native(let app) = target, let refreshed = confirmExactHandoffWindow(app) {
                         run.target = .native(refreshed)
@@ -801,7 +804,7 @@ extension UseMacEngineService {
         }
         clearHandoffCaptureState(target)
         if case .browser(let tab, _, _, let profile, _) = target {
-            chromeBridge.sendTabControlHumanHandoff(tabId: tab.tabId, profileQuery: profile)
+            chromeBridge.sendTabControlHumanHandoff(tabId: tab.tabId, profileQuery: profile, title: run.title)
         }
         liveStreamer.stop()
         onOverlayEvent?(.clear)
@@ -834,7 +837,7 @@ extension UseMacEngineService {
             failure = execution.failure ?? .init(code: blocked ? "POLICY_BLOCKED" : "HANDOFF_CANCELLED", message: message)
         case .timedOut:
             failure = .init(code: "HANDOFF_TIMEOUT", message: "The human handoff expired before it was resumed.")
-        case .autoResumed, .continuedByUser:
+        case .autoResumed, .continuedByUser, .continuedInTab:
             if let abort = handoffAbort(execution, deadline: waitDeadline) {
                 failure = abort
             } else {

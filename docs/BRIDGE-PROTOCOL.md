@@ -327,7 +327,7 @@ already attached with, in the `usemac` isolated world of the top document, so it
 ```json
 {"type":"tab_control","state":"stopped"}
 {"type":"tab_control","state":"ended","keepTabIds":[123]}
-{"type":"tab_control","state":"human_handoff","tabId":123}
+{"type":"tab_control","state":"human_handoff","tabId":123,"title":"Enter the SMS code"}
 {"type":"tab_control","state":"handoff_ended","tabId":123}
 ```
 
@@ -337,7 +337,7 @@ No `id`, no response. Ignored before `ready`, like `cancel`.
 | --- | --- | --- |
 | `stopped` | The kill switch trips (sent right before `cancel`), or the policy becomes `paused`. | Every controlled tab's pill says "Stopped" (no Stop button, gray border) for 4 s, then the indicator goes away. A tab `cancel` detaches keeps its "Stopped" pill for those 4 s. |
 | `ended` | `task_complete`, with or without `keepTabs`. | The indicator goes away on every controlled tab except `keepTabIds`: the tabs other running tasks still own (`TaskTabRegistry`). A tab kept open with `keepTabIds` loses it too. The next agent command on a tab brings it back. |
-| `human_handoff` | The daemon reserves this tab for the user. | Enters private mode for `tabId`: suppresses automation and preview streaming, clears captured console, and revokes recording. A visible tab shows that it is the user's turn. |
+| `human_handoff` | The daemon reserves this tab for the user. | Enters private mode for `tabId`: suppresses automation and preview streaming, clears captured console, and revokes recording. A visible tab shows a "Your turn" pill with the optional `title` (shown as text, at most 80 characters) and Done and Cancel (`handoff_decision`). |
 | `handoff_ended` | The user resumes or the handoff terminates. | Leaves private mode on `tabId`; ignores console events older than this transition and restores idle handling. |
 
 The daemon owns the handoff lifecycle and does not send `waitForHuman` as an extension step. The two private
@@ -355,6 +355,19 @@ Sent when the user clicks Stop in the pill. The click must be trusted (`event.is
 (`Runtime.addBinding` with `executionContextName: "usemac"`) that the page's own scripts cannot call; the binding
 carries a per-tab token. The daemon drops it from a session that is not `ready`. The app handles it like Stop in the
 HUD: it trips the kill switch, unless the agent is already stopped or paused.
+
+### `handoff_decision` (extension → daemon)
+
+```json
+{"type":"handoff_decision","tabId":123,"decision":"continue"}
+```
+
+Sent when the user clicks Done (`continue`) or Cancel (`cancel`) in the pill of a tab in human handoff. Same click
+rules as `stop_requested` (trusted pointer click through the per-tab CDP binding), and only while the tab is in
+`human_handoff` and the pill is on screen, not hidden for a capture. The daemon accepts it only from a `ready`
+session that has the tab in private mode, and only for the handoff the user is looking at (first in the queue)
+whose target is that exact tab and extension instance. `continue` resumes the agent (`continuedInTab`); `cancel`
+ends that handoff only, never the emergency stop. Take over cannot be sent from the tab.
 
 ### `frame.indicator`
 

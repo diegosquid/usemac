@@ -36,6 +36,8 @@ public enum HumanHandoffWaitResult: Sendable {
 
 public enum HumanHandoffResumeEvent: Equatable, Sendable {
     case continuedByUser(click: ApprovalInputCheck.PhysicalClick)
+    /// Done in the pill of the handoff's own tab (a trusted pointer click there, checked by the extension).
+    case continuedInTab
     case autoResumed(matchedCondition: String)
     case cancelled(reason: String, isPolicyBlock: Bool)
     case timedOut
@@ -260,6 +262,26 @@ public actor HumanHandoffBroker {
             return cancelOperation(handoffId: handoffId, callerScope: nil, reason: "Cancelled by user.", isPolicyBlock: false)
         }
         return true
+    }
+
+    /// Done or Cancel from the pill inside the handoff's own Chrome tab. Only the prompt the user is looking at
+    /// (first in the queue), only that tab and extension instance; Take over has no meaning there.
+    @discardableResult
+    public func decideFromTab(instanceId: String, tabId: Int, decision: HumanHandoffDecision) -> Bool {
+        guard let handoffId = promptQueue.first, let operation = operations[handoffId],
+              let prompt = livePrompt(handoffId, generation: operation.humanWait?.prompt.generation ?? 0),
+              prompt.target.kind == .browser, prompt.target.browserTabId == tabId,
+              prompt.target.extensionInstanceId == instanceId
+        else { return false }
+        switch decision {
+        case .continue:
+            resume(handoffId: handoffId, event: .continuedInTab)
+            return true
+        case .cancel:
+            return cancelOperation(handoffId: handoffId, callerScope: nil, reason: "Cancelled by user in the tab.", isPolicyBlock: false)
+        case .takeOver:
+            return false
+        }
     }
 
     @discardableResult

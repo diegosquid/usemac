@@ -181,6 +181,11 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         self.chromeBridge.onUserStopRequested = { [weak self] _, _ in
             self?.tripKillSwitch(true)
         }
+        // Done or Cancel in the pill of a tab in human handoff.
+        self.chromeBridge.onHandoffDecisionFromTab = { [weak self] instanceId, tabId, raw in
+            guard let self, let decision = HumanHandoffDecision(rawValue: raw), decision != .takeOver else { return }
+            Task { await self.humanHandoffs.decideFromTab(instanceId: instanceId, tabId: tabId, decision: decision) }
+        }
         self.chromeBridge.onProfilesChanged = { [weak self] _ in
             self?.notifyStateChanged()
         }

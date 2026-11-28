@@ -206,6 +206,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         case cursor(CursorPayload?)
         case streamStopped(StreamStoppedPayload?)
         case stopRequested(StopRequestedPayload?)
+        case handoffDecision(HandoffDecisionPayload?)
         case tabUrl(TabUrlPayload?)
         case response(ResponsePayload?)
         case recordAck(RecordAck?)
@@ -237,6 +238,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                 self = .streamStopped(try? StreamStoppedPayload(from: decoder))
             case "stop_requested":
                 self = .stopRequested(try? StopRequestedPayload(from: decoder))
+            case "handoff_decision":
+                self = .handoffDecision(try? HandoffDecisionPayload(from: decoder))
             case "tab_url":
                 self = .tabUrl(try? TabUrlPayload(from: decoder))
             case "record_ack":
@@ -1183,15 +1186,16 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                        error: RPCErrorPayload(code: "TARGET_BUSY", message: "The browser tab is reserved for an active human handoff."))
     }
 
-    public func sendTabControlHumanHandoff(tabId: Int, profileQuery: String?) {
-        sendHandoffTabControl(entering: true, tabId: tabId, profileQuery: profileQuery)
+    /// `title` is the step the user is asked to do; the tab's pill shows it next to Done.
+    public func sendTabControlHumanHandoff(tabId: Int, profileQuery: String?, title: String? = nil) {
+        sendHandoffTabControl(entering: true, tabId: tabId, profileQuery: profileQuery, title: title)
     }
 
     public func sendTabControlHandoffEnded(tabId: Int, profileQuery: String?) {
         sendHandoffTabControl(entering: false, tabId: tabId, profileQuery: profileQuery)
     }
 
-    func sendHandoffTabControl(entering: Bool, tabId: Int, profileQuery: String?) {
+    func sendHandoffTabControl(entering: Bool, tabId: Int, profileQuery: String?, title: String? = nil) {
         let target: (NWConnection, Bool, String, Recording?)? = lock.withLock {
             guard let session = resolveSessionLocked(profileQuery: profileQuery) else { return nil }
             if entering { session.privateTabs.insert(tabId) }
@@ -1201,7 +1205,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         }
         guard let (connection, supported, sessionId, recording) = target else { return }
         if supported {
-            sendEncodable(TabControlWireMessage(state: entering ? "human_handoff" : "handoff_ended", tabId: tabId), on: connection)
+            sendEncodable(TabControlWireMessage(state: entering ? "human_handoff" : "handoff_ended", tabId: tabId,
+                                                title: entering ? title : nil), on: connection)
         } else if entering {
             // Legacy extensions do not understand private mode. Stop their capture rather than sending an unknown command.
             stopStream(profileQuery: profileQuery, tabId: tabId)
@@ -1320,6 +1325,31 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let state: String
         var keepTabIds: [Int]? = nil
         var tabId: Int? = nil
+        var title: String? = nil
+    }
+
+    private struct HandoffDecisionPayload: Decodable {
+        let tabId: Int?
+        let decision: String?
+    }
+
+    private var _onHandoffDecisionFromTab: (@Sendable (_ instanceId: String, _ tabId: Int, _ decision: String) -> Void)?
+
+    /// The user pressed Done or Cancel in the pill of a tab in human handoff (a trusted pointer click in the page's
+    /// closed shadow root). The engine accepts it only for the current handoff on that exact tab and extension.
+    public var onHandoffDecisionFromTab: (@Sendable (_ instanceId: String, _ tabId: Int, _ decision: String) -> Void)? {
+        get { lock.withLock { _onHandoffDecisionFromTab } }
+        set { lock.withLock { _onHandoffDecisionFromTab = newValue } }
+    }
+
+    private func handleHandoffDecision(_ payload: HandoffDecisionPayload?, sessionId: String) {
+        guard let tabId = payload?.tabId, let decision = payload?.decision else { return }
+        let target: (String, (@Sendable (String, Int, String) -> Void)?)? = lock.withLock {
+            guard let session = sessions[sessionId], session.isReady, session.privateTabs.contains(tabId) else { return nil }
+            return (session.targetInstanceId, _onHandoffDecisionFromTab)
+        }
+        guard let (instanceId, handler) = target else { return }
+        handler?(instanceId, tabId, decision)
     }
 
     private struct StopRequestedPayload: Decodable {
@@ -2069,6 +2099,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
         case .stopRequested(let payload):
             handleStopRequested(payload, sessionId: sessionId)
+
+        case .handoffDecision(let payload):
+            handleHandoffDecision(payload, sessionId: sessionId)
 
         case .tabUrl(let payload):
             guard let payload else { return }
