@@ -782,7 +782,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             return nil
         }
         let url = NativeBrowserSiteRules.axWebAreaURL(pid: app.pid, windowTitle: app.windowTitle)
-        return NativeBrowserSiteRules.isRestrictedBrowserURL(url)
+        return NativeBrowserSiteRules.isRestrictedBrowserURL(url, browserBundleId: app.bundleId)
     }
 
     /// Resolves an explicit window (or the key window for an empty title) without changing the live task pin.
@@ -1334,7 +1334,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             kind: .taskStart,
             appName: targetName,
             appPid: resolvedApp?.pid,
-            bundleId: resolvedProfile != nil ? "com.google.Chrome" : resolvedApp?.bundleId,
+            bundleId: resolvedProfile != nil ? chromeBridge.browser(forProfile: resolvedProfile).bundleId : resolvedApp?.bundleId,
             title: summaryText,
             latencyMs: 0,
             success: true,
@@ -1389,7 +1389,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             kind: .taskComplete,
             appName: targetName,
             appPid: resolvedApp?.pid,
-            bundleId: resolvedProfile != nil ? "com.google.Chrome" : resolvedApp?.bundleId,
+            bundleId: resolvedProfile != nil ? chromeBridge.browser(forProfile: resolvedProfile).bundleId : resolvedApp?.bundleId,
             title: summaryText,
             latencyMs: 0,
             success: success,

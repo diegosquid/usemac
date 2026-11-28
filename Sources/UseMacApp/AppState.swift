@@ -429,10 +429,36 @@ public final class AppState: ObservableObject {
         return true
     }
 
+    /// The browser the setup buttons open: Google Chrome when it is installed, else the first other Chromium
+    /// browser UseMac knows that is installed (Brave, Edge, Arc, …).
+    public var setupBrowser: NativeBrowserSiteRules.ChromiumBrowser {
+        let workspace = NSWorkspace.shared
+        if workspace.urlForApplication(withBundleIdentifier: TargetRules.chromeBundleId) != nil {
+            return NativeBrowserSiteRules.googleChrome
+        }
+        return NativeBrowserSiteRules.knownBrowsers.first {
+            workspace.urlForApplication(withBundleIdentifier: $0.bundleId) != nil
+        } ?? NativeBrowserSiteRules.googleChrome
+    }
+
     public func openChromeExtensionsPage() {
+        let browser = setupBrowser
+        openBrowserPage(browser.extensionsPage, in: browser)
+    }
+
+    /// Opens the extensions page of the browser `profile` runs in (Settings > Chrome Extension).
+    public func openExtensionsPage(for profile: BrowserProfileStatus) {
+        let browser = NativeBrowserSiteRules.browser(bundleId: profile.browserBundleId) ?? NativeBrowserSiteRules.googleChrome
+        openBrowserPage(browser.extensionsPage, in: browser)
+    }
+
+    private func openBrowserPage(_ url: String, in browser: NativeBrowserSiteRules.ChromiumBrowser) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-a", "Google Chrome", "chrome://extensions"]
+        // Google Chrome keeps the arguments UseMac always used; other browsers are picked by bundle ID.
+        process.arguments = browser == NativeBrowserSiteRules.googleChrome
+            ? ["-a", "Google Chrome", url]
+            : ["-b", browser.bundleId, url]
         try? process.run()
     }
 
@@ -440,17 +466,14 @@ public final class AppState: ObservableObject {
         UseMacDefaults.chromeWebStoreExtensionId
     }
 
-    /// Opens the extension's Chrome Web Store page in Chrome, where the user clicks Add to Chrome.
+    /// Opens the extension's Chrome Web Store page in Chrome (or `setupBrowser`), where the user clicks Add to Chrome.
     /// Returns false while no valid store ID is set (beta builds load the extension unpacked).
     @discardableResult
     public func installPublishedChromeExtension() -> Bool {
         guard let storeURL = UseMacDefaults.chromeWebStoreListingURL else {
             return false
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-a", "Google Chrome", storeURL.absoluteString]
-        try? process.run()
+        openBrowserPage(storeURL.absoluteString, in: setupBrowser)
         return true
     }
 
@@ -1322,20 +1345,25 @@ public final class AppState: ObservableObject {
                 let title = front.title
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    let browserBundleId = self.engine.chromeBridge.browser(forProfile: profile).bundleId
                     let focusedByExt = await self.engine.chromeBridge.focusTab(profileQuery: profile, tabId: tabId)
                     if focusedByExt {
-                        NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
+                        NSRunningApplication.runningApplications(withBundleIdentifier: browserBundleId)
                             .first?
                             .activate(options: [])
                         // Re-focus once Chrome is active so macOS raises the exact window & tab across Spaces.
                         try? await Task.sleep(nanoseconds: 60_000_000)
                         _ = await self.engine.chromeBridge.focusTab(profileQuery: profile, tabId: tabId)
                     } else {
-                        let focusedByScript = await Task.detached(priority: .userInitiated) {
-                            Self.focusChromeTabViaAppleScript(tabId: tabId, url: url, title: title)
-                        }.value
+                        // The script names Google Chrome, so it would launch Chrome for a tab in another browser.
+                        var focusedByScript = false
+                        if browserBundleId == TargetRules.chromeBundleId {
+                            focusedByScript = await Task.detached(priority: .userInitiated) {
+                                Self.focusChromeTabViaAppleScript(tabId: tabId, url: url, title: title)
+                            }.value
+                        }
                         if !focusedByScript {
-                            NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome")
+                            NSRunningApplication.runningApplications(withBundleIdentifier: browserBundleId)
                                 .first?
                                 .activate(options: [])
                         }
@@ -1862,9 +1890,11 @@ public final class AppState: ObservableObject {
         let key = "\(target.pid):\(target.windowId.map(String.init) ?? "-"):\(title)"
         let cached = (chromeWindowCheck?.key == key) ? chromeWindowCheck : nil
         if cached == nil || Date().timeIntervalSince(cached!.checkedAt) > 2, chromeWindowCheckTask == nil {
+            // Ask the profile that runs in this window's browser when UseMac can tell which one it is.
+            let profile = NativeBrowserSiteRules.profileName(forAppBundleId: target.bundleId, in: connectedBrowserProfiles)
             chromeWindowCheckTask = Task { [weak self] in
                 guard let self else { return }
-                let response = await self.engine.chromeBridge.tabs(BrowserTabsParams())
+                let response = await self.engine.chromeBridge.tabs(BrowserTabsParams(profile: profile))
                 let allowed = UsemacTabPrivacy.windowShowsUsemacTab(windowTitle: title, tabs: response.tabs ?? [])
                 await MainActor.run {
                     self.chromeWindowCheckTask = nil
