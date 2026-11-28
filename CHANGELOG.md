@@ -6,6 +6,10 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Split the Swift accessibility indexer (`AXIndexer.swift`) into smaller files without changing its behaviour.
+
 ## [0.11.0] - 2026-11-27
 
 ### Added
