@@ -13,7 +13,7 @@ Booleans on `act` and `browser_act` default to `stopOnError: true`, `returnObser
 | Method | Description |
 | :--- | :--- |
 | `ping` | Health and round-trip check (`pong`). |
-| `status` | Daemon status, execution mode, Kill Switch state, permissions, telemetry, and connected Chrome profiles. |
+| `status` | Daemon status, `protocolVersion` and `capabilities` (check before using a newer method), execution mode, Kill Switch state, permissions, telemetry, and connected Chrome profiles. |
 | `list_apps` | Running macOS GUI apps with PIDs, bundle IDs, and window metadata (omits UseMac and blocked apps). |
 | `observe` | Native Accessibility tree (`@e1..@eN`, stable across observes; auto-fuses `@v1..@vN` Apple Vision OCR on AX-blind windows). Supports `app`, `window`, `useCache`, `includeDiff`, `includeOffscreen` (default `false`), `filter` (`role`, `text`, `selector`, `viewportOnly`), `maxDepth`, `maxElements`, `includeScreenshot`, `returnImageContent`. |
 | `act` | Native UI batch (`steps` required). Supports `match`, `optional`, `assert`, `scrollUntil`, `fillForm`, `menuAction`, `drag`, `saveFile`, `scrollIntoView`, `axAction`, `waitFor`, `uploadFile`, `observationMode`, `returnDiffOnly`, `diffCrop`, `verify`, `expectWindowTitle`, `allowStaleSnapshot`, `foreground`, `foregroundFallback`, `waitForIdleMs`, `waitForLeaseMs`, `window`, `includeScreenshot`, `returnImageContent`. |

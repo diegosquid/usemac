@@ -107,6 +107,36 @@ final class AgentDocsSyncTests: XCTestCase {
         compareExitCodes(expected, with: helpRows, in: "the \"Exit codes:\" help in \(Self.cliSource)")
     }
 
+    // MARK: - Compatibility policy
+
+    private static let compatibility = "docs/COMPATIBILITY.md"
+
+    /// docs/COMPATIBILITY.md states the current protocol version, lists exactly the pinned legacy MCP tool names,
+    /// and is linked from the README and AGENTS.md.
+    func testCompatibilityPolicyMatchesTheCode() throws {
+        let text = try read(Self.compatibility)
+        XCTAssertTrue(
+            text.contains("The current `protocolVersion` is `\(UseMacDefaults.protocolVersion)`."),
+            "\(Self.compatibility) must say \"The current `protocolVersion` is `\(UseMacDefaults.protocolVersion)`.\""
+        )
+
+        let pinned = Set(ProtocolCompatibilityTests.legacyMCPToolAliases)
+        let section = text.components(separatedBy: "\n## ").first { $0.hasPrefix("Legacy MCP tool names") } ?? ""
+        XCTAssertFalse(section.isEmpty, "\(Self.compatibility) has no \"## Legacy MCP tool names\" section")
+        let listed = Set(Self.matches(#"`(usemac_[a-z_]+)`"#, in: section).map { $0[1] })
+        XCTAssertEqual(listed, pinned, "The legacy MCP tool names in \(Self.compatibility) differ from ProtocolCompatibilityTests.legacyMCPToolAliases")
+
+        for document in [Self.readme, Self.agentGuide] {
+            XCTAssertTrue(try read(document).contains("COMPATIBILITY.md"), "\(document) doesn't link \(Self.compatibility)")
+        }
+        for document in Self.documents {
+            let combined = try readCombined(document)
+            for alias in pinned.sorted() where !combined.contains("`\(alias)`") {
+                XCTFail("\(document) doesn't list the legacy MCP tool name `\(alias)`")
+            }
+        }
+    }
+
     // MARK: - Reading the code
 
     private func mcpToolNames() async throws -> [String] {

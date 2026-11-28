@@ -988,6 +988,8 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
 
         return DaemonStatus(
             version: UseMacDefaults.version,
+            protocolVersion: UseMacDefaults.protocolVersion,
+            capabilities: UseMacDefaults.protocolCapabilities,
             pid: ProcessInfo.processInfo.processIdentifier,
             socketPath: socketPath,
             policy: policy,

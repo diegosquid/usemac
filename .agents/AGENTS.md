@@ -40,6 +40,8 @@ printf '{"method":"status"}\n' | nc -U "/tmp/usemac-$(id -u)/usemac.sock"
 
 Confirm `accessibilityGranted: true` and `screenRecordingGranted: true`, and check `browserProfiles` if you will automate Chrome. If a permission is missing, ask the user to allow it in **UseMac → Settings → General → Permissions**.
 
+`status` also reports `protocolVersion` (changes only with a breaking change) and `capabilities` (the socket methods this daemon answers, sorted; text status shows only how many). Ignore fields you don't know, and check `capabilities` before using a newer method; a daemon from 0.11.0 or earlier sends neither field. What stays stable between releases, and how long the legacy MCP tool names are accepted, is in the [compatibility policy](https://github.com/diegosquid/usemac/blob/main/docs/COMPATIBILITY.md).
+
 When `UseMac.app` is closed, the CLI and the MCP server only allow reading; actions return `DAEMON_REQUIRED`. Ask the user to open UseMac.
 
 ---
@@ -82,7 +84,7 @@ Whenever you automate **Google Chrome**, use the `browser_*` methods (socket), `
 | Method | Description |
 | :--- | :--- |
 | `ping` | Health and round-trip check (`pong`). |
-| `status` | Daemon status, execution mode, Kill Switch state, permissions, telemetry and connected Chrome profiles; `screenLocked` is `true` while the Mac's screen is locked. |
+| `status` | Daemon status, `protocolVersion` and `capabilities`, execution mode, Kill Switch state, permissions, telemetry and connected Chrome profiles; `screenLocked` is `true` while the Mac's screen is locked. |
 | `list_apps` | Running macOS GUI apps with PIDs, bundle IDs and window metadata. Leaves out UseMac and apps the user's rules block. |
 | `observe` | Compact Accessibility tree snapshot (`@e1..@eN`, stable across observes, viewport-first, `includeOffscreen` defaults to `false` with `offscreenCount`), server-side `filter` (`role`, `text`, `selector`, `viewportOnly`), optional diff and parallel screenshot. Auto-fuses Apple Vision OCR `@v1..@vN` elements on AX-blind windows. |
 | `act` | Batch of native UI steps (`click`, `setValue`, `type`, `pressKey`, `drag`, `saveFile`, `scroll`, `scrollIntoView`, `axAction`, `waitFor`, `uploadFile`, `assert`, `scrollUntil`, `fillForm`, `menuAction`, `optional: true`), targeted by `elementId` or `match`. Supports `observationMode`, `returnDiffOnly`, `diffCrop`, inline `verify`, `foreground`, `foregroundFallback`, `waitForIdleMs`, and `waitForLeaseMs`. |
@@ -320,7 +322,7 @@ Every tool carries MCP `annotations` (`readOnlyHint`, `destructiveHint`). On a t
 | `usemac_skill` | Manage and replay compiled macros (`action`: `list`, `save`, `run`; `name`, `description`, `kind`/`target`, `app`, `urlPattern`, `params`, `steps`, `delete`). |
 | `usemac_session` | Session utilities (`action`: `status`, `task_start`, `task_complete`, `highlight`, `report_prepare`; `summary`, `agent`, `keepTabs`, `keepTabIds`, `elementId`, `durationMs`, `title`). See [section 8](#8-reporting-a-problem). |
 
-**Backwards-compatible legacy aliases** (still dispatched on `tools/call` so older clients keep working): `usemac_status`, `usemac_list_apps`, `usemac_browser_tabs`, `usemac_browser_observe`, `usemac_browser_act`, `usemac_browser_screenshot`, `usemac_vision_status`, `usemac_vision_query`, `usemac_task_start`, `usemac_task_complete`, `usemac_highlight`, `usemac_report_prepare`.
+**Backwards-compatible legacy aliases** (still dispatched on `tools/call` so older clients keep working): `usemac_status`, `usemac_list_apps`, `usemac_browser_tabs`, `usemac_browser_observe`, `usemac_browser_act`, `usemac_browser_screenshot`, `usemac_vision_status`, `usemac_vision_query`, `usemac_task_start`, `usemac_task_complete`, `usemac_highlight`, `usemac_report_prepare`. They are accepted throughout 1.x and removed no earlier than 2.0 ([compatibility policy](https://github.com/diegosquid/usemac/blob/main/docs/COMPATIBILITY.md)); new code should use the consolidated tools.
 
 Install the skill too (section 1): MCP gives the 9 tools, the compact skill teaches the SOTA execution loop.
 
