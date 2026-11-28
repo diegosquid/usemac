@@ -6,6 +6,35 @@
     <description>Official automatic updates for UseMac (macOS 15+ Apple Silicon).</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.0</title>
+      <sparkle:version>70</sparkle:version>
+      <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <pubDate>Sat, 28 Nov 2026 21:42:03 GMT</pubDate>
+      <description><![CDATA[
+        <h3>What's New in UseMac 1.0</h3>
+        <ul>
+          <li><strong>Your turn, when an agent needs you.</strong> An agent can hand you a tab or a window for a step only you can do, like a sign-in code. A card shows what to do; <strong>Open tab</strong> takes you there, and <strong>Done</strong> in the tab hands control back.</li>
+          <li><strong>Skills in Settings.</strong> See, run, edit and delete saved skills. Record one by doing the task once in Chrome (the text you type is never recorded), or save a session from History as a skill.</li>
+          <li><strong>UseMac in Portuguese.</strong> The app follows the system language, in English or Brazilian Portuguese.</li>
+          <li><strong>More browsers.</strong> The extension also works in Brave, Microsoft Edge, Arc and Chrome Beta or Canary.</li>
+          <li><strong>Approval notifications.</strong> When an agent waits for an Ask approval, a macOS notification says which agent wants to do what. It never answers the prompt for you.</li>
+          <li><strong>Safer with a locked screen, and your tabs keep their size.</strong> While the Mac is locked, UseMac refuses steps that need the real keyboard or mouse. It never resizes a Chrome tab.</li>
+          <li><strong>More clients in Quick Setup.</strong> GitHub Copilot, Gemini CLI, Zed and LM Studio. Quick Setup now edits only UseMac's own entry, and <strong>Disconnect</strong> removes it.</li>
+          <li><strong>A stable agent protocol.</strong> Agents can read the protocol version and the methods the app answers, and the compatibility policy says what stays stable throughout 1.x.</li>
+        </ul>
+        <p>After updating, reload the UseMac Browser Bridge from Settings → Chrome Extension. If your extension is loaded from another folder, load the bundled copy from /Applications/UseMac.app/Contents/Resources/chrome-extension to receive app updates.</p>
+        <p>See the <a href="https://github.com/diegosquid/usemac/blob/main/CHANGELOG.md">full changelog</a>.</p>
+      ]]></description>
+      <enclosure
+        url="https://usemac.app/downloads/usemac-1.0.0-arm64.dmg"
+        sparkle:edSignature="mL/FL+QeoI35T34QpmaOXl5QqMKFPt4KgJ5BSQ/XkkKU3gi7KF1DBwKjEwN4M3CBLUtAbWu2N/7UtRSl7LwSAw=="
+        length="14774327"
+        type="application/octet-stream"
+        sparkle:os="macos"
+      />
+    </item>
+    <item>
       <title>Version 0.11.0</title>
       <sparkle:version>67</sparkle:version>
       <sparkle:shortVersionString>0.11.0</sparkle:shortVersionString>
