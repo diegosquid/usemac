@@ -222,16 +222,58 @@ const RESTRICTED_ERROR_PATTERNS = [
 // Errors that only mean "the debugger went away"; they point at a restricted page when the tab is now on one.
 const DETACHED_ERROR_PATTERNS = [/Debugger is not attached/i, /Detached while handling command/i, /target closed/i];
 
+// The browser family, from what a worker can see: the user agent, navigator.brave and navigator.userAgentData.brands.
+// Arc, Chromium and Chrome's Beta, Dev and Canary builds all look like "chrome" from here; the app tells them apart.
+// Reported to the app in hello (`browser`).
 function detectBrowserFlavor(nav = typeof navigator !== "undefined" ? navigator : null) {
   const ua = String(nav?.userAgent || "");
   if (/\bEdg(e|A|iOS)?\//.test(ua)) return "edge";
   if (/\bOPR\//.test(ua)) return "opera";
   if (nav?.brave && typeof nav.brave.isBrave === "function") return "brave";
+  let brands = [];
+  try {
+    const list = nav?.userAgentData?.brands;
+    brands = Array.isArray(list) ? list.map((entry) => String(entry?.brand || "")) : [];
+  } catch (_) {}
+  if (brands.includes("Microsoft Edge")) return "edge";
+  if (brands.includes("Opera") || brands.includes("Opera GX")) return "opera";
+  if (brands.includes("Brave")) return "brave";
   return "chrome";
 }
 
 const BROWSER_FLAVOR = detectBrowserFlavor();
 const BROWSER_APP_NAMES = { chrome: "Google Chrome", edge: "Microsoft Edge", brave: "Brave Browser", opera: "Opera" };
+const BROWSER_BUNDLE_IDS = {
+  chrome: "com.google.Chrome",
+  edge: "com.microsoft.edgemac",
+  brave: "com.brave.Browser",
+  opera: "com.operasoftware.Opera"
+};
+const BROWSER_EXTENSIONS_PAGES = {
+  chrome: "chrome://extensions",
+  edge: "edge://extensions",
+  brave: "brave://extensions",
+  opera: "opera://extensions"
+};
+
+// The browser as the app names it in `ready`, or null when the app sent none (older UseMac) or something unusable.
+// The app also knows Chrome's channels and Arc apart, so its name wins in the native-fallback hints below.
+function browserFromApp(msg) {
+  const name = typeof msg?.browserName === "string" ? msg.browserName.trim() : "";
+  const bundleId = typeof msg?.browserBundleId === "string" ? msg.browserBundleId.trim() : "";
+  if (!name || name.length > 64 || /[\u0000-\u001f"\\]/.test(name)) return null;
+  if (!/^[A-Za-z0-9.-]{1,128}$/.test(bundleId)) return null;
+  return { name, bundleId };
+}
+
+// The app name native observe/act take for this browser, and its bundle ID.
+function browserAppName() {
+  return state.appBrowser?.name || BROWSER_APP_NAMES[BROWSER_FLAVOR] || "Google Chrome";
+}
+
+function browserBundleId() {
+  return state.appBrowser?.bundleId || BROWSER_BUNDLE_IDS[BROWSER_FLAVOR] || "com.google.Chrome";
+}
 
 function hostMatchesDomain(host, domain) {
   return host === domain || host.endsWith(`.${domain}`);
@@ -308,7 +350,7 @@ function restrictedPageGuidance(tab, { activated = false } = {}) {
   const tabId = tab?.id ?? null;
   const url = effectiveTabUrl(tab);
   const tabRef = tabId != null ? String(tabId) : "<tabId>";
-  const appName = BROWSER_APP_NAMES[BROWSER_FLAVOR] || "Google Chrome";
+  const appName = browserAppName();
   let text;
   if (activated) {
     text = `The tab is now the active tab of its window. Use native observe/act with app "${appName}" to work on it.`;
@@ -335,7 +377,7 @@ function restrictedPageError(tab, reason, chromeMessage = null) {
   message += tabId != null ? `, so tab ${tabId} cannot be observed or operated through the extension.` : ".";
   message += ` To work on it, ${restrictedPageGuidance(tab)}`;
   if (reason === "file_access") {
-    message += ` Alternatively enable "Allow access to file URLs" for UseMac Browser Bridge in chrome://extensions.`;
+    message += ` Alternatively enable "Allow access to file URLs" for UseMac Browser Bridge in ${BROWSER_EXTENSIONS_PAGES[BROWSER_FLAVOR] || "chrome://extensions"}.`;
   }
   if (chromeMessage) {
     message += ` (Chrome: ${chromeMessage})`;
@@ -425,7 +467,7 @@ function restrictedPageSnapshot(tab, reason, options = {}) {
     app: {
       pid: 0,
       name: `Chrome (${state.profileName})`,
-      bundleId: "com.google.Chrome",
+      bundleId: browserBundleId(),
       isActive: false,
       isHidden: false,
       windowTitle: tab?.title || ""

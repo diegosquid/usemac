@@ -1026,7 +1026,7 @@ async function observeTab(tabId, maxElements = 280, options = {}) {
     app: {
       pid: 0,
       name: `Chrome (${state.profileName})`,
-      bundleId: "com.google.Chrome",
+      bundleId: browserBundleId(),
       isActive: false,
       isHidden: false,
       windowTitle,
