@@ -49,6 +49,7 @@
 /Sources/UseMacEngine/ChromeExtensionBridge+Commands.swift @diegosquid
 /Sources/UseMacEngine/ChromeExtensionBridge+Reload.swift @diegosquid
 /Sources/UseMacEngine/ChromeExtensionBridge+Connections.swift @diegosquid
+/Sources/UseMacEngine/ChromeExtensionBridge+MessageHandling.swift @diegosquid
 /Sources/UseMacEngine/AuditRedaction.swift @diegosquid
 /Sources/UseMacEngine/AuditLogStore.swift @diegosquid
 /Sources/UseMacEngine/ProblemReport.swift @diegosquid
