@@ -75,6 +75,7 @@ public enum PrivateSocketDirectory {
 }
 
 public final class UnixSocketServer: @unchecked Sendable {
+    // @unchecked: `stateLock` guards serverFd, running, clientFds, boundInode, boundDevice and pathHealthTimer.
     public static let maxRequestBytes = 16 * 1024 * 1024
 
     private let socketPath: String
@@ -473,6 +474,7 @@ public final class UnixSocketServer: @unchecked Sendable {
     }
 
     private final class AtomicFlag: @unchecked Sendable {
+        // @unchecked: `lock` guards `_value`.
         private let lock = NSLock()
         private var _value = false
 
@@ -492,6 +494,7 @@ public final class UnixSocketServer: @unchecked Sendable {
     private static let maxConcurrentRequestsPerClient = 16
 
     private final class ClientTaskRegistry: @unchecked Sendable {
+        // @unchecked: `lock` guards `tasks` and `cancelled`.
         private let lock = NSLock()
         private var tasks: [UUID: Task<Void, Never>] = [:]
         private var cancelled = false
@@ -558,8 +561,10 @@ public final class UnixSocketServer: @unchecked Sendable {
 
         let sendResponse: @Sendable (RPCResponse) -> Void = { [weak self] response in
             guard let self, self.isRunning, !writeFailed.value else { return }
-            guard var encoded = try? JSONEncoder().encode(response) else { return }
-            encoded.append(0x0A)
+            guard var line = try? JSONEncoder().encode(response) else { return }
+            line.append(0x0A)
+            // A `let` copy: Swift 6 rejects a captured `var` in the @Sendable closure below.
+            let encoded = line
             replyQueue.async { [weak self] in
                 guard let self, self.isRunning, !writeFailed.value else { return }
                 if !self.writeAll(fd: clientFd, data: encoded) {
