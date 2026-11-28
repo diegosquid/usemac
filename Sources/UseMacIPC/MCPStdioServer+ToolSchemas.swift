@@ -232,7 +232,7 @@ extension MCPStdioServer {
         ),
         MCPToolDefinition(
             name: "usemac_discover",
-            description: "Read-only discovery: running apps, Chrome tabs (profile/query), native menu items (app/query), or daemon/Chrome status (with protocol version and method count).",
+            description: "Read-only discovery: running apps, Chrome tabs (profile/query), native menu items (app/query), or daemon/Chrome status.",
             inputSchema: [
                 "type": "object",
                 "properties": [
