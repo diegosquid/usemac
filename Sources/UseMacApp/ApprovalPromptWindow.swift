@@ -480,7 +480,7 @@ private struct HumanHandoffPromptView: View {
                 countdown(prompt, now: now)
             }
 
-            Text(prompt.title.isEmpty ? "Your turn" : prompt.title)
+            Text(Self.cardTitle(prompt.title))
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(2)
@@ -495,10 +495,10 @@ private struct HumanHandoffPromptView: View {
                 .padding(.top, 4)
 
             HStack(spacing: 8) {
-                button("Cancel", .cancel, prompt: prompt)
+                button(String(localized: "Cancel"), .cancel, prompt: prompt)
                 Spacer(minLength: 0)
-                button("Open \(prompt.target.kind == .browser ? "tab" : "window")", .takeOver, prompt: prompt,
-                       icon: "arrow.up.right")
+                button(prompt.target.kind == .browser ? String(localized: "Open tab") : String(localized: "Open window"),
+                       .takeOver, prompt: prompt, icon: "arrow.up.right")
             }
             .padding(.top, 16)
 
@@ -532,7 +532,7 @@ private struct HumanHandoffPromptView: View {
                 .truncationMode(.middle)
             Spacer(minLength: 6)
             countdown(prompt, now: now)
-            button("Done", .continue, prompt: prompt, filled: true, compact: true)
+            button(String(localized: "Done"), .continue, prompt: prompt, filled: true, compact: true)
         }
         .padding(.leading, 14)
         .padding(.trailing, 6)
@@ -540,6 +540,13 @@ private struct HumanHandoffPromptView: View {
         .background(UseMacTheme.surface(colorScheme), in: Capsule())
         .overlay(Capsule().strokeBorder(UseMacTheme.strongHairline(colorScheme), lineWidth: 0.75))
         .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.14), radius: 14, y: 7)
+    }
+
+    /// The engine's default title is English for agents; an agent's own title is shown as it wrote it.
+    static func cardTitle(_ title: String) -> String {
+        if title.isEmpty { return String(localized: "Your turn") }
+        if title == "Human input needed" { return String(localized: "Human input needed") }
+        return title
     }
 
     private func countdown(_ prompt: HumanHandoffPrompt, now: Date) -> some View {

@@ -30,7 +30,12 @@ struct SkillBrowserTab: Identifiable, Hashable {
     let tab: BrowserTabInfo
 
     var id: String { "\(instanceId):\(tab.tabId)" }
-    var label: String { "\(tab.title.isEmpty ? "Untitled tab" : tab.title) · \(profile)" }
+    var label: String { "\(Self.displayTitle(tab.title)) · \(profile)" }
+
+    static func displayTitle(_ title: String) -> String {
+        if title.isEmpty { return String(localized: "Untitled tab") }
+        return title
+    }
 
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -82,7 +87,7 @@ extension AppState {
                 if reason == "stopped_by_user" {
                     self.reviewRecording(title: title, events: events)
                 } else {
-                    self.chromeRecorderNotice = "Recording ended before it could be saved (\(reason.replacingOccurrences(of: "_", with: " ")))."
+                    self.chromeRecorderNotice = String(localized: "Recording ended before it could be saved (\(reason.replacingOccurrences(of: "_", with: " "))).")
                 }
             }
         }
@@ -96,7 +101,7 @@ extension AppState {
     func saveSkillDraft(_ params: SkillSaveParams) async -> Result<SkillRecord, Error> {
         let response = await engine.saveSkillFromUI(params)
         guard response.ok, let record = response.skills?.saved else {
-            return .failure(SkillUIError(message: response.error?.message ?? "The skill could not be saved."))
+            return .failure(SkillUIError(message: response.error?.message ?? String(localized: "The skill could not be saved.")))
         }
         return .success(record)
     }
@@ -104,7 +109,7 @@ extension AppState {
     func deleteSkill(named name: String) async -> Result<Void, Error> {
         let response = await engine.deleteSkillFromUI(name: name)
         guard response.ok else {
-            return .failure(SkillUIError(message: response.error?.message ?? "The skill could not be deleted."))
+            return .failure(SkillUIError(message: response.error?.message ?? String(localized: "The skill could not be deleted.")))
         }
         return .success(())
     }
@@ -162,7 +167,7 @@ extension AppState {
     func skillBrowserTabs(recording: Bool) async -> (tabs: [SkillBrowserTab], notice: String?) {
         let bridge = engine.chromeBridge
         let profiles = bridge.connectedProfiles()
-        guard !profiles.isEmpty else { return ([], "Connect the UseMac extension in Chrome to choose a tab.") }
+        guard !profiles.isEmpty else { return ([], String(localized: "Connect the UseMac extension in Chrome to choose a tab.")) }
         let grouped = Dictionary(grouping: profiles) { $0.profileName.lowercased() }
         let uniqueProfiles = profiles.filter { grouped[$0.profileName.lowercased()]?.count == 1 }
         let eligibleProfiles = uniqueProfiles.filter {
@@ -170,8 +175,8 @@ extension AppState {
         }
         guard !eligibleProfiles.isEmpty else {
             return ([], uniqueProfiles.isEmpty
-                    ? "Chrome profiles have the same name. Disconnect the extra profile before choosing a tab."
-                    : "Update and reload the UseMac Chrome extension to record a skill.")
+                    ? String(localized: "Chrome profiles have the same name. Disconnect the extra profile before choosing a tab.")
+                    : String(localized: "Update and reload the UseMac Chrome extension to record a skill."))
         }
 
         var tabs: [SkillBrowserTab] = []
@@ -181,14 +186,14 @@ extension AppState {
             guard let instance = bridge.sessionInstanceId(forProfileQuery: name, tabId: nil) else { continue }
             let response = await bridge.tabs(BrowserTabsParams(profile: name))
             guard response.ok, hasCurrentBrowserProfile(name, instanceId: instance) else {
-                failure = response.error?.message ?? "A Chrome profile disconnected. Refresh the tab list."
+                failure = response.error?.message ?? String(localized: "A Chrome profile disconnected. Refresh the tab list.")
                 continue
             }
             tabs += (response.tabs ?? []).filter { $0.restricted != true }.map {
                 SkillBrowserTab(profile: name, instanceId: instance, tab: $0)
             }
         }
-        return (tabs, failure ?? (tabs.isEmpty ? "No eligible tabs are open. Open an allowed website in Chrome." : nil))
+        return (tabs, failure ?? (tabs.isEmpty ? String(localized: "No eligible tabs are open. Open an allowed website in Chrome.") : nil))
     }
 
     func hasCurrentBrowserProfile(_ profile: String, instanceId: String) -> Bool {
@@ -200,12 +205,12 @@ extension AppState {
     func startChromeRecording(tabId: Int, profile: String?, tabTitle: String) async -> Bool {
         guard !isChangingChromeRecorder, !chromeRecorderState.isRecording else { return false }
         guard !engine.isKillSwitchTripped(), engine.currentStatus().policy != .paused else {
-            chromeRecorderNotice = "Resume UseMac before starting a recording."
+            chromeRecorderNotice = String(localized: "Resume UseMac before starting a recording.")
             return false
         }
         guard let profile, let instance = engine.chromeBridge.sessionInstanceId(forProfileQuery: profile, tabId: tabId),
               hasCurrentBrowserProfile(profile, instanceId: instance) else {
-            chromeRecorderNotice = "The selected Chrome profile is no longer available."
+            chromeRecorderNotice = String(localized: "The selected Chrome profile is no longer available.")
             return false
         }
 
@@ -223,7 +228,7 @@ extension AppState {
         isChangingChromeRecorder = false
         guard result.ok else {
             clearChromeRecorder()
-            chromeRecorderNotice = result.error ?? "Chrome could not start recording."
+            chromeRecorderNotice = result.error ?? String(localized: "Chrome could not start recording.")
             return false
         }
 
@@ -248,7 +253,7 @@ extension AppState {
             if stopped {
                 self.reviewRecording(title: title, events: events)
             } else {
-                self.chromeRecorderNotice = "Chrome could not finish the recording."
+                self.chromeRecorderNotice = String(localized: "Chrome could not finish the recording.")
             }
         }
     }
@@ -260,7 +265,7 @@ extension AppState {
         await engine.chromeBridge.cancelRecording(recorderId: id, profileQuery: profile)
         guard case .recording(id, _, _, _, _, _) = chromeRecorderState else { return }
         clearChromeRecorder()
-        chromeRecorderNotice = "Recording discarded."
+        chromeRecorderNotice = String(localized: "Recording discarded.")
     }
 
     func clearChromeRecorder() {
@@ -277,7 +282,7 @@ extension AppState {
 
     private func reviewRecording(title: String, events: [ChromeRecordedEvent]) {
         guard !events.isEmpty else {
-            chromeRecorderNotice = "No actions were recorded. Interact with the selected tab before stopping."
+            chromeRecorderNotice = String(localized: "No actions were recorded. Interact with the selected tab before stopping.")
             onOpenControlCenterSection?(.skills)
             return
         }

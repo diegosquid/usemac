@@ -32,6 +32,9 @@
     pairing key / pair        chave de pareamento / parear
     extension                 extensão
     tab                       aba
+    step                      passo
+    record / recording        gravar / gravação
+    Run / Delete              Executar / Apagar
     Load unpacked             Carregar sem compactação (Chrome's own wording)
     Developer mode            Modo do desenvolvedor (Chrome's own wording)
     Add to Chrome             Usar no Chrome (the Chrome Web Store's own wording)
@@ -42,7 +45,8 @@
   ⌥Space, as the shortcut's key caps show it.
   Still in English in the app (the code needs a change first): the Ask prompt's buttons and footnote, the problem
   report window's labels and buttons, Settings → Developer, and text that UseMacEngine creates (activity captions,
-  the menu bar status line, the safety seal and Debug capture notices), which agents read too.
+  the menu bar status line, the safety seal, Debug capture notices, and skill validation messages), which agents
+  read too. The Chrome extension (its popup and the pill inside a tab) has no translations yet.
 */
 
 /* ActivityHUDView: the live preview */
@@ -466,3 +470,84 @@
 "A macOS notification while an Ask prompt waits, and when one expires. It can't answer the prompt." = "Uma notificação do macOS enquanto um pedido de aprovação aguarda e quando um expira. Ela não responde ao pedido.";
 "Notifications for UseMac are turned off in System Settings." = "As notificações do UseMac estão desativadas nos Ajustes do Sistema.";
 "Open Notifications" = "Abrir Notificações";
+
+/* ActivityHUDView: the skill recording bar and the human handoff card in the live preview */
+"Recording · %lld steps" = "Gravando · %lld passos";
+"Stop" = "Parar";
+"Stop skill recording" = "Parar a gravação da skill";
+"Needs you" = "Precisa de você";
+"Your turn" = "Sua vez";
+"Preview paused for privacy" = "Pré-visualização pausada por privacidade";
+
+/* ApprovalPromptWindow: the human handoff card and its pill */
+"Human input needed" = "Sua ação é necessária";
+"Open tab" = "Abrir aba";
+"Open window" = "Abrir janela";
+"Only your click answers" = "Só o seu clique responde";
+"+%lld waiting" = "+%lld aguardando";
+"You're on %@" = "Você está em %@";
+
+/* AuditLogView: History */
+"Save as Skill…" = "Salvar como Skill…";
+
+/* SkillsSectionView: Settings → Skills */
+"Reusable step lists agents and you can run. Record one in Chrome or save one from History." = "Listas de passos reutilizáveis que você e os agentes podem executar. Grave uma no Chrome ou salve uma a partir do Histórico.";
+"Delete the skill “%@”?" = "Apagar a skill “%@”?";
+"Delete" = "Apagar";
+"It is removed from this Mac. Agents can no longer run it." = "Ela será removida deste Mac. Os agentes não poderão mais executá-la.";
+"Recording “%@”" = "Gravando “%@”";
+"%lld steps%@. Typed text is never recorded." = "%lld passos%@. O texto digitado nunca é gravado.";
+"Discard" = "Descartar";
+"Stop and Review" = "Parar e Revisar";
+"Record a Chrome skill" = "Gravar uma skill no Chrome";
+"Pick a tab, do the task once, and review the steps before saving." = "Escolha uma aba, faça a tarefa uma vez e revise os passos antes de salvar.";
+"Record…" = "Gravar…";
+"Saved skills" = "Skills salvas";
+"%lld saved skill file(s) could not be read and are hidden." = "%lld arquivo(s) de skill não puderam ser lidos e estão ocultos.";
+"No skills yet." = "Nenhuma skill ainda.";
+"Run" = "Executar";
+"Delete skill" = "Apagar skill";
+"1 step" = "1 passo";
+"%lld steps" = "%lld passos";
+"params: %@" = "parâmetros: %@";
+"run %lld×" = "executada %lld×";
+"Choose the Chrome tab to record" = "Escolha a aba do Chrome para gravar";
+"No eligible tabs are open." = "Nenhuma aba elegível está aberta.";
+"Tab" = "Aba";
+"Refresh" = "Atualizar";
+"Start Recording" = "Começar a Gravar";
+"Review new skill" = "Revisar nova skill";
+"Edit skill" = "Editar skill";
+"%lld of %lld" = "%lld de %lld";
+"Name" = "Nome";
+"my-skill" = "minha-skill";
+"Description" = "Descrição";
+"What it does" = "O que ela faz";
+"URL pattern" = "Padrão de URL";
+"%lld value(s) were turned into {{parameters}}." = "%lld valor(es) virou/viraram {{parâmetros}}.";
+"Save Skill" = "Salvar Skill";
+"Chrome recording" = "Gravação no Chrome";
+"History session" = "Sessão do Histórico";
+"Imported file" = "Arquivo importado";
+"Saved skill" = "Skill salva";
+"Run %@" = "Executar %@";
+"Loading Chrome tabs…" = "Carregando abas do Chrome…";
+"Finished." = "Concluída.";
+"The skill did not finish." = "A skill não terminou.";
+
+/* AppState+Skills: recorder and skill notices */
+"Untitled tab" = "Aba sem título";
+"Recording ended before it could be saved (%@)." = "A gravação terminou antes de poder ser salva (%@).";
+"The skill could not be saved." = "Não foi possível salvar a skill.";
+"The skill could not be deleted." = "Não foi possível apagar a skill.";
+"Connect the UseMac extension in Chrome to choose a tab." = "Conecte a extensão do UseMac no Chrome para escolher uma aba.";
+"Chrome profiles have the same name. Disconnect the extra profile before choosing a tab." = "Há perfis do Chrome com o mesmo nome. Desconecte o perfil extra antes de escolher uma aba.";
+"Update and reload the UseMac Chrome extension to record a skill." = "Atualize e recarregue a extensão do UseMac no Chrome para gravar uma skill.";
+"A Chrome profile disconnected. Refresh the tab list." = "Um perfil do Chrome se desconectou. Atualize a lista de abas.";
+"No eligible tabs are open. Open an allowed website in Chrome." = "Nenhuma aba elegível está aberta. Abra um site permitido no Chrome.";
+"Resume UseMac before starting a recording." = "Retome o UseMac antes de começar uma gravação.";
+"The selected Chrome profile is no longer available." = "O perfil do Chrome selecionado não está mais disponível.";
+"Chrome could not start recording." = "O Chrome não conseguiu começar a gravação.";
+"Chrome could not finish the recording." = "O Chrome não conseguiu terminar a gravação.";
+"Recording discarded." = "Gravação descartada.";
+"No actions were recorded. Interact with the selected tab before stopping." = "Nenhuma ação foi gravada. Interaja com a aba selecionada antes de parar.";
