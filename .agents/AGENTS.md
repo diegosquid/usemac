@@ -16,7 +16,7 @@ The helper binary lives at `/Applications/UseMac.app/Contents/Helpers/usemac`.
 
 ## 1. Set up
 
-In **UseMac → Settings → Connect**, the user can click **Connect** (or **Connect All**) in **Quick Setup** to configure MCP and install the bundled `usemac` skill in one physical click for Claude Code, Claude Desktop, Cursor, Codex, and Antigravity (backing up existing configs before updating).
+In **UseMac → Settings → Connect**, the user can click **Connect** (or **Connect All**) in **Quick Setup** to configure MCP and install the bundled `usemac` skill in one physical click for Claude Code, Claude Desktop, Cursor, Codex, Antigravity, GitHub Copilot, Gemini CLI, Zed, and LM Studio (backing up existing configs before updating).
 
 Or install the `usemac` skill from the shell. It is pre-stamped with this Mac's socket and binary path and goes into every detected agent skill folder:
 

@@ -6,6 +6,10 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Quick Setup:** connect GitHub Copilot (VS Code and Copilot CLI), Gemini CLI, Zed, and LM Studio, too. UseMac now edits only its own entry, so the order and formatting of the rest of a config stay as they were, and it keeps the file's permissions. A config with comments or trailing commas, such as most Zed settings, is left untouched, and Quick Setup shows the entry to paste instead. **Disconnect** removes UseMac's MCP entry and backs up the config first; the skill stays installed.
+
 ## [0.11.0] - 2026-11-27
 
 ### Added
