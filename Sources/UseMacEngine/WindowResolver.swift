@@ -89,22 +89,58 @@ public enum WindowResolver {
 
     /// The window of `pid` whose title contains `title` (case- and accent-insensitive), if any.
     public static func window(pid: pid_t, titleContains title: String) -> AXUIElement? {
+        window(pid: pid, titleContains: title, requireUniqueMatch: false)
+    }
+
+    private static func window(pid: pid_t, titleContains title: String, requireUniqueMatch: Bool) -> AXUIElement? {
+        let wanted = ElementMatcher.normalize(title)
+        return window(pid: pid, requireUniqueMatch: requireUniqueMatch) { element in
+            var titleRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleRef) == .success,
+                  let windowTitle = titleRef as? String else { return false }
+            return ElementMatcher.normalize(windowTitle).contains(wanted)
+        }
+    }
+
+    public static func window(pid: pid_t, windowId: CGWindowID) -> AXUIElement? {
+        window(pid: pid) { windowID(of: $0) == windowId }
+    }
+
+    /// Focuses a resolved window only. A stale ID or ambiguous title must not activate another window.
+    @discardableResult
+    public static func focusExactWindow(pid: pid_t, windowId: CGWindowID?, windowTitle: String?) -> Bool {
+        let target: AXUIElement?
+        if let windowId {
+            target = window(pid: pid, windowId: windowId)
+        } else if let title = windowTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            target = window(pid: pid, titleContains: title, requireUniqueMatch: true)
+        } else {
+            return false
+        }
+        guard let target else { return false }
+        AXUIElementSetAttributeValue(target, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+        AXUIElementSetAttributeValue(target, kAXMainAttribute as CFString, kCFBooleanTrue)
+        guard AXUIElementPerformAction(target, kAXRaiseAction as CFString) == .success else { return false }
+        return NSRunningApplication(processIdentifier: pid)?.activate() == true
+    }
+
+    private static func window(
+        pid: pid_t, requireUniqueMatch: Bool = false, matching predicate: (AXUIElement) -> Bool
+    ) -> AXUIElement? {
         let axApp = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(axApp, 0.35)
-        let wanted = ElementMatcher.normalize(title)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &value) == .success,
               let windows = value as? [AnyObject] else { return nil }
+        var match: AXUIElement?
         for item in windows where CFGetTypeID(item) == AXUIElementGetTypeID() {
             let element = unsafeBitCast(item, to: AXUIElement.self)
-            var titleRef: CFTypeRef?
-            if AXUIElementCopyAttributeValue(element, kAXTitleAttribute as CFString, &titleRef) == .success,
-               let windowTitle = titleRef as? String,
-               ElementMatcher.normalize(windowTitle).contains(wanted) {
-                return element
-            }
+            guard predicate(element) else { continue }
+            if !requireUniqueMatch { return element }
+            if match != nil { return nil }
+            match = element
         }
-        return nil
+        return match
     }
 
     nonisolated(unsafe) private static let focusedMainWindowAttrs: CFArray = [

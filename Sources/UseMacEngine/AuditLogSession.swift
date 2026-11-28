@@ -24,6 +24,7 @@ public struct AuditSession: Identifiable, Equatable, Sendable {
     }
 
     public var totalCount: Int { entries.count }
+    public var entryIds: Set<String> { Set(entries.map(\.id)) }
     public var primaryApp: String? { apps.first }
     public var hasFailures: Bool { failureCount > 0 }
 

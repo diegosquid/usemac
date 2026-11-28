@@ -22,6 +22,15 @@ async function loadOwnedTabIds() {
   }
 }
 
+async function assertEmulationTabOwned(tabId) {
+  if (!(await loadOwnedTabIds()).has(tabId)) {
+    throw {
+      code: "INVALID_ARGUMENT",
+      message: "CDP emulation is only allowed on UseMac-owned background tabs, not user tabs or tabs merely in the UseMac group."
+    };
+  }
+}
+
 async function saveOwnedTabIds(ids) {
   try {
     await chrome.storage.session.set({ [OWNED_TABS_KEY]: Array.from(ids) });
@@ -115,6 +124,7 @@ async function handleCloseOwnedTabsCommand(req) {
     const tab = await getTabOrNull(tabId);
     if (!tab) {
       owned.delete(tabId);
+      await storeTabEmulation(tabId, null).catch(() => {});
       continue;
     }
     if (only && !only.has(tabId)) continue;
@@ -154,6 +164,7 @@ async function handleCloseOwnedTabsCommand(req) {
       }
       owned.delete(tabId);
       closed.push({ tabId, title: tab.title || "" });
+      await storeTabEmulation(tabId, null).catch(() => {});
     } catch (err) {
       kept.push({ tabId, title: tab.title || "", reason: String(err?.message || err) });
     }
@@ -225,6 +236,23 @@ function collectBatchNetworkErrors(session, sinceMs) {
   return out.length > 0 ? out : null;
 }
 
+function collectBatchConsoleErrors(session, sinceSeq) {
+  const lines = new Set();
+  for (const entry of session.consoleErrors) {
+    if (entry.seq <= sinceSeq) continue;
+    const source = entry.source === "exception" ? "exception" : "console.error";
+    lines.add(`[${source}] ${entry.text}`);
+    if (lines.size >= 15) break;
+  }
+  return lines.size ? Array.from(lines) : null;
+}
+
+function addBatchConsoleErrors(actionResult, session, sinceSeq) {
+  const consoleErrors = collectBatchConsoleErrors(session, sinceSeq);
+  if (consoleErrors) actionResult.consoleErrors = consoleErrors;
+  return actionResult;
+}
+
 async function runActionStepsPipeline(tabId, steps, { stopOnError = true, cancelToken = null } = {}) {
   const stepResults = [];
   let allSucceeded = true;
@@ -276,6 +304,7 @@ async function runActionStepsPipeline(tabId, steps, { stopOnError = true, cancel
         if (outcome.resolvedElementId) {
           entry.resolvedElementId = outcome.resolvedElementId;
         }
+        if (outcome.resolvedSemanticTarget) entry.resolvedSemanticTarget = outcome.resolvedSemanticTarget;
         if (outcome.effect != null) entry.effect = outcome.effect;
         if (outcome.warning != null) entry.warning = outcome.warning;
         stepResults.push(entry);
@@ -432,9 +461,11 @@ async function handleOpenCommand(req, cancelToken = null) {
   const targetUrl = typeof req.url === "string" ? req.url.trim() : "";
   const activate = req.activate === true;
   const newWindow = req.newWindow === true;
+  const emulation = req.emulation === undefined ? null : validateTabEmulation(req.emulation);
+  if (emulation && req.tabId != null) await assertEmulationTabOwned(req.tabId);
 
   if (!targetUrl) {
-    if (req.tabId != null && activate && !newWindow) {
+    if (!emulation && req.tabId != null && activate && !newWindow) {
       return { ...(await handleActivateTabCommand(req)), createdTab: false };
     }
     throw {
@@ -449,6 +480,9 @@ async function handleOpenCommand(req, cancelToken = null) {
     };
   }
   assertAllowedUrl(targetUrl);
+  if (emulation && restrictedPageReason(targetUrl)) {
+    throw { code: "INVALID_ARGUMENT", message: "CDP emulation requires a scriptable destination." };
+  }
 
   // Enforce URL rule on any inline navigation steps before opening the tab.
   const openSteps = Array.isArray(req.steps) ? req.steps : [];
@@ -495,7 +529,11 @@ async function handleOpenCommand(req, cancelToken = null) {
     }
   }
 
-  return enqueueTabCommand(tab.id, () => {
+  return enqueueTabCommand(tab.id, async () => {
+    if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
+    if (emulation && !createdByUsemac) await assertEmulationTabOwned(tab.id);
+    if (state.tabSessions.get(tab.id)?.privateHandoff) throw CANCELLED_ERROR;
+    state.userCancelledTabs.delete(tab.id);
     const needsNavigation = !createdByUsemac || createUrl !== targetUrl;
     const armDialogs = state.tabSessions.get(tab.id)?.attached
       || !restrictedPageReason(targetUrl) || (!createdByUsemac && dialogPolicy?.action != null);
@@ -511,6 +549,10 @@ async function handleOpenCommand(req, cancelToken = null) {
 async function navigateAndObserveOpenTab(req, tab, targetUrl, {
   openSteps, needsNavigation, armDialogs, createdByUsemac, cancelToken
 }) {
+  const openSession = getOrCreateTabSession(tab.id);
+  const consoleSeqStart = openSession.consoleSeq;
+  const openStart = performance.now();
+  let emulationApplied = false;
   if (createdByUsemac) {
     await markTabOwned(tab.id);
   }
@@ -531,6 +573,12 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
       }
     }
     if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
+    const attachedSession = state.tabSessions.get(tab.id);
+    if (req.emulation !== undefined && attachedSession?.attached) {
+      await applyTabEmulation(tab.id, attachedSession, req.emulation, { allowUnpersistedOwner: createdByUsemac });
+      emulationApplied = true;
+    }
+    if (isCancelled(tab.id, cancelToken) || getOrCreateTabSession(tab.id).privateHandoff) throw CANCELLED_ERROR;
     if (createdByUsemac && current.url === "about:blank" && state.tabSessions.get(tab.id)?.attached) {
       // The blank document is only there to arm dialog capture. Do not leave it in the tab's history.
       const result = await sendCDP(tab.id, "Runtime.evaluate", {
@@ -593,6 +641,10 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
   };
 
   try {
+    if (req.emulation !== undefined && !emulationApplied) {
+      await ensureAttached(tab.id);
+      await applyTabEmulation(tab.id, getOrCreateTabSession(tab.id), req.emulation, { allowUnpersistedOwner: createdByUsemac });
+    }
     if (req.stream !== false) {
       await ensureStreaming(tab.id);
     } else {
@@ -664,12 +716,12 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
           title: session.title || "",
           createdTab: Boolean(createdByUsemac),
           snapshot: null,
-          actionResult: {
+          actionResult: addBatchConsoleErrors({
             success: false,
             totalLatencyMs,
             stepResults,
             observation: null
-          },
+          }, openSession, consoleSeqStart),
           error: { code: "CANCELLED", message: CANCELLED_MESSAGE }
         };
       }
@@ -678,13 +730,13 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
       const finalRestriction = finalTab ? await tabRestrictionReason(finalTab) : null;
       if (finalRestriction) {
         const totalLatencyMs = Math.round((performance.now() - batchStart) * 100) / 100;
-        return restrictedResponse(finalTab, finalRestriction, {
+        return restrictedResponse(finalTab, finalRestriction, addBatchConsoleErrors({
           success: allSucceeded,
           totalLatencyMs,
           stepResults,
           observation: null,
           agentFeedback: restrictedPageFeedback(finalTab, finalRestriction)
-        });
+        }, openSession, consoleSeqStart));
       }
 
       const finalObs = await observeTab(tab.id, req.maxElements || 280, {
@@ -720,6 +772,14 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     return restrictedResponse(latest, (await tabRestrictionReason(latest)) || "refused");
   }
   resetIdleTimer(tab.id);
+  if (actionResult || collectBatchConsoleErrors(openSession, consoleSeqStart)) {
+    actionResult = addBatchConsoleErrors(actionResult || {
+      success: true,
+      totalLatencyMs: Math.round((performance.now() - openStart) * 100) / 100,
+      stepResults: [],
+      observation: snapshot
+    }, openSession, consoleSeqStart);
+  }
 
   return {
     type: "response",
@@ -782,6 +842,10 @@ async function handleObserveCommand(req, preResolvedTab = null) {
 async function handleActCommand(req, preResolvedTab = null, cancelToken = null) {
   const dialogPolicy = requestDialogPolicy(req);
   const tab = preResolvedTab || await resolveTargetTab(req.tabId);
+  if (req.emulation !== undefined) {
+    await assertEmulationTabOwned(tab.id);
+    validateTabEmulation(req.emulation);
+  }
   await assertTabScriptable(tab.id);
   await ensureTabInUsemacGroup(tab.id);
   const session = getOrCreateTabSession(tab.id);
@@ -789,6 +853,11 @@ async function handleActCommand(req, preResolvedTab = null, cancelToken = null) 
 }
 
 async function executeActBatch(req, tab, session, cancelToken) {
+  const consoleSeqStart = session.consoleSeq;
+  if (req.emulation !== undefined) {
+    await ensureAttached(tab.id);
+    await applyTabEmulation(tab.id, session, req.emulation);
+  }
   await ensureStreaming(tab.id);
 
   const steps = Array.isArray(req.steps) ? req.steps : [];
@@ -818,12 +887,12 @@ async function executeActBatch(req, tab, session, cancelToken) {
       screenshotHeight: null,
       screenshotLatencyMs: null,
       snapshot: null,
-      actionResult: {
+      actionResult: addBatchConsoleErrors({
         success: false,
         totalLatencyMs,
         stepResults,
         observation: null
-      },
+      }, session, consoleSeqStart),
       error: {
         code: "CANCELLED",
         message: CANCELLED_MESSAGE
@@ -852,13 +921,13 @@ async function executeActBatch(req, tab, session, cancelToken) {
       screenshotHeight: null,
       screenshotLatencyMs: null,
       snapshot: null,
-      actionResult: {
+      actionResult: addBatchConsoleErrors({
         success: allSucceeded,
         totalLatencyMs,
         stepResults,
         observation: null,
         agentFeedback: restrictedPageFeedback(finalTab, finalRestriction)
-      },
+      }, session, consoleSeqStart),
       error: null
     };
   }
@@ -941,9 +1010,8 @@ async function executeActBatch(req, tab, session, cancelToken) {
     stepResults,
     observation
   };
-  if (networkErrors) {
-    actionResult.networkErrors = networkErrors;
-  }
+  if (networkErrors) actionResult.networkErrors = networkErrors;
+  addBatchConsoleErrors(actionResult, session, consoleSeqStart);
 
   return {
     type: "response",
@@ -1148,6 +1216,13 @@ async function handleDaemonRequest(req, preResolvedTab = null, cancelToken = nul
     return;
   }
   try {
+    const tabWork = ["act", "observe", "extract", "screenshot"].includes(req.command) && targetTabId != null;
+    if (tabWork) {
+      if (state.tabSessions.get(targetTabId)?.privateHandoff) throw CANCELLED_ERROR;
+      state.userCancelledTabs.delete(targetTabId);
+    }
+    const startingSession = tabWork ? getOrCreateTabSession(targetTabId) : state.tabSessions.get(targetTabId);
+    const handoffEpoch = startingSession?.handoffEpoch ?? 0;
     let response;
     switch (req.command) {
       case "tabs":
@@ -1182,6 +1257,11 @@ async function handleDaemonRequest(req, preResolvedTab = null, cancelToken = nul
         break;
       default:
         throw { code: "UNKNOWN_COMMAND", message: `Unknown command: ${req.command}` };
+    }
+    const afterSession = req.command === "open" ? state.tabSessions.get(response.tabId) : state.tabSessions.get(targetTabId);
+    if ((tabWork || req.command === "open") &&
+        (afterSession?.privateHandoff || (startingSession && startingSession.handoffEpoch !== handoffEpoch))) {
+      throw CANCELLED_ERROR;
     }
     sendWS(response);
   } catch (rawErr) {

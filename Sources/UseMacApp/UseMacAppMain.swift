@@ -21,6 +21,7 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
     private var hudController: ActivityHUDController!
     private var overlayCoordinator: AgentOverlayCoordinator!
     private var approvalPromptController: ApprovalPromptController!
+    private var humanHandoffPromptController: HumanHandoffPromptController!
     private var controlCenterController: ControlCenterWindowController!
     private var permissionHelperController: PermissionDragHelperController!
     private var setupGuideController: SetupGuideWindowController!
@@ -37,7 +38,9 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         self.appState = state
         self.hudController = ActivityHUDController(appState: state)
         self.overlayCoordinator = AgentOverlayCoordinator(appState: state)
-        self.approvalPromptController = ApprovalPromptController(appState: state, hud: hudController)
+        let promptDock = HUDPromptDock(appState: state, hud: hudController)
+        self.approvalPromptController = ApprovalPromptController(appState: state, dock: promptDock)
+        self.humanHandoffPromptController = HumanHandoffPromptController(appState: state, dock: promptDock)
         self.controlCenterController = ControlCenterWindowController(appState: state)
         self.permissionHelperController = PermissionDragHelperController(appState: state)
         self.setupGuideController = SetupGuideWindowController(appState: state)
@@ -92,8 +95,13 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         return true
     }
 
-    public func applicationWillTerminate(_ notification: Notification) {
-        appState?.stopDaemon()
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let shutdown = appState?.stopDaemon() else { return .terminateNow }
+        Task { @MainActor in
+            await shutdown.value
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     private func terminateOlderInstances() {
@@ -374,6 +382,18 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         previewItem.target = self
         menu.addItem(previewItem)
 
+        let recordItem = NSMenuItem(
+            title: appState.chromeRecorderState.isRecording ? "Stop Skill Recording" : "Record Chrome Skill…",
+            action: #selector(toggleChromeRecorder),
+            keyEquivalent: ""
+        )
+        recordItem.target = self
+        menu.addItem(recordItem)
+
+        let skillsItem = NSMenuItem(title: "Skills…", action: #selector(openSkills), keyEquivalent: "")
+        skillsItem.target = self
+        menu.addItem(skillsItem)
+
         let setupGuideItem = NSMenuItem(
             title: "Setup Guide…",
             action: #selector(openSetupGuide),
@@ -508,6 +528,18 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
 
     @objc private func openControlCenter() {
         controlCenterController.show()
+    }
+
+    @objc private func openSkills() {
+        controlCenterController.show(section: .skills)
+    }
+
+    @objc private func toggleChromeRecorder() {
+        if appState.chromeRecorderState.isRecording {
+            Task { await appState.stopChromeRecording() }
+        } else {
+            appState.openChromeRecorderPicker()
+        }
     }
 
     @objc private func openSafetySettings() {

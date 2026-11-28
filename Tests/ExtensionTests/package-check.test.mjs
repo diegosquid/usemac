@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import {
   checkManifest,
   checkPackage,
@@ -142,4 +143,26 @@ test("the app version must agree across Models.swift, the release scripts and US
 
   fs.writeFileSync(path.join(root, "scripts/bundle-app.sh"), 'APP_VERSION="${USEMAC_VERSION:-0.6.0-beta.1}"\n');
   assert.match(resolveAppVersion(root, "").errors.join("\n"), /bundle-app\.sh defaults to 0.6.0-beta.1/);
+});
+
+test("the packaged worker loads the recorder and advertises protocol 2 capabilities without new permissions", async (t) => {
+  const directory = path.join(REPO, "Extension");
+  const { files, errors } = checkPackage(directory, resolveAppVersion(REPO, "").version);
+  assert.deepEqual(errors, []);
+  assert.ok(files.includes("background/recorder.js"));
+  const manifest = JSON.parse(fs.readFileSync(path.join(directory, "manifest.json"), "utf8"));
+  assert.deepEqual(manifest.permissions, ["tabs", "tabGroups", "debugger", "storage", "alarms", "downloads"]);
+  assert.equal(manifest.minimum_chrome_version, "120");
+  assert.equal(manifest.host_permissions, undefined);
+  assert.equal(manifest.optional_permissions, undefined);
+
+  const { createBackgroundSandbox } = createRequire(import.meta.url)("./support/background-sandbox.cjs");
+  const sandbox = createBackgroundSandbox();
+  t.after(() => sandbox.dispose());
+  assert.equal(sandbox.eval("typeof dispatchRecorderMessage"), "function");
+  sandbox.markReady();
+  await sandbox.call("sendHello");
+  const hello = sandbox.sent.find((message) => message.type === "hello");
+  assert.equal(hello.protocol, 2);
+  assert.deepEqual(hello.capabilities, ["console", "emulation", "recorder", "human_handoff"]);
 });

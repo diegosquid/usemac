@@ -371,6 +371,7 @@ struct AuditLogView: View {
         .accessibilityAction(named: Text(expansionLabel)) { toggleSession(session.id) }
         .contextMenu {
             Button(expansionLabel) { toggleSession(session.id) }
+            Button("Save as Skill…") { appState.promoteHistorySession(session) }
             Divider()
             Button("Copy session title") { Self.copy(session.title) }
             if let agent = session.agentName {

@@ -58,10 +58,7 @@ final class MCPTaskScope: @unchecked Sendable {
               var schema = tool.inputSchema.objectValue,
               var properties = schema["properties"]?.objectValue,
               properties["taskId"] == nil else { return tool }
-        properties["taskId"] = [
-            "type": "string",
-            "description": "Task id (auto-filled)."
-        ]
+        properties["taskId"] = ["type": "string"]
         schema["properties"] = .object(properties)
         var copy = tool
         copy.inputSchema = .object(schema)
@@ -73,11 +70,16 @@ final class MCPTaskScope: @unchecked Sendable {
     /// when a piggybacked main operation fails, because the daemon still applies the lifecycle change.
     func record(_ request: RPCRequest, response: RPCResponse, now: Date = Date()) {
         let startsTask = request.method == .taskStart || request.taskStart != nil
-        let completesTask = request.method == .taskComplete || request.taskComplete != nil
-        guard startsTask || completesTask else { return }
+        let completesTask = request.method == .taskComplete || request.taskComplete != nil || response.taskSummary != nil
+        guard startsTask || completesTask || response.humanHandoff?.status.isActive == true else { return }
 
         lock.lock(); defer { lock.unlock() }
-        if startsTask && !completesTask {
+        if response.humanHandoff?.status.isActive == true {
+            // The daemon defers inline completion until the handoff finishes.
+            if let taskId = response.taskId, startsTask || openTasks[taskId] != nil {
+                openTasks[taskId] = now
+            }
+        } else if startsTask && !completesTask {
             if let taskId = response.taskId, (response.ok || request.taskStart != nil) {
                 openTasks[taskId] = now
             }

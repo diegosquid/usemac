@@ -67,26 +67,29 @@ public final class KillSwitch: @unchecked Sendable {
 
     // MARK: - Approval prompt
 
-    private var _approvalPromptFrame: CGRect?
+    private var _protectedPromptFrames: [String: CGRect] = [:]
+
+    public func setProtectedPromptFrame(_ frame: CGRect?, id: String) {
+        lock.withLock { _protectedPromptFrames[id] = frame }
+    }
+
+    public func protectedPromptFrames() -> [String: CGRect] {
+        lock.withLock { _protectedPromptFrames }
+    }
 
     /// Screen frame (global, top-left origin) of the Ask-mode prompt while it is on screen, nil otherwise.
     public var approvalPromptFrame: CGRect? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _approvalPromptFrame
-        }
-        set {
-            lock.lock()
-            _approvalPromptFrame = newValue
-            lock.unlock()
-        }
+        get { lock.withLock { _protectedPromptFrames["approval"] } }
+        set { setProtectedPromptFrame(newValue, id: "approval") }
     }
 
     /// Why real mouse input at `point` must not be sent: it would land on the approval prompt (or right next to it).
     /// The prompt ignores posted clicks anyway; this keeps UseMac from even trying.
     func approvalPromptRefusal(at point: CGPoint) -> String? {
-        guard let frame = approvalPromptFrame, frame.insetBy(dx: -24, dy: -24).contains(point) else { return nil }
+        let isProtected = lock.withLock {
+            _protectedPromptFrames.values.contains { $0.insetBy(dx: -24, dy: -24).contains(point) }
+        }
+        guard isProtected else { return nil }
         return "This input would land on UseMac's approval prompt, so nothing was sent. Only the user answers it. \(WorkspaceMonitor.selfTargetMessage)"
     }
 

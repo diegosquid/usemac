@@ -35,6 +35,8 @@ public struct HUDSessionCard: Identifiable {
     public var lastShownDate: Date?
     /// Goes up on each step while the card is behind the front one: its edge flashes in the stack.
     public var backgroundStepCount: Int = 0
+    public var isWaitingForHuman = false
+    public var handoffId: String?
 
     public init(
         id: String,
@@ -171,6 +173,17 @@ public final class AppState: ObservableObject {
     // Local Vision Engine state
     @Published public var visionStatus: VisionStatus
 
+    @Published public private(set) var activeHumanHandoff: HumanHandoffPrompt?
+    @Published var skills: [SkillRecord] = []
+    @Published var corruptedSkillCount = 0
+    @Published var activeSkillDraft: SkillDraftPresentation?
+    var queuedSkillDrafts: [SkillDraftPresentation] = []
+    @Published var isChromeRecorderPickerPresented = false
+    @Published var chromeRecorderState: ChromeRecorderUIState = .idle
+    @Published var chromeRecorderNotice: String?
+    @Published var isChangingChromeRecorder = false
+    var chromeRecorderGeneration: UInt64 = 0
+
     // Live Activity HUD & PiP Stream state
     @Published public var liveActivities: [LiveActivityItem] = []
     @Published public var hudDeck: [HUDSessionCard] = [] {
@@ -282,6 +295,9 @@ public final class AppState: ObservableObject {
     private var dismissedDuringActiveRun: Bool = false
     private var lastUserDismissDate: Date?
     private var isStreamActive: Bool = false
+    // Reject captures queued before the most recent privacy boundary, even if they arrive after resuming.
+    var previewPrivacyBoundary: TimeInterval = 0
+    var isHandoffPreviewPrivate: Bool { activeHumanHandoff != nil || hudDeck.first?.isWaitingForHuman == true }
     private lazy var nativeThumbnailContext = CIContext()
     private var lastNativeThumbnail: (cardId: String, time: TimeInterval)?
     private var policyBeforePause: GovernancePolicy?
@@ -345,6 +361,14 @@ public final class AppState: ObservableObject {
         )
 
         hookEngineCallbacks()
+        hookSkillCallbacks()
+        Task { [weak self, broker = engine.humanHandoffs] in
+            await broker.setOnPromptChanged { [weak self] prompt in
+                DispatchQueue.main.async { [weak self] in
+                    self?.updateHumanHandoff(prompt)
+                }
+            }
+        }
     }
 
     public var resolvedCliPath: String {
@@ -518,7 +542,14 @@ public final class AppState: ObservableObject {
         // `report_prepare` opens its review window (ProblemReportWindow.swift).
         ProblemReportReviewController.shared.attach(to: engine)
         // `debug_capture` asks which window is the live preview, Settings, … (DebugCaptureWindows.swift).
-        DebugCaptureWindows.attach(to: engine)
+        engine.setDebugCaptureWindowProvider {
+            await MainActor.run {
+                DebugCaptureWindows.current().filter {
+                    let panel = NSApp.window(withWindowNumber: Int($0.windowId)) as? ApprovalPromptPanel
+                    return panel?.isPrivateHandoff != true
+                }
+            }
+        }
         engine.onOverlayEvent = { [weak self] event in
             Task { @MainActor [weak self] in
                 self?.handleOverlayEvent(event)
@@ -535,9 +566,11 @@ public final class AppState: ObservableObject {
             }
         }
         engine.liveStreamer.onFrame = { [weak self] surface, width, height, sourceBounds, sourceName, isWindow, windowId, pid in
+            let receivedAt = ProcessInfo.processInfo.systemUptime
             Task { @MainActor [weak self] in
                 guard let self, self.isStreamActive, !self.isBrowserStreamActive,
-                      !self.showingFrozenBrowserFrame, !self.chromePreviewHidden else { return }
+                      !self.showingFrozenBrowserFrame, !self.chromePreviewHidden, !self.isHandoffPreviewPrivate,
+                      receivedAt >= self.previewPrivacyBoundary else { return }
                 if self.hudStreamMode == .autoWindow, let target = self.liveStreamTargetApp,
                    let targetWindowId = target.windowId {
                     guard isWindow, pid == target.pid, windowId == targetWindowId else { return }
@@ -681,7 +714,7 @@ public final class AppState: ObservableObject {
                             self.hudDeck.removeAll { card in
                                 let matches = card.id == cardId || (card.isBrowser && card.browserTabId == tabId)
                                 // A stop acknowledgement must not discard a pinned, settled card's last frame.
-                                return matches && !(self.isHUDManuallyPinned && !card.isBusy)
+                                return matches && !card.isWaitingForHuman && !(self.isHUDManuallyPinned && !card.isBusy)
                             }
                         }
                         if self.hudDeck.count != beforeCount {
@@ -751,6 +784,7 @@ public final class AppState: ObservableObject {
     private nonisolated func decodeBrowserFrame(
         tabId: Int?, jpegData: Data, width: Int, height: Int, profileName: String, title: String
     ) {
+        let receivedAt = ProcessInfo.processInfo.systemUptime
         Self.browserFrameDecodeQueue.async { [weak self] in
             let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
             guard let source = CGImageSourceCreateWithData(jpegData as CFData, options as CFDictionary),
@@ -758,7 +792,7 @@ public final class AppState: ObservableObject {
             Task { @MainActor [weak self] in
                 self?.handleDecodedBrowserFrame(
                     tabId: tabId, cgImage: cgImage, width: width, height: height,
-                    profileName: profileName, title: title
+                    profileName: profileName, title: title, receivedAt: receivedAt
                 )
             }
         }
@@ -770,9 +804,11 @@ public final class AppState: ObservableObject {
         width: Int,
         height: Int,
         profileName: String,
-        title: String
+        title: String,
+        receivedAt: TimeInterval
     ) {
-        guard isAgentBusy, !engine.isKillSwitchTripped(), status.policy != .paused else { return }
+        guard !isHandoffPreviewPrivate, receivedAt >= previewPrivacyBoundary,
+              isAgentBusy, !engine.isKillSwitchTripped(), status.policy != .paused else { return }
         let shownCardId = browserCardIdForTab(tabId)
         let cardId = shownCardId ?? Self.browserCardId(profile: profileName, tabId: tabId)
         let displayTitle = title.isEmpty ? "Chrome (\(profileName))" : title
@@ -885,7 +921,17 @@ public final class AppState: ObservableObject {
         syncLiveStream()
     }
 
-    public func stopDaemon() {
+    @discardableResult
+    public func stopDaemon() -> Task<Void, Never> {
+        engine.hasTrustedHandoffPresenter = false
+        server?.stop()
+        isServerRunning = false
+        updateHumanHandoff(nil)
+        for task in [hudAutoHideTask, completionCleanupTask, taskIdleSettleTask,
+                     deckShuffle.tickTask, deckShuffle.dipTask, deckHygiene.sweepTask] {
+            task?.cancel()
+        }
+        clearChromeRecorder()
         refreshDebounceTask?.cancel()
         refreshDebounceTask = nil
         isAgentBusy = false
@@ -893,11 +939,9 @@ public final class AppState: ObservableObject {
         if !isHUDManuallyPinned && isHUDVisible {
             hideHUD(userInitiated: false)
         }
-        engine.chromeBridge.stop()
-        server?.stop()
-        isServerRunning = server?.isRunning ?? false
         syncLiveStream()
         clearOverlay()
+        return Task { await engine.shutdown() }
     }
 
     /// Coalesces rapid engine state updates (e.g. RPC bursts) into at most one `@MainActor` refresh per 250 ms.
@@ -1258,6 +1302,7 @@ public final class AppState: ObservableObject {
     }
 
     public func hideHUD(userInitiated: Bool = true) {
+        guard !isHandoffPreviewPrivate, userInitiated || !chromeRecorderState.isRecording else { return }
         let hadExplicitTask = hudDeck.contains { $0.taskId != nil && $0.isBusy }
         hudAutoHideTask?.cancel()
         hudAutoHideTask = nil
@@ -1289,6 +1334,7 @@ public final class AppState: ObservableObject {
     }
 
     public func dismissFrontHUDCard() {
+        guard !isHandoffPreviewPrivate else { return }
         markControlTap()
         guard !hudDeck.isEmpty else {
             hideHUD(userInitiated: true)
@@ -1314,6 +1360,10 @@ public final class AppState: ObservableObject {
 
     public func activateFrontHUDTarget(dismissAfter: Bool = true) {
         guard isHUDVisible else { return }
+        if let handoff = activeHumanHandoff {
+            focusVerifiedHandoffTarget(handoff.target)
+            return
+        }
         if let front = hudDeck.first {
             if front.isBrowser {
                 let profile = front.browserProfile
@@ -1361,6 +1411,119 @@ public final class AppState: ObservableObject {
             if dismissAfter {
                 dismissFrontHUDCard()
             }
+        }
+    }
+
+    private func updateHumanHandoff(_ prompt: HumanHandoffPrompt?) {
+        if prompt != nil && !engine.hasTrustedHandoffPresenter { return }
+        let previous = activeHumanHandoff
+        guard previous != prompt else { return }
+        if previous?.id == prompt?.id && previous?.generation == prompt?.generation {
+            // A takeover or queue update changes the copy, not the privacy state.
+            activeHumanHandoff = prompt
+            return
+        }
+
+        previewPrivacyBoundary = ProcessInfo.processInfo.systemUptime
+        videoSink.reset()
+        var deck = hudDeck
+        for index in deck.indices where deck[index].isWaitingForHuman {
+            deck[index].isWaitingForHuman = false
+            deck[index].handoffId = nil
+        }
+        guard let prompt else {
+            activeHumanHandoff = nil
+            hudDeck = deck
+            syncFrontCardToUI()
+            scheduleDeckShuffleIfNeeded()
+            scheduleTaskIdleSettle(hasExplicitTask: deck.contains { $0.taskId != nil && !$0.isCompleted })
+            return
+        }
+
+        let target = prompt.target
+        let isBrowser = target.kind == .browser
+        let profile = target.browserProfile.map(resolvedBrowserProfile)
+        let id: String
+        if isBrowser, let profile, let tabId = target.browserTabId {
+            id = Self.browserCardId(profile: profile, tabId: tabId)
+        } else if !isBrowser, let pid = target.pid {
+            id = RestrictedWindowIndicator.nativeCardId(pid: pid, windowId: target.windowId, taskId: prompt.taskId)
+        } else {
+            id = "handoff:\(prompt.id)"
+        }
+        let existingIndex = deck.firstIndex { card in
+            if card.id == id { return true }
+            guard isBrowser, card.isBrowser, let tabId = target.browserTabId, let profile else { return false }
+            return card.browserTabId == tabId && card.browserProfile?.caseInsensitiveCompare(profile) == .orderedSame
+        }
+        let app = isBrowser ? nil : target.pid.map { pid in
+            AppDescriptor(pid: pid, name: target.appName ?? target.targetDisplayName, bundleId: target.bundleId,
+                          windowTitle: target.windowTitle, windowId: target.windowId)
+        }
+        var card = existingIndex.map { deck.remove(at: $0) }
+            ?? HUDSessionCard(id: id, isBrowser: isBrowser, browserProfile: profile, browserTabId: target.browserTabId,
+                              browserUrl: target.browserUrl, appDescriptor: app, title: target.targetDisplayName)
+        card.taskId = prompt.taskId ?? card.taskId
+        card.agentName = prompt.agentName ?? card.agentName
+        card.isWaitingForHuman = true
+        card.handoffId = prompt.id
+        card.isBusy = false
+        card.isCompleted = false
+        card.previewImage = nil
+        card.caption = nil
+        card.cursorPoint = nil
+        card.cursorLabel = nil
+        card.lastActivityDate = Date()
+        deck.insert(card, at: 0)
+
+        hudAutoHideTask?.cancel()
+        hudAutoHideTask = nil
+        completionCleanupTask?.cancel()
+        completionCleanupTask = nil
+        taskIdleSettleTask?.cancel()
+        taskIdleSettleTask = nil
+        deckShuffle.dipTask?.cancel()
+        deckShuffle.dipTask = nil
+        isDeckFrontDipping = false
+        clearOverlay()
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            hudDeck = deck
+            trimDeckToLimit()
+            activeHumanHandoff = prompt
+            isHUDCollapsed = false
+        }
+        syncFrontCardToUI()
+        showHUD(manual: false)
+    }
+
+    func focusVerifiedHandoffTarget(_ target: HumanHandoffTargetIdentity) {
+        guard let handoff = activeHumanHandoff, handoff.target == target else { return }
+        switch target.kind {
+        case .browser:
+            guard let tabId = target.browserTabId, let instanceId = target.extensionInstanceId else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let bridge = self.engine.chromeBridge
+                @MainActor func stillMatches() -> Bool {
+                    self.activeHumanHandoff?.id == handoff.id
+                        && self.activeHumanHandoff?.generation == handoff.generation
+                        && bridge.sessionInstanceId(forProfileQuery: target.browserProfile, tabId: tabId) == instanceId
+                }
+                guard stillMatches(), await bridge.focusTab(profileQuery: target.browserProfile, tabId: tabId),
+                      stillMatches(), let bundleId = target.bundleId ?? bridge.browserBundleId(forProfileQuery: target.browserProfile) else { return }
+                let matchingApps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+                    .filter { !$0.isTerminated && (target.pid == nil || $0.processIdentifier == target.pid) }
+                guard matchingApps.count == 1, matchingApps[0].activate() else { return }
+                try? await Task.sleep(for: .milliseconds(60))
+                guard !Task.isCancelled, stillMatches() else { return }
+                _ = await bridge.focusTab(profileQuery: target.browserProfile, tabId: tabId)
+            }
+        case .native:
+            guard let pid = target.pid, let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated,
+                  target.bundleId == nil || app.bundleIdentifier == target.bundleId else { return }
+            WindowResolver.focusExactWindow(pid: pid, windowId: target.windowId, windowTitle: target.windowTitle)
         }
     }
 
@@ -1477,6 +1640,7 @@ public final class AppState: ObservableObject {
         let canPromote = promote && frontYields
         if let existingIdx = hudDeck.firstIndex(where: { $0.id == id }) {
             var card = hudDeck[existingIdx]
+            guard !card.isWaitingForHuman else { return }
             if let browserProfile { card.browserProfile = browserProfile }
             if let browserTabId { card.browserTabId = browserTabId }
             if let browserUrl, !browserUrl.isEmpty { card.browserUrl = browserUrl }
@@ -1505,6 +1669,7 @@ public final class AppState: ObservableObject {
             }
         } else if let pendingIdx {
             let existing = hudDeck[pendingIdx]
+            guard !existing.isWaitingForHuman else { return }
             var upgraded = HUDSessionCard(
                 id: id,
                 isBrowser: true,
@@ -1584,7 +1749,8 @@ public final class AppState: ObservableObject {
             appPid: front.appDescriptor?.pid,
             hasPreview: front.previewImage != nil,
             isBusy: front.isBusy,
-            isCompleted: front.isCompleted
+            isCompleted: front.isCompleted,
+            isWaitingForHuman: front.isWaitingForHuman
         )
     }
 
@@ -1597,6 +1763,15 @@ public final class AppState: ObservableObject {
     }
 
     func syncFrontCardToUI() {
+        if isHandoffPreviewPrivate {
+            hasCompletedHUDAction = false
+            isBrowserStreamActive = false
+            showingFrozenBrowserFrame = false
+            isAgentBusy = hudDeck.contains(where: \.isBusy)
+            latestCaptionItem = nil
+            syncLiveStream()
+            return
+        }
         guard let front = hudDeck.first else {
             showingFrozenBrowserFrame = false
             isBrowserStreamActive = false
@@ -1714,6 +1889,7 @@ public final class AppState: ObservableObject {
     }
 
     private func scheduleCompletionAutoClose(delaySeconds: Double = 1.85) {
+        guard !isHandoffPreviewPrivate else { return }
         completionCleanupTask?.cancel()
         completionCleanupTask = Task { @MainActor [weak self] in
             let nanos = UInt64(max(0.2, delaySeconds) * 1_000_000_000)
@@ -1742,6 +1918,7 @@ public final class AppState: ObservableObject {
     }
 
     private func scheduleTaskIdleSettle(hasExplicitTask: Bool) {
+        guard !isHandoffPreviewPrivate else { return }
         taskIdleSettleTask?.cancel()
         let timeout = PreviewCardLifecycle.idleTimeoutSeconds(hasExplicitTask: hasExplicitTask)
         taskIdleSettleTask = Task { @MainActor [weak self] in
@@ -1752,6 +1929,7 @@ public final class AppState: ObservableObject {
     }
 
     public func settleIdleActivity() {
+        guard !isHandoffPreviewPrivate else { return }
         taskIdleSettleTask?.cancel()
         taskIdleSettleTask = nil
         captionClearTask?.cancel()
@@ -1797,6 +1975,14 @@ public final class AppState: ObservableObject {
     }
 
     public func syncLiveStream() {
+        if isHandoffPreviewPrivate {
+            if isStreamActive {
+                isStreamActive = false
+                engine.liveStreamer.stop()
+            }
+            videoSink.reset()
+            return
+        }
         if isBrowserStreamActive || showingFrozenBrowserFrame {
             if isStreamActive {
                 isStreamActive = false
@@ -2036,7 +2222,7 @@ public final class AppState: ObservableObject {
             cardId = nativeCardId
             if item.kind != .taskComplete {
                 hudDeck.removeAll { card in
-                    guard card.taskId == item.taskId else { return false }
+                    guard !card.isWaitingForHuman, card.taskId == item.taskId else { return false }
                     if card.isBrowser {
                         // A generic task_start may have created a placeholder before naming a native target.
                         return card.browserTabId == nil && card.previewImage == nil
@@ -2066,7 +2252,7 @@ public final class AppState: ObservableObject {
             }
             if cardId != nativeCardId {
                 hudDeck.removeAll { card in
-                    guard !card.isBrowser, let target = card.appDescriptor, target.pid == app.pid else { return false }
+                    guard !card.isWaitingForHuman, !card.isBrowser, let target = card.appDescriptor, target.pid == app.pid else { return false }
                     return app.windowId == nil || target.windowId == nil || target.windowId == app.windowId
                 }
             }
@@ -2275,6 +2461,7 @@ public final class AppState: ObservableObject {
     }
 
     private func markHUDCardCompleted(at index: Int, with item: LiveActivityItem, finishedAt: Date) {
+        guard !hudDeck[index].isWaitingForHuman else { return }
         var card = hudDeck[index]
         card.isBusy = false
         card.isCompleted = item.success && !engine.isKillSwitchTripped()
@@ -2313,7 +2500,7 @@ public final class AppState: ObservableObject {
 
     private func scheduleHUDAutoHide(delayNanoseconds: UInt64 = 4_000_000_000) {
         hudAutoHideTask?.cancel()
-        guard isHUDVisible, !isAgentBusy, !isHUDManuallyPinned else { return }
+        guard !isHandoffPreviewPrivate, !chromeRecorderState.isRecording, isHUDVisible, !isAgentBusy, !isHUDManuallyPinned else { return }
         hudAutoHideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delayNanoseconds)
             guard !Task.isCancelled, let self else { return }

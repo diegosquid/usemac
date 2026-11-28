@@ -13,8 +13,7 @@ const EXTENSION_VERSION = (() => {
   }
 })();
 const KEEPALIVE_ALARM = "usemac-keepalive";
-// UseMac never changes a tab's size. These are only reported while a page could not be measured yet (see
-// refreshLiveViewport); nothing applies them to the page.
+// These defaults are only reported when a page could not be measured; they are never applied to the tab.
 const FALLBACK_VIEWPORT_WIDTH = 1280;
 const FALLBACK_VIEWPORT_HEIGHT = 800;
 // Below this (CSS px, either side) a measured size is not usable: a tab Chrome has not laid out yet.
@@ -26,6 +25,11 @@ const DEFAULT_SCREENSHOT_MAX_WIDTH = 1280;
 const DEFAULT_SCREENSHOT_MAX_HEIGHT = 800;
 const NETWORK_RING_MAX = 25;
 const NETWORK_ERRORS_MAX = 50;
+const CONSOLE_RING_MAX = 100;
+const CONSOLE_ERRORS_MAX = 50;
+const CONSOLE_FLOOD_WINDOW_MS = 1000;
+const CONSOLE_FLOOD_MAX_EVENTS = 200;
+const CONSOLE_FLOOD_MAX_BYTES = 65536;
 const DOWNLOAD_CACHE_MAX = 40;
 const DOWNLOAD_HISTORY_MS = 24 * 60 * 60 * 1000;
 const PAGE_DOWNLOAD_MAX = 30;
@@ -60,6 +64,8 @@ const state = {
   lastPongAt: 0,
   profileName: "Chrome",
   profileInitialized: false,
+  userCancelledTabs: new Set(),
+  recorder: null,
   tabSessions: new Map(), // tabId -> session
   tabQueues: new Map(), // tabId -> Promise
   cancelGeneration: 0,
@@ -123,6 +129,21 @@ function getOrCreateTabSession(tabId) {
       networkPending: new Map(), // requestId -> { requestId, url, method, resourceType, timestampMs }
       networkRing: [], // last 25 XHR/Fetch JSON responses for the current document
       networkErrors: [], // recent 4xx/5xx or failed XHR/Fetch responses
+      consoleRing: [],
+      consoleErrors: [],
+      consoleSeq: 0,
+      consoleDroppedCount: 0,
+      consoleRepeatedCount: 0,
+      consoleWindowStartMs: 0,
+      consoleWindowEvents: 0,
+      consoleWindowBytes: 0,
+      consoleWindow: [],
+      privateHandoff: false,
+      handoffEpoch: 0,
+      handoffEndedAt: 0,
+      emulation: null,
+      emulationGeneration: 0,
+      emulationQueue: Promise.resolve(),
       documentId: 1,
       topLoaderId: null,
       navigating: false,

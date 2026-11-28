@@ -686,6 +686,40 @@ public final class AXIndexer: @unchecked Sendable {
         return cache[key]?.elementMap[id]
     }
 
+    /// Builds a reusable target without requesting or reusing an accessibility value.
+    public func semanticTarget(for elementId: String, pid: Int32) -> ResolvedSemanticTarget? {
+        let key = currentWindowKey(pid: pid)
+        let cached = lock.withLock { () -> (AXUIElement, CachedWindowState?)? in
+            let state = cache[key]
+            let element = state?.elementMap[elementId] ?? registries[key]?.idByElement.first { $0.value == elementId }?.key
+            return element.map { ($0, state) }
+        }
+        guard let (element, state) = cached else { return nil }
+
+        // Do not use liveNode/register: their batched attributes include the AX value.
+        let subrole = copyStringAttribute(element, attribute: kAXSubroleAttribute)
+        guard let role = copyStringAttribute(element, attribute: kAXRoleAttribute) else { return nil }
+        let title = copyStringAttribute(element, attribute: kAXTitleAttribute)
+        let description = copyStringAttribute(element, attribute: kAXDescriptionAttribute)
+        let identifier = copyStringAttribute(element, attribute: kAXIdentifierAttribute)
+        let secure = subrole == "AXSecureTextField" || SessionTraceStore.isSensitiveField([title, description, identifier])
+        let label = [title, description].compactMap { $0 }.first {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && AuditRedactor.sanitizeConsoleText($0) == $0
+        }
+        var match = ElementMatch(role: role, title: label, exact: true)
+        if let state {
+            let candidates = state.snapshot.elements.filter {
+                ElementMatcher.matches(role: $0.role, title: $0.title, description: nil, value: nil, match: match)
+            }
+            match.index = candidates.firstIndex { node in
+                guard let candidate = state.elementMap[node.id] else { return false }
+                return CFEqual(candidate, element)
+            }
+        }
+        let hint = label ?? identifier.flatMap { AuditRedactor.sanitizeConsoleText($0) == $0 ? $0 : nil }
+        return ResolvedSemanticTarget(match: match, isSecureField: secure, paramHint: hint)
+    }
+
     public func node(for id: String, pid: Int32) -> ElementNode? {
         let key = currentWindowKey(pid: pid)
         lock.lock()

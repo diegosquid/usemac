@@ -297,7 +297,7 @@ final class MCPReliabilityContractTests: XCTestCase {
 
         let sessionProps = try properties(of: "usemac_session", in: tools)
         let sessionActions = try XCTUnwrap((sessionProps["action"] as? [String: Any])?["enum"] as? [String])
-        XCTAssertEqual(Set(sessionActions), ["status", "task_start", "task_complete", "highlight", "report_prepare"])
+        XCTAssertEqual(Set(sessionActions), ["status", "task_start", "task_complete", "highlight", "report_prepare", "human_handoff"])
     }
 
     func testInstructionsCoverTheReliabilityRules() async throws {

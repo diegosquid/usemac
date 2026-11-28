@@ -75,7 +75,7 @@ function inspectOrDispatchDOMDrag(sourceEl, destinationEl, dispatch) {
   return { html5: true };
 }
 
-async function executeDragStep(tabId, step, cancelToken) {
+async function executeDragStep(tabId, step, cancelToken, resolveTarget) {
   const destinationStep = dragDestinationStep(step);
   if (!stepNamesTarget(step)) {
     throw { code: "INVALID_REQUEST", message: "drag requires a source: pass elementId, selector, match, or both x and y." };
@@ -83,7 +83,7 @@ async function executeDragStep(tabId, step, cancelToken) {
   if (!stepNamesTarget(destinationStep)) {
     throw { code: "INVALID_REQUEST", message: "drag requires a destination: pass toElementId, toSelector, toMatch, or both toX and toY." };
   }
-  let source = await resolveStepTarget(tabId, step);
+  let source = await resolveTarget();
   const destination = await resolveDragDestination(tabId, step);
   const frame = source.frameMeta;
   const bothElements = stepNamesDOMTarget(step) && stepNamesDOMTarget(destinationStep);
@@ -165,6 +165,25 @@ async function executeDragStep(tabId, step, cancelToken) {
 }
 
 async function executeActionStep(tabId, step, cancelToken = null, batchClicks = null) {
+  const session = getOrCreateTabSession(tabId);
+  const documentId = session.documentId;
+  let semantic = null;
+  let attempted = false;
+  const resolveTarget = async () => {
+    const target = await resolveStepTarget(tabId, step);
+    attempted = true;
+    semantic = await synthesizeDomTargetInFrame(tabId, session, target);
+    return target;
+  };
+  const result = await executeActionStepInTab(tabId, step, cancelToken, batchClicks, resolveTarget);
+  if (!attempted && result.resolvedElementId && documentId === session.documentId) {
+    semantic = await synthesizeDomTargetInFrame(tabId, session, { elementId: result.resolvedElementId });
+  }
+  if (semantic) result.resolvedSemanticTarget = semantic;
+  return result;
+}
+
+async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, resolveTarget) {
   const action = step.action;
 
   if (action === "openURL" || action === "navigate") {
@@ -195,11 +214,11 @@ async function executeActionStep(tabId, step, cancelToken = null, batchClicks = 
   }
 
   if (action === "drag") {
-    return executeDragStep(tabId, step, cancelToken);
+    return executeDragStep(tabId, step, cancelToken, resolveTarget);
   }
 
   if (action === "scrollIntoView") {
-    const target = await resolveStepTarget(tabId, step);
+    const target = await resolveTarget();
     if (!target) {
       throw { code: "ELEMENT_NOT_FOUND", message: "scrollIntoView requires elementId, selector, or match." };
     }
@@ -219,7 +238,7 @@ async function executeActionStep(tabId, step, cancelToken = null, batchClicks = 
       const tab = await refreshTabMeta(tabId);
       if (session.navigating || tab?.status === "loading") await waitForTabLoad(tabId, 1200);
     }
-    let target = await resolveStepTarget(tabId, step);
+    let target = await resolveTarget();
     if (!target) {
       throw new Error(`${action} requires elementId, selector, match, or (x, y).`);
     }
@@ -355,7 +374,7 @@ async function executeActionStep(tabId, step, cancelToken = null, batchClicks = 
   }
 
   if (action === "hover") {
-    const target = await resolveStepTarget(tabId, step);
+    const target = await resolveTarget();
     if (!target) {
       throw new Error("hover requires elementId, selector, match, or (x, y).");
     }
@@ -371,7 +390,7 @@ async function executeActionStep(tabId, step, cancelToken = null, batchClicks = 
   }
 
   if (action === "focus") {
-    const target = await resolveStepTarget(tabId, step);
+    const target = await resolveTarget();
     const resolvedId = target?.elementId || step.elementId || null;
     if (resolvedId || step.selector) {
       const lookupExpr = findElementExprJs({ elementId: resolvedId, selector: resolvedId ? null : step.selector });
@@ -398,7 +417,7 @@ async function executeActionStep(tabId, step, cancelToken = null, batchClicks = 
     }
     const session = getOrCreateTabSession(tabId);
     const text = step.text ?? "";
-    const target = await resolveStepTarget(tabId, step);
+    const target = await resolveTarget();
     const frameMeta = target?.frameMeta || null;
     const resolvedId = target?.elementId || (typeof step.elementId === "string" && step.elementId.trim() ? step.elementId.trim() : null);
     const hasDomRef = Boolean(resolvedId || (typeof step.selector === "string" && step.selector.trim()));
@@ -583,7 +602,7 @@ async function executeActionStep(tabId, step, cancelToken = null, batchClicks = 
 
   if (action === "scroll") {
     const session = getOrCreateTabSession(tabId);
-    const target = await resolveStepTarget(tabId, step);
+    const target = await resolveTarget();
     const pt = target
       ? await moveCursorSmoothly(tabId, target.x, target.y, "Scrolling")
       : { ...session.cursor };
@@ -852,7 +871,7 @@ async function executeActionStep(tabId, step, cancelToken = null, batchClicks = 
     }
 
     // Tier 2: Intercept dynamic file chooser dialog before macOS Finder opens!
-    const target = await resolveStepTarget(tabId, step);
+    const target = await resolveTarget();
     if (!target) {
       throw new Error("uploadFile found no <input type='file'> and no clickable target (provide elementId, selector, match, or x/y).");
     }
@@ -918,7 +937,7 @@ async function executeActionStep(tabId, step, cancelToken = null, batchClicks = 
   }
 
   if (action === "target") {
-    const target = await resolveStepTarget(tabId, step);
+    const target = await resolveTarget();
     if (target) {
       await moveCursorSmoothly(tabId, target.x, target.y, "Targeting");
     }

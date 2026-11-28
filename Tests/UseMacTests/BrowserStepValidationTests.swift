@@ -17,20 +17,28 @@ final class BrowserStepValidationTests: XCTestCase {
             let message = BrowserStepValidation.targetlessSetValueMessage(in: [step])
             XCTAssertEqual(
                 message,
-                "setValue at step index 0 names no field: pass elementId (an @bN id from browser_observe) or selector. "
+                "setValue at step index 0 names no field: pass elementId, selector, match, or x and y. "
                     + "Nothing ran. To type into the focused field, use type.",
                 "\(step)"
             )
         }
     }
 
-    func testTheMessageNamesTheStepAndMatch() throws {
-        let steps = [
-            ActionStep(action: .click, elementId: "@b3"),
-            ActionStep(action: .setValue, text: "x", match: ElementMatch(role: "textbox"))
-        ]
-        let message = try XCTUnwrap(BrowserStepValidation.targetlessSetValueMessage(in: steps))
-        XCTAssertTrue(message.hasPrefix("setValue at step index 1 names no field (match works only in native act):"), message)
+    func testSetValueAcceptsSemanticMatchButNotEmptyOrIndexOnly() throws {
+        let prefix = ActionStep(action: .click, elementId: "@b3")
+        let semantic = ActionStep(action: .setValue, text: "x", match: ElementMatch(role: "textbox"))
+        XCTAssertNil(BrowserStepValidation.targetlessSetValueMessage(in: [prefix, semantic]))
+
+        for match in [ElementMatch(), ElementMatch(index: 2), ElementMatch(title: "  ", index: 2)] {
+            let step = ActionStep(action: .setValue, text: "x", match: match)
+            let message = try XCTUnwrap(BrowserStepValidation.targetlessSetValueMessage(in: [prefix, step]))
+            XCTAssertTrue(message.hasPrefix("setValue at step index 1 names no field:"), message)
+        }
+    }
+
+    func testHumanWaitRequiresNonblankReason() {
+        XCTAssertNotNil(BrowserStepValidation.invalidStepMessage(in: [ActionStep(action: .waitForHuman, text: "  ")]))
+        XCTAssertNil(BrowserStepValidation.invalidStepMessage(in: [ActionStep(action: .waitForHuman, text: "Confirm the form")]))
     }
 
     func testSetValueWithAFieldOrPointPasses() {

@@ -38,6 +38,10 @@ extension RPCRequest {
         if let openPrompt = browserOpen?.dialogPromptText {
             secrets.append(openPrompt)
         }
+        secrets.append(contentsOf: [humanHandoff?.reason, humanHandoff?.expectText, humanHandoff?.expectUrl].compactMap { $0 })
+        for step in steps where step.action == .waitForHuman {
+            secrets.append(contentsOf: [step.text, step.expectText, step.expectUrl].compactMap { $0 })
+        }
         return secrets
     }
 }
@@ -78,6 +82,8 @@ public enum AuditRedactor {
         case .type, .setValue:
             let text = step.text ?? ""
             return recordText ? "\(name) \"\(recorded(text))\"" : "\(name) (\(lengthLabel(text)))"
+        case .waitForHuman:
+            return "waitForHuman (human input)"
         case .pressKey:
             return "\(name) \(keyLabel(step, recordText: recordText))"
         case .openURL, .navigate:
@@ -290,7 +296,11 @@ public enum AuditRedactor {
     ]
 
     /// Every URL in the text, without credentials or secret-looking query values.
-    static func redactURLs(in text: String) -> String {
+    public static func sanitizeConsoleText(_ text: String) -> String {
+        scrubSensitivePatterns(in: redactURLs(in: text))
+    }
+
+    public static func redactURLs(in text: String) -> String {
         let ns = text as NSString
         let matches = urlPattern.matches(in: text, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return text }
@@ -304,8 +314,9 @@ public enum AuditRedactor {
     }
 
     /// The URL without `user:password@` and with the values of secret-looking query items and fragments replaced.
-    static func redactURL(_ raw: String) -> String {
-        guard var components = URLComponents(string: raw), components.scheme != nil else {
+    public static func redactURL(_ raw: String) -> String {
+        guard var components = URLComponents(string: raw),
+              components.scheme != nil || raw.hasPrefix("//") else {
             return stripCredentialsByHand(raw)
         }
         var changed = false
@@ -316,7 +327,8 @@ public enum AuditRedactor {
         }
         if let items = components.percentEncodedQueryItems, !items.isEmpty {
             let cleaned = items.map { item -> URLQueryItem in
-                guard isSensitiveKey(item.name), let value = item.value, !value.isEmpty else { return item }
+                guard isSensitiveKey(item.name.removingPercentEncoding ?? item.name),
+                      let value = item.value, !value.isEmpty else { return item }
                 return URLQueryItem(name: item.name, value: "***")
             }
             if cleaned != items {
@@ -324,7 +336,7 @@ public enum AuditRedactor {
                 changed = true
             }
         }
-        if let fragment = components.percentEncodedFragment, fragment.contains("="), isSensitiveKey(fragment) {
+        if let fragment = components.fragment, fragment.contains("="), isSensitiveKey(fragment) {
             components.percentEncodedFragment = "***"
             changed = true
         }

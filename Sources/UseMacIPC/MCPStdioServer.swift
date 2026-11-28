@@ -299,15 +299,19 @@ public final class MCPStdioServer: @unchecked Sendable {
     }
 
     private func optionalElementFilter(_ arguments: [String: JSONValue], key: String = "filter") throws -> ElementFilter? {
+        try optionalObject(ElementFilter.self, arguments, key: key)
+    }
+
+    private func optionalObject<Value: Decodable>(_ type: Value.Type, _ arguments: [String: JSONValue], key: String) throws -> Value? {
         guard let value = arguments[key], !value.isNull else { return nil }
         guard value.objectValue != nil else {
             throw ArgumentValidationError(message: "Invalid type for argument '\(key)': expected object")
         }
         do {
             let data = try JSONEncoder().encode(value)
-            return try JSONDecoder().decode(ElementFilter.self, from: data)
+            return try JSONDecoder().decode(type, from: data)
         } catch {
-            throw ArgumentValidationError(message: "Invalid '\(key)' argument: \(error.localizedDescription)")
+            throw ArgumentValidationError(message: "Invalid '\(key)' argument\(Self.describeDecodingError(error))")
         }
     }
 
@@ -607,6 +611,10 @@ public final class MCPStdioServer: @unchecked Sendable {
                 let tabId = try optionalInt(arguments, key: "tabId")
                 let profile = try optionalString(arguments, key: "profile")
                 let readOnly = try optionalBool(arguments, key: "readOnly")
+                let emulation = try optionalObject(BrowserEmulationParams.self, arguments, key: "emulation")
+                if emulation != nil && (app != nil || window != nil) {
+                    throw ArgumentValidationError(message: "emulation is only supported on Chrome tabs, not native apps.")
+                }
                 if app != nil && (tabId != nil || profile != nil) {
                     throw ArgumentValidationError(message: "Cannot combine native 'app' with Chrome 'tabId'/'profile' in usemac_act")
                 }
@@ -641,7 +649,7 @@ public final class MCPStdioServer: @unchecked Sendable {
                         || (step.fields?.contains(where: { $0.selector != nil || $0.elementId?.hasPrefix("@b") == true }) ?? false)
                 }
                 let hasDialogHint = dialogAction != nil || dialogPromptText != nil
-                let isBrowser = tabId != nil || profile != nil || readOnly != nil
+                let isBrowser = tabId != nil || profile != nil || readOnly != nil || emulation != nil
                     || (!hasNativeHint && (hasBrowserStepHint || hasDialogHint))
                 if isBrowser {
                     let params = BrowserActParams(
@@ -661,7 +669,8 @@ public final class MCPStdioServer: @unchecked Sendable {
                         diffCrop: diffCrop,
                         waitForLeaseMs: waitForLeaseMs,
                         dialogAction: dialogAction,
-                        dialogPromptText: dialogPromptText
+                        dialogPromptText: dialogPromptText,
+                        emulation: emulation
                     )
                     rpcRequest = RPCRequest(method: .browserAct, browserAct: params)
                 } else {
@@ -720,13 +729,15 @@ public final class MCPStdioServer: @unchecked Sendable {
                     observationMode: try optionalObservationMode(arguments),
                     waitForLeaseMs: try optionalInt(arguments, key: "waitForLeaseMs"),
                     dialogAction: dialogAction,
-                    dialogPromptText: try optionalString(arguments, key: "dialogPromptText")
+                    dialogPromptText: try optionalString(arguments, key: "dialogPromptText"),
+                    emulation: try optionalObject(BrowserEmulationParams.self, arguments, key: "emulation")
                 )
                 rpcRequest = RPCRequest(method: .browserOpen, browserOpen: params)
 
             case "usemac_browser_extract":
                 let profile = try optionalString(arguments, key: "profile")
                 let rawMode = try optionalString(arguments, key: "mode")
+                let emulation = try optionalObject(BrowserEmulationParams.self, arguments, key: "emulation")
                 if rawMode?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "downloads",
                    arguments["urls"] != nil {
                     return toolResultResponse(
@@ -755,10 +766,14 @@ public final class MCPStdioServer: @unchecked Sendable {
                         extractMode: extractMode,
                         maxElements: try optionalPositiveInt(arguments, key: "maxElements"),
                         autoDismissOverlays: try optionalBool(arguments, key: "autoDismissOverlays"),
-                        closeAfter: try optionalBool(arguments, key: "closeAfter")
+                        closeAfter: try optionalBool(arguments, key: "closeAfter"),
+                        emulation: emulation
                     )
                     rpcRequest = RPCRequest(method: .browserBatch, browserBatch: params)
                 } else {
+                    if emulation != nil {
+                        throw ArgumentValidationError(message: "emulation requires a browser batch with urls in usemac_browser_extract.")
+                    }
                     let params = BrowserExtractParams(
                         profile: profile,
                         tabId: try optionalInt(arguments, key: "tabId"),
@@ -769,7 +784,8 @@ public final class MCPStdioServer: @unchecked Sendable {
                         maxChars: try optionalInt(arguments, key: "maxChars") ?? 16000,
                         urlFilter: try optionalString(arguments, key: "urlFilter"),
                         scanVertical: try optionalBool(arguments, key: "scanVertical"),
-                        frameIndex: try optionalInt(arguments, key: "frameIndex")
+                        frameIndex: try optionalInt(arguments, key: "frameIndex"),
+                        level: try optionalString(arguments, key: "level")
                     )
                     rpcRequest = RPCRequest(method: .browserExtract, browserExtract: params)
                 }
@@ -972,6 +988,36 @@ public final class MCPStdioServer: @unchecked Sendable {
                     let elementId = try requiredNonEmptyString(arguments, key: "elementId", toolName: "usemac_session")
                     let durationMs = try optionalInt(arguments, key: "durationMs")
                     rpcRequest = RPCRequest(method: .highlight, elementId: elementId, durationMs: durationMs)
+                case "human_handoff":
+                    let handoffId = try optionalString(arguments, key: "handoffId")
+                    let operation: HumanHandoffAction
+                    if let raw = try optionalString(arguments, key: "operation") {
+                        guard let parsed = HumanHandoffAction(rawValue: raw) else {
+                            throw ArgumentValidationError(message: "Invalid value for argument 'operation': expected one of start, await, status, cancel")
+                        }
+                        operation = parsed
+                    } else {
+                        operation = handoffId == nil ? .start : .await
+                    }
+                    let maxSlice = HumanHandoffTiming.mcpWaitSliceMs
+                    let params = HumanHandoffParams(
+                        operation: operation,
+                        handoffId: handoffId,
+                        reason: try optionalString(arguments, key: "summary") ?? optionalString(arguments, key: "reason"),
+                        title: try optionalString(arguments, key: "title"),
+                        app: try optionalString(arguments, key: "app"),
+                        window: try optionalString(arguments, key: "window"),
+                        profile: try optionalString(arguments, key: "profile"),
+                        tabId: try optionalInt(arguments, key: "tabId"),
+                        expectUrl: try optionalString(arguments, key: "expectUrl"),
+                        expectText: try optionalString(arguments, key: "expectText"),
+                        expectTitle: try optionalString(arguments, key: "expectTitle"),
+                        selector: try optionalString(arguments, key: "selector"),
+                        match: try optionalObject(ElementMatch.self, arguments, key: "match"),
+                        timeoutMs: try optionalInt(arguments, key: "timeoutMs"),
+                        waitSliceMs: min(try optionalInt(arguments, key: "waitSliceMs") ?? maxSlice, maxSlice)
+                    )
+                    rpcRequest = RPCRequest(method: .humanHandoff, humanHandoff: params)
                 case "report_prepare":
                     let params = ReportPrepareParams(
                         summary: try requiredNonEmptyString(arguments, key: "summary", toolName: "usemac_session"),
@@ -980,7 +1026,7 @@ public final class MCPStdioServer: @unchecked Sendable {
                     )
                     rpcRequest = RPCRequest(method: .reportPrepare, reportPrepare: params)
                 default:
-                    throw ArgumentValidationError(message: "Invalid value for argument 'action': expected one of status, task_start, task_complete, highlight, report_prepare")
+                    throw ArgumentValidationError(message: "Invalid value for argument 'action': expected one of status, task_start, task_complete, highlight, report_prepare, human_handoff")
                 }
 
             // MARK: Backwards-compatible legacy tool aliases
@@ -1060,7 +1106,8 @@ public final class MCPStdioServer: @unchecked Sendable {
                     diffCrop: try optionalBool(arguments, key: "diffCrop"),
                     waitForLeaseMs: try optionalInt(arguments, key: "waitForLeaseMs"),
                     dialogAction: dialogAction,
-                    dialogPromptText: try optionalString(arguments, key: "dialogPromptText")
+                    dialogPromptText: try optionalString(arguments, key: "dialogPromptText"),
+                    emulation: try optionalObject(BrowserEmulationParams.self, arguments, key: "emulation")
                 )
                 rpcRequest = RPCRequest(method: .browserAct, browserAct: params)
 
@@ -1136,7 +1183,14 @@ public final class MCPStdioServer: @unchecked Sendable {
             )
         }
 
-        let requestTimeout = requestTimeoutOverrideMs ?? (timeoutMs(for: rpcRequest.method) + rpcRequest.effectiveWaitForLeaseMs)
+        let steps = rpcRequest.act?.steps ?? rpcRequest.browserAct?.steps ?? rpcRequest.browserOpen?.steps ?? []
+        let hasHandoffStep = steps.contains { $0.action == .waitForHuman }
+        if hasHandoffStep || rpcRequest.method == .skillRun {
+            // Only the daemon knows the saved skill's steps. It ignores this envelope for ordinary runs.
+            rpcRequest.humanHandoff = HumanHandoffParams(waitSliceMs: HumanHandoffTiming.mcpWaitSliceMs)
+        }
+        let requestTimeout = requestTimeoutOverrideMs
+            ?? (timeoutMs(for: rpcRequest.method, hasHandoffStep: hasHandoffStep) + rpcRequest.effectiveWaitForLeaseMs)
         let rpcResponse: RPCResponse
         do {
             rpcResponse = try await dispatch(rpcRequest, timeoutMs: requestTimeout)
@@ -1170,9 +1224,12 @@ public final class MCPStdioServer: @unchecked Sendable {
             if let hint = rpcResponse.error?.hint ?? UseMacErrorGuide.hint(for: code) {
                 text += "\nNext: \(hint)"
             }
+            let handoffBlocks = rpcResponse.humanHandoff == nil ? [] : formatSuccessBlocks(
+                request: rpcRequest, response: rpcResponse, returnImageContent: returnImageContent
+            )
             return toolResultResponse(
                 id: request.id,
-                blocks: [.text(text)],
+                blocks: [.text(text)] + handoffBlocks,
                 isError: true
             )
         }
@@ -1185,10 +1242,15 @@ public final class MCPStdioServer: @unchecked Sendable {
         return toolResultResponse(id: request.id, blocks: blocks, isError: false)
     }
 
-    private func timeoutMs(for method: RPCMethod) -> Int {
+    private func timeoutMs(for method: RPCMethod, hasHandoffStep: Bool) -> Int {
         // A sensitive step can wait for the user's answer in Ask mode before it runs.
         let approvalAllowance = ApprovalTiming.clientAllowanceMs(for: method)
+        let handoffSocketMs = HumanHandoffTiming.mcpWaitSliceMs + HumanHandoffTiming.mcpSliceSocketMarginMs
         switch method {
+        case .humanHandoff:
+            return handoffSocketMs
+        case .browserOpen where hasHandoffStep:
+            return handoffSocketMs + approvalAllowance
         case .act, .browserAct:
             return 60_000 + approvalAllowance
         case .skillRun:

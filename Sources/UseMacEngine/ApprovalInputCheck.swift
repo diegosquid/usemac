@@ -25,6 +25,30 @@ public enum ApprovalInputCheck {
         }
     }
 
+    public struct PhysicalClickContext: Equatable, Sendable {
+        public var promptId: String
+        public var generation: UInt64
+        public var buttonId: String
+        public var frame: CGRect
+
+        public init(promptId: String, generation: UInt64, buttonId: String, frame: CGRect) {
+            self.promptId = promptId
+            self.generation = generation
+            self.buttonId = buttonId
+            self.frame = frame
+        }
+    }
+
+    public struct BoundPhysicalClick: Equatable, Sendable {
+        public let click: PhysicalClick
+        public let context: PhysicalClickContext
+
+        fileprivate init(click: PhysicalClick, context: PhysicalClickContext) {
+            self.click = click
+            self.context = context
+        }
+    }
+
     /// A button needs the prompt to be on screen this long before a press counts, so a click the user meant for
     /// whatever was under the pointer when the prompt appeared never answers it.
     public static let armingDelaySeconds: TimeInterval = 0.75
@@ -61,6 +85,36 @@ public enum ApprovalInputCheck {
         guard let downPid = sourcePid(of: down), let upPid = sourcePid(of: up),
               isPhysicalSource(pid: downPid), isPhysicalSource(pid: upPid) else { return nil }
         return verifyTiming(sourcePid: downPid, downTime: downTime, upTime: upTime, armedAt: armedAt)
+    }
+
+    /// The same button on the same visible prompt must receive both halves of the click.
+    public static func verifyBoundClick(
+        down: CGEvent?,
+        up: CGEvent?,
+        downTime: TimeInterval,
+        upTime: TimeInterval,
+        armedAt: TimeInterval,
+        downContext: PhysicalClickContext,
+        upContext: PhysicalClickContext
+    ) -> BoundPhysicalClick? {
+        guard downContext == upContext,
+              let click = verifyClick(down: down, up: up, downTime: downTime, upTime: upTime, armedAt: armedAt)
+        else { return nil }
+        return BoundPhysicalClick(click: click, context: downContext)
+    }
+
+    static func verifyBoundTiming(
+        sourcePid: Int64,
+        downTime: TimeInterval,
+        upTime: TimeInterval,
+        armedAt: TimeInterval,
+        downContext: PhysicalClickContext,
+        upContext: PhysicalClickContext
+    ) -> BoundPhysicalClick? {
+        guard downContext == upContext, isPhysicalSource(pid: sourcePid),
+              let click = verifyTiming(sourcePid: sourcePid, downTime: downTime, upTime: upTime, armedAt: armedAt)
+        else { return nil }
+        return BoundPhysicalClick(click: click, context: downContext)
     }
 
     static func verifyTiming(sourcePid: Int64, downTime: TimeInterval, upTime: TimeInterval, armedAt: TimeInterval) -> PhysicalClick? {

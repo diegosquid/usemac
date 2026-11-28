@@ -227,6 +227,37 @@ extension ChromeExtensionBridge {
         return rules.mode != .allow || urls.contains { TargetRules.sanitizeDownloadURL($0) != nil }
     }
 
+    static func filteredBatchConsole(_ lines: [String]?, pageURL: String?, rules: TargetRules) -> [String]? {
+        // The batch wire format carries strings, not per-frame provenance. With site rules active we cannot
+        // prove that a line did not originate in a blocked iframe. Console extract carries that provenance.
+        guard !rules.blocksBrowser, !rules.hasSiteRules, !rules.blocksURL(pageURL) else { return nil }
+        return lines?.map(AuditRedactor.sanitizeConsoleText)
+    }
+
+    static func filteredConsoleResult(_ result: BrowserExtractResult, rules: TargetRules) -> BrowserExtractResult {
+        let payload = result.jsonResult.flatMap {
+            try? JSONDecoder().decode(BrowserConsoleExtractPayload.self, from: Data($0.utf8))
+        }
+        let entries = (payload?.entries ?? []).compactMap { entry -> BrowserConsoleEntry? in
+            let sources = [entry.frameOrigin, entry.url].compactMap { $0 }.filter { !$0.isEmpty }
+            guard !rules.blocksBrowser, !sources.contains(where: rules.blocksURL),
+                  !rules.hasSiteRules || (entry.frameOrigin.map { TargetRules.host(ofURL: $0) != nil } == true
+                    && sources.allSatisfy { TargetRules.host(ofURL: $0) != nil }) else { return nil }
+            var clean = entry
+            clean.text = AuditRedactor.sanitizeConsoleText(entry.text)
+            clean.url = entry.url.map(AuditRedactor.sanitizeConsoleText)
+            clean.stack = entry.stack.map(AuditRedactor.sanitizeConsoleText)
+            clean.frameOrigin = entry.frameOrigin.map(AuditRedactor.sanitizeConsoleText)
+            return clean
+        }
+        let filtered = BrowserConsoleExtractPayload(entries: entries, droppedCount: payload?.droppedCount ?? 0,
+                                                    repeatedCount: payload?.repeatedCount ?? 0)
+        var safe = BrowserExtractResult(mode: "console", tabId: result.tabId, url: result.url, title: result.title,
+                                        latencyMs: result.latencyMs, rowCount: entries.count)
+        safe.jsonResult = (try? JSONEncoder().encode(filtered)).map { String(decoding: $0, as: UTF8.self) }
+        return safe
+    }
+
     /// True when a stream frame (or cached frame) shows a page the rules block.
     static func targetRulesBlockFrame(url: String?) -> Bool {
         let rules = TargetRulesStore.shared.rules

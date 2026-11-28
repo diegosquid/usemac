@@ -48,6 +48,7 @@ public enum ActivityCaption {
         }
 
         switch step.action {
+        case .waitForHuman: return "Wait for human input"
         case .click: return couldnt("click")
         case .doubleClick: return couldnt("double-click")
         case .rightClick: return couldnt("right-click")

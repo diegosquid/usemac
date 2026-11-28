@@ -43,7 +43,7 @@ let tabIndicatorHeartbeat = null;
 // self-contained: it is sent as source text. Returns { mounted, shown, pill: {x, y, width, height} | null }.
 function usemacTabIndicatorPage(cmd) {
   const KEY = "__usemacTabIndicator";
-  const VERSION = 3;
+  const VERSION = 4;
   let ctl = globalThis[KEY];
   if (!ctl || ctl.version !== VERSION) {
     if (ctl && typeof ctl.destroy === "function") {
@@ -86,13 +86,20 @@ function usemacTabIndicatorPage(cmd) {
         pointer-events: auto; user-select: none; -webkit-user-select: none; cursor: default; }
       .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #fff; }
       .text { overflow: hidden; text-overflow: ellipsis; }
-      .stop, .resume { all: unset; flex: none; box-sizing: border-box; height: 22px; padding: 0 10px; border-radius: 11px;
+      .stop, .resume, .human-step { all: unset; flex: none; box-sizing: border-box; height: 22px; padding: 0 10px; border-radius: 11px;
         background: #fff; color: #174ea6; cursor: pointer;
         font: 600 12px/22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
       .stop:hover { background: #e8f0fe; }
-      .stop[hidden], .resume[hidden] { display: none; }
+      .stop[hidden], .resume[hidden], .human-step[hidden] { display: none; }
       .frame.user_paused .edge { background: #d97706; box-shadow: 0 0 14px 4px rgba(217, 119, 6, 0.35); }
       .frame.user_paused .pill { background: #b45309; }
+      .frame.human_handoff .edge { background: #D97706; box-shadow: 0 0 14px 4px rgba(217, 119, 6, 0.35); }
+      .frame.human_handoff .pill, .frame.recording .pill {
+        width: max-content; max-width: calc(100vw - 24px); height: auto; min-height: 30px;
+        flex-wrap: wrap; padding: 4px 8px; white-space: normal; line-height: 1.2; }
+      .frame.human_handoff .pill { background: #92400e; }
+      .frame.recording .edge, .frame.recording .pill { background: #a21caf; }
+      .human-step { color: #86198f; }
       .resume { color: #92400e; }
       .resume:hover { background: #fef3c7; }
       .frame.stopped .edge { background: #80868b; box-shadow: none; }
@@ -108,6 +115,7 @@ function usemacTabIndicatorPage(cmd) {
     let textEl = null;
     let stopEl = null;
     let resumeEl = null;
+    let humanStepEl = null;
     let observer = null;
     let leaseTimer = null;
     let leaseFlip = false;
@@ -152,9 +160,15 @@ function usemacTabIndicatorPage(cmd) {
       resumeEl.setAttribute("type", "button");
       resumeEl.setAttribute("tabindex", "-1");
       resumeEl.textContent = "Resume";
+      humanStepEl = doc.createElement("button");
+      humanStepEl.className = "human-step";
+      humanStepEl.setAttribute("type", "button");
+      humanStepEl.setAttribute("tabindex", "-1");
+      humanStepEl.textContent = "Add Human Step";
       pillEl.appendChild(dot);
       pillEl.appendChild(textEl);
       pillEl.appendChild(resumeEl);
+      pillEl.appendChild(humanStepEl);
       pillEl.appendChild(stopEl);
       frameEl.appendChild(pillEl);
       shadow.appendChild(style);
@@ -173,10 +187,12 @@ function usemacTabIndicatorPage(cmd) {
       // A real pointer click only: not a script (isTrusted), not a keyboard or accessibility press (detail 0).
       if (!event.isTrusted || !(event.detail >= 1)) return;
       if (inert || captureHidden || !shown) return;
-      if (event.target === stopEl && (mode === "active" || mode === "user_paused")) {
+      if (event.target === stopEl && mode !== "stopped") {
         reportAction("stop");
       } else if (event.target === resumeEl && mode === "user_paused") {
         reportAction("resume");
+      } else if (event.target === humanStepEl && mode === "recording") {
+        reportAction("add_human_step");
       }
     }
 
@@ -275,10 +291,13 @@ function usemacTabIndicatorPage(cmd) {
       if (frameEl.className !== frameClass) frameEl.className = frameClass;
       let text = step ? "UseMac is controlling this tab · " + step : "UseMac is controlling this tab";
       if (mode === "stopped") text = "Stopped";
+      if (mode === "human_handoff") text = "Your turn · Click Continue in UseMac";
+      if (mode === "recording") text = "Recording skill";
       if (mode === "user_paused") text = "You're using this tab, agent paused";
       if (textEl.textContent !== text) textEl.textContent = text;
       stopEl.toggleAttribute("hidden", mode === "stopped");
       resumeEl.toggleAttribute("hidden", mode !== "user_paused");
+      humanStepEl.toggleAttribute("hidden", mode !== "recording");
     }
 
     // Restarting the CSS lease animation means switching between two identical keyframes (no reflow needed).
@@ -334,9 +353,10 @@ function usemacTabIndicatorPage(cmd) {
         case "render":
           token = String(command.token || "");
           binding = String(command.binding || "");
-          mode = command.mode === "stopped" || command.mode === "user_paused" ? command.mode : "active";
+          mode = ["stopped", "user_paused", "human_handoff", "recording"].includes(command.mode) ? command.mode : "active";
           step = String(command.step || "").slice(0, 80);
           shown = Boolean(command.show);
+          if (command.inert !== undefined) inert = Boolean(command.inert);
           wanted = true;
           mount();
           paint();
@@ -371,7 +391,7 @@ function usemacTabIndicatorPage(cmd) {
 const TAB_INDICATOR_PAGE_SOURCE = usemacTabIndicatorPage.toString();
 // Tiny dispatcher used once TAB_INDICATOR_PAGE_SOURCE has bootstrapped __usemacTabIndicator in a contextId.
 const TAB_INDICATOR_FAST_CALL_SOURCE =
-  "function(cmd){const c=globalThis.__usemacTabIndicator;return c&&c.version===3?c.apply(cmd||{}):{__usemacUnbootstrapped:true};}";
+  "function(cmd){const c=globalThis.__usemacTabIndicator;return c&&c.version===4?c.apply(cmd||{}):{__usemacUnbootstrapped:true};}";
 
 // --- Extension side -------------------------------------------------------------------------------------------------
 
@@ -383,6 +403,8 @@ function tabIndicatorState(session) {
       controlled: false, // an agent command used this tab since its control last ended
       stopped: false, // the kill switch or Pause stopped the agent: "Stopped" for a few seconds
       userPaused: false,
+      humanHandoff: false,
+      recording: false,
       userPausedWaiters: [],
       agentPointerDepth: 0,
       suppressPointerUntil: 0,
@@ -479,7 +501,7 @@ async function waitIfTabUserPaused(tabId, cancelToken) {
       if (index !== -1) ind.userPausedWaiters.splice(index, 1);
     }
   }
-  if (isCancelled(tabId, cancelToken)) throw CANCELLED_ERROR;
+  if (state.tabSessions.get(tabId)?.privateHandoff || isCancelled(tabId, cancelToken)) throw CANCELLED_ERROR;
 }
 
 function clearTabIndicatorTimers(ind) {
@@ -523,6 +545,36 @@ function noteTabIndicatorStep(tabId, label) {
 // Daemon -> extension `tab_control` (docs/BRIDGE-PROTOCOL.md): "stopped" when the kill switch or Pause stops the
 // agent, "ended" when a task completes (keepTabIds: tabs other running tasks still own).
 function handleTabControlMessage(msg) {
+  if ((msg?.state === "human_handoff" || msg?.state === "handoff_ended") && Number.isInteger(msg.tabId)) {
+    const tabId = msg.tabId;
+    const session = msg.state === "human_handoff" ? getOrCreateTabSession(tabId) : state.tabSessions.get(tabId);
+    if (!session) return;
+    const ind = tabIndicatorState(session);
+    const entering = msg.state === "human_handoff";
+    if (entering && !session.privateHandoff) {
+      state.tabCancelGeneration.set(tabId, getTabCancelGen(tabId) + 1);
+      session.networkPending.clear();
+    }
+    session.privateHandoff = entering;
+    session.handoffEpoch += 1;
+    ind.humanHandoff = entering;
+    ind.controlled = true;
+    ind.stopped = false;
+    ind.step = null;
+    clearTabIndicatorTimers(ind);
+    ind.inert = false;
+    clearTabIndicatorUserPause(ind, entering);
+    if (entering) {
+      clearIdleTimer(session);
+      clearCapturedConsole(session);
+      revokeRecorder(tabId, "human_handoff");
+    } else {
+      session.handoffEndedAt = Date.now();
+      resetIdleTimer(tabId);
+    }
+    scheduleTabIndicatorRender(tabId);
+    return;
+  }
   if (msg?.state === "stopped") {
     for (const [tabId, session] of state.tabSessions) {
       const ind = session.tabIndicator;
@@ -544,9 +596,19 @@ function handleTabControlMessage(msg) {
   }
   if (msg?.state === "ended") {
     const keep = new Set((Array.isArray(msg.keepTabIds) ? msg.keepTabIds : []).map(Number));
+    clearEndedTabEmulations(keep).catch(() => {});
     for (const [tabId, session] of state.tabSessions) {
+      if (keep.has(tabId)) continue;
       const ind = session.tabIndicator;
-      if (!ind || keep.has(tabId) || (!ind.controlled && !ind.stopped)) continue;
+      revokeRecorder(tabId, "ended");
+      if (session.privateHandoff) {
+        session.privateHandoff = false;
+        session.handoffEndedAt = Date.now();
+        session.handoffEpoch += 1;
+        resetIdleTimer(tabId);
+      }
+      if (ind) ind.humanHandoff = false;
+      if (!ind || (!ind.controlled && !ind.stopped)) continue;
       ind.controlled = false;
       ind.stopped = false;
       cancelTabIndicatorUserPause(tabId, ind);
@@ -575,7 +637,7 @@ function scheduleTabIndicatorRender(tabId) {
 function refreshTabIndicators() {
   for (const [tabId, session] of state.tabSessions) {
     const ind = session.tabIndicator;
-    if (session.attached && ind && (ind.controlled || ind.stopped || ind.mounted)) {
+    if (session.attached && ind && (ind.controlled || ind.stopped || ind.recording || ind.mounted)) {
       scheduleTabIndicatorRender(tabId);
     }
   }
@@ -585,7 +647,7 @@ async function renderTabIndicatorNow(tabId, session) {
   const current = () => state.tabSessions.get(tabId) === session && session.attached;
   if (!current()) return;
   const ind = tabIndicatorState(session);
-  const wanted = ind.controlled || ind.stopped;
+  const wanted = ind.controlled || ind.stopped || ind.recording;
   const visible = wanted ? await isTabVisibleToUser(tabId) : false;
   if (!current()) return;
   if (!wanted) {
@@ -601,11 +663,13 @@ async function renderTabIndicatorNow(tabId, session) {
     const result = await callTabIndicatorPage(tabId, session, {
       op: "render",
       show: visible,
-      mode: ind.stopped ? "stopped" : ind.userPaused ? "user_paused" : "active",
+      mode: ind.stopped ? "stopped" : ind.humanHandoff ? "human_handoff"
+        : ind.recording ? "recording" : ind.userPaused ? "user_paused" : "active",
       step: ind.stopped ? "" : ind.step || "",
       lease: ind.stopped ? TAB_INDICATOR_TIMING.stoppedLingerMs : TAB_INDICATOR_TIMING.leaseMs,
       binding: TAB_INDICATOR_BINDING,
-      token: ind.token
+      token: ind.token,
+      inert: ind.inert
     });
     applyTabIndicatorReport(ind, result);
   }
@@ -649,13 +713,14 @@ function updateTabIndicatorHeartbeat() {
 }
 
 // CDP for the indicator bypasses sendCDP (and its pointer hook), and never waits long on a stuck page.
-async function tabIndicatorCDP(tabId, method, params) {
+async function tabIndicatorCDP(tabId, method, params, sessionId = null) {
   let timer = null;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error("Tab indicator CDP timeout")), TAB_INDICATOR_TIMING.cdpTimeoutMs);
   });
   try {
-    return await Promise.race([chrome.debugger.sendCommand({ tabId }, method, params), timeout]);
+    const target = sessionId ? { tabId, sessionId } : { tabId };
+    return await Promise.race([chrome.debugger.sendCommand(target, method, params), timeout]);
   } finally {
     clearTimeout(timer);
   }
@@ -830,9 +895,9 @@ function handleTabIndicatorBinding(tabId, session, params) {
     payload = JSON.parse(params.payload);
   } catch (_) {}
   if (!payload || payload.token !== ind.token) return;
-  if (!ind.controlled || ind.stopped || !ind.shown) return;
+  if ((!ind.controlled && !ind.recording) || ind.stopped || !ind.shown) return;
   if (payload.action === "user_input") {
-    if (ind.userPaused) return;
+    if (ind.humanHandoff || ind.recording || ind.userPaused) return;
     const { eventType } = payload;
     const now = Date.now();
     if (eventType === "pointerdown" || eventType === "mousedown") {
@@ -846,9 +911,15 @@ function handleTabIndicatorBinding(tabId, session, params) {
     scheduleTabIndicatorRender(tabId);
   } else if (ind.inert) {
     return;
+  } else if (payload.action === "add_human_step") {
+    if (ind.recording) recordHumanStep(tabId);
   } else if (payload.action === "resume") {
     resumeTabIndicatorUserPause(tabId);
   } else if (payload.action === "stop" || payload.action == null) {
+    if (ind.recording) {
+      revokeRecorder(tabId, "stopped_by_user");
+      return;
+    }
     sendWS({ type: "stop_requested", tabId });
     // Cancel the waiting batch and keep queued work paused until the daemon acknowledges Stop.
     for (const finish of ind.userPausedWaiters.splice(0)) finish(true);

@@ -25,7 +25,7 @@ extension AppState {
     /// Takes a one-shot still of a native card's window when the live stream does not cover it (it is not in front)
     /// or it has no picture yet.
     func refreshCardStillIfNeeded(cardId: String) {
-        guard let card = hudDeck.first(where: { $0.id == cardId }), !card.isBrowser,
+        guard !isHandoffPreviewPrivate, let card = hudDeck.first(where: { $0.id == cardId }), !card.isBrowser,
               let app = card.appDescriptor, app.pid > 0 else { return }
         let now = Date()
         guard PreviewCardLifecycle.wantsStill(
@@ -34,12 +34,16 @@ extension AppState {
             isFront: hudDeck.first?.id == cardId,
             hasPreview: card.previewImage != nil,
             lastAttempt: deckHygiene.stillAttempts[cardId],
-            now: now
+            now: now,
+            isWaitingForHuman: card.isWaitingForHuman
         ) else { return }
         deckHygiene.stillAttempts[cardId] = now
+        let privacyBoundary = previewPrivacyBoundary
         Task { @MainActor [weak self] in
-            guard let self, let shot = await self.engine.captureWindowPreview(for: app) else { return }
-            guard let idx = self.hudDeck.firstIndex(where: { $0.id == cardId }), !self.hudDeck[idx].isBrowser else { return }
+            guard let self, !self.isHandoffPreviewPrivate, let shot = await self.engine.captureWindowPreview(for: app) else { return }
+            guard privacyBoundary == self.previewPrivacyBoundary, !self.isHandoffPreviewPrivate,
+                  let idx = self.hudDeck.firstIndex(where: { $0.id == cardId }),
+                  !self.hudDeck[idx].isBrowser, !self.hudDeck[idx].isWaitingForHuman else { return }
             // The front card's live stream frames are newer than this still.
             if idx == 0 && self.hudDeck[idx].previewImage != nil { return }
             self.hudDeck[idx].previewImage = shot.image
@@ -55,7 +59,7 @@ extension AppState {
     /// When the live stream goes idle (the front card's window could not be found or captured right now), the stage
     /// keeps that card's still instead of an empty spinner.
     func showFrontCardStillIfStreamIdle() {
-        guard let front = hudDeck.first, let cgImage = front.previewImage else { return }
+        guard !isHandoffPreviewPrivate, let front = hudDeck.first, let cgImage = front.previewImage else { return }
         let isChromium = front.appDescriptor.map(Self.isChromium) ?? false
         guard PreviewCardLifecycle.stageKeepsStill(
             frontIsBrowser: front.isBrowser,
@@ -92,6 +96,7 @@ extension AppState {
 
     /// Applies PreviewCardLifecycle.sweep to every card.
     func sweepDeck(now: Date = Date()) {
+        guard !isHandoffPreviewPrivate else { return }
         var removedIds: Set<String> = []
         var settledIds: Set<String> = []
         for (index, card) in hudDeck.enumerated() {
@@ -110,7 +115,8 @@ extension AppState {
                     appRunning: appRunning,
                     lastActivity: card.lastActivityDate,
                     hasExplicitTask: card.taskId != nil,
-                    isPinned: isHUDManuallyPinned
+                    isPinned: isHUDManuallyPinned,
+                    isWaitingForHuman: card.isWaitingForHuman
                 ),
                 now: now
             )

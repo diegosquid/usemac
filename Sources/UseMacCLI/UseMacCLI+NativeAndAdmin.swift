@@ -513,10 +513,104 @@ extension UseMacCLI {
         return try await sendBatchAction(batch, options: options)
     }
 
+    static func handleWaitHuman(args: [String], options: GlobalOptions) async throws -> Int32 {
+        let parsed = try parseAppAndExtras(
+            args: args,
+            valueFlags: ["--app", "--tab", "--profile", "--window", "--title", "--expect-url", "--expect-text",
+                         "--expect-title", "--selector", "--timeout-ms", "--handoff-id"],
+            boolFlags: ["--status", "--cancel"]
+        )
+        let values = parsed.values
+        let handoffId = values["--handoff-id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let status = parsed.flags.contains("--status")
+        let cancel = parsed.flags.contains("--cancel")
+        guard !(status && cancel) else { throw CLIError.usage("Use either --status or --cancel, not both.") }
+        if (status || cancel) && handoffId == nil || handoffId?.isEmpty == true {
+            throw CLIError.usage("Supply a nonempty --handoff-id to check, cancel, or continue a handoff.")
+        }
+        let reason = parsed.positionals.first?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if handoffId == nil {
+            guard parsed.positionals.count == 1, reason?.isEmpty == false else {
+                throw CLIError.usage("Supply a reason to start a handoff. See 'usemac help wait-human'.")
+            }
+        } else if !parsed.positionals.isEmpty {
+            throw CLIError.usage("A reason is only used when starting a handoff.")
+        }
+        let tabId = try parseOptionalInt(values, flag: "--tab", positive: true)
+        let hasNativeTarget = values["--app"] != nil || values["--window"] != nil
+        if hasNativeTarget && (tabId != nil || values["--profile"] != nil) {
+            throw CLIError.usage("Use --app/--window for a native target or --tab/--profile for Chrome, not both.")
+        }
+        let operation: HumanHandoffAction
+        if status { operation = .status }
+        else if cancel { operation = .cancel }
+        else { operation = handoffId == nil ? .start : .await }
+        let params = HumanHandoffParams(
+            operation: operation,
+            handoffId: handoffId,
+            reason: reason,
+            title: values["--title"],
+            app: values["--app"],
+            window: values["--window"],
+            profile: values["--profile"],
+            tabId: tabId,
+            expectUrl: values["--expect-url"],
+            expectText: values["--expect-text"],
+            expectTitle: values["--expect-title"],
+            selector: values["--selector"],
+            timeoutMs: try parseOptionalInt(values, flag: "--timeout-ms", positive: true)
+        )
+        let request = RPCRequest(method: .humanHandoff, humanHandoff: params)
+        let (response, rttMs, mode) = try await executeRPC(request, options: options)
+        if let code = try printHandoffResponse(response, options: options, rttMs: rttMs, mode: mode) { return code }
+        try ensureOK(response)
+        throw CLIError.rpcFailure(code: "empty_handoff_result", message: "Response missing HumanHandoffResult.")
+    }
+
+    static func printHandoffResponse(
+        _ response: RPCResponse, options: GlobalOptions, rttMs: Double, mode: ExecutionMode,
+        maxElements: Int? = nil, returnDiffOnly: Bool = false
+    ) throws -> Int32? {
+        guard let handoff = response.humanHandoff else { return nil }
+        let skill = handoff.skillRun ?? response.skillResult
+        let batch = skill?.actionResult ?? handoff.actionResult ?? response.actionResult
+        if options.json {
+            printEncodableJSON(response)
+        } else {
+            print("Human handoff: handoffId=\(handoff.handoffId) | status=\(handoff.status.rawValue) | target=\(handoff.target)")
+            print("Elapsed: \(handoff.elapsedMs) ms | Remaining: \(handoff.remainingMs) ms")
+            if let match = handoff.matchedCondition { print("Matched condition: \(match)") }
+            if let message = handoff.message, message != response.error?.message { print(message) }
+            if handoff.status.isActive {
+                print("Next: usemac wait-human --handoff-id \(handoff.handoffId) (use the same task and agent, if set).")
+            } else {
+                if let skill {
+                    print("Skill '\(skill.name)' \(skill.success ? "succeeded" : "failed")")
+                    if let message = skill.message, !message.isEmpty { print(message) }
+                }
+                if let batch {
+                    printBatchActionResult(batch, rttMs: rttMs, mode: mode, maxElements: maxElements, returnDiffOnly: returnDiffOnly)
+                }
+                if let snapshot = handoff.snapshot ?? response.snapshot, batch?.observation != snapshot {
+                    let diffOnly = returnDiffOnly || (snapshot.elements.isEmpty && snapshot.diff != nil)
+                    print(snapshot.formattedCompactSummary(maxElements: maxElements ?? 250, returnDiffOnly: diffOnly))
+                }
+            }
+            try ensureOK(response)
+        }
+        if !response.ok { return response.error.map { exitCode(forErrorCode: $0.code) } ?? 1 }
+        if let batch, !batch.success { return exitCode(for: batch) }
+        return skill?.success == false ? 1 : 0
+    }
+
     private static func sendBatchAction(_ batch: BatchActionRequest, options: GlobalOptions) async throws -> Int32 {
         let req = RPCRequest(method: .act, act: batch)
         // Same budget as the MCP server: an uploadFile step alone can wait ~15 s for Spotlight.
         let (res, rttMs, mode) = try await executeRPC(req, options: options, timeoutMs: 60_000)
+        if let code = try printHandoffResponse(
+            res, options: options, rttMs: rttMs, mode: mode, maxElements: batch.maxElements,
+            returnDiffOnly: batch.returnDiffOnly || batch.observationMode == .delta
+        ) { return code }
         try ensureOK(res)
 
         if options.json {
@@ -614,6 +708,12 @@ extension UseMacCLI {
             print("NetworkErrors (\(netErrors.count)):")
             for err in netErrors.prefix(10) {
                 print("  ! \(err)")
+            }
+        }
+        if let consoleErrors = result.consoleErrors, !consoleErrors.isEmpty {
+            print("ConsoleErrors (\(consoleErrors.count)):")
+            for error in consoleErrors.prefix(10) {
+                print("  ! \(error)")
             }
         }
         if let rect = result.dirtyRect {
@@ -1105,6 +1205,9 @@ extension UseMacCLI {
             )
             let req = RPCRequest(method: .skillRun, skillRun: params)
             let (res, rttMs, mode) = try await executeRPC(req, options: options, timeoutMs: 60_000)
+            if let code = try printHandoffResponse(
+                res, options: options, rttMs: rttMs, mode: mode, returnDiffOnly: diffOnly || obsMode == .delta
+            ) { return code }
             try ensureOK(res)
             if options.json {
                 if let sr = res.skillResult {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import UseMacProtocol
 import Network
@@ -108,6 +109,10 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         var extensionId: String?
         var instanceId: String?
         var health: ChromeExtensionHealth?
+        var capabilities: Set<String> = []
+        var privateTabs: Set<Int> = []
+        var loadingTabs: Set<Int> = []
+        var targetInstanceId: String { instanceId ?? id }
 
         var ownershipKey: String { instanceId ?? profileName }
 
@@ -166,6 +171,13 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let sessionId: String
         let continuation: CheckedContinuation<BridgeResponse, Never>
         let timeoutTask: Task<Void, Never>
+        let checksReservation: Bool
+        let operationId: String?
+        let tabId: Int?
+        let consoleExtract: Bool
+        let sendsCancel: Bool
+        let recorderCommand: String?
+        let recorderId: String?
     }
 
     private struct TabUrlPayload: Decodable {
@@ -196,6 +208,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         case stopRequested(StopRequestedPayload?)
         case tabUrl(TabUrlPayload?)
         case response(ResponsePayload?)
+        case recordAck(RecordAck?)
+        case recordedEvent(RecordedEventEnvelope?)
+        case recordRevoked(RecordRevoked?)
         case unknown
 
         private enum CodingKeys: String, CodingKey {
@@ -224,6 +239,12 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                 self = .stopRequested(try? StopRequestedPayload(from: decoder))
             case "tab_url":
                 self = .tabUrl(try? TabUrlPayload(from: decoder))
+            case "record_ack":
+                self = .recordAck(try? RecordAck(from: decoder))
+            case "recorded_event":
+                self = .recordedEvent(try? RecordedEventEnvelope(from: decoder))
+            case "record_revoked":
+                self = .recordRevoked(try? RecordRevoked(from: decoder))
             case "response":
                 self = .response(try? ResponsePayload(from: decoder))
             default:
@@ -241,9 +262,10 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let profileName: String?
         let clientNonce: String?
         let hasKey: Bool?
+        let capabilities: [String]?
 
         private enum CodingKeys: String, CodingKey {
-            case `protocol`, extensionVersion, extensionId, extensionInstanceId, profileName, clientNonce, hasKey
+            case `protocol`, extensionVersion, extensionId, extensionInstanceId, profileName, clientNonce, hasKey, capabilities
         }
 
         init(from decoder: Decoder) throws {
@@ -256,6 +278,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             self.profileName = try c.decodeIfPresent(String.self, forKey: .profileName)
             self.clientNonce = try c.decodeIfPresent(String.self, forKey: .clientNonce)
             self.hasKey = try c.decodeIfPresent(Bool.self, forKey: .hasKey)
+            self.capabilities = try? c.decodeIfPresent([String].self, forKey: .capabilities)
         }
     }
 
@@ -308,6 +331,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         public let capturedAt: Date
         /// The frame shows UseMac's tab indicator (border and pill), so agents must not get it as a screenshot.
         public var showsIndicator: Bool = false
+        var extensionInstanceId: String? = nil
     }
 
     private struct ResponsePayload: Decodable {
@@ -500,6 +524,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let observationMode: ObservationMode?
         let dialogAction: String?
         let dialogPromptText: String?
+        let emulation: BrowserEmulationParams?
     }
 
     private struct ObserveWireCommand: Encodable {
@@ -530,6 +555,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let urlFilter: String?
         let frameIndex: Int?
         let maxChars: Int
+        let level: String?
     }
 
     private struct ScreenshotWireCommand: Encodable {
@@ -562,6 +588,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let includeTables: Bool?
         let dialogAction: String?
         let dialogPromptText: String?
+        let emulation: BrowserEmulationParams?
     }
 
     private struct StopStreamWireCommand: Encodable {
@@ -600,11 +627,10 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     private var sessionOrder: [String] = []
     private var pendingRequests: [String: PendingRequest] = [:]
     private var cachedFramesByTab: [String: CachedBrowserFrame] = [:]
-    private var latestCachedFrame: CachedBrowserFrame?
     /// Live `lowercased(profileName) -> [tabId: CachedTabURL]` cache populated by `tab_url` push events and `tabs`/`open` responses.
-    private var tabUrlsByProfile: [String: [Int: CachedTabURL]] = [:]
+    private var tabUrlsBySession: [String: [Int: CachedTabURL]] = [:]
     /// Lowercased profile names whose active session has pushed at least one `tab_url` event.
-    private var tabUrlPushProfiles: Set<String> = []
+    private var tabUrlPushSessions: Set<String> = []
     private let originLog = ExtensionOriginLog()
     /// The extension copy inside UseMac.app: its version and the ID Chrome gives that folder when loaded unpacked.
     public let bundledExtension: BundledChromeExtension?
@@ -799,19 +825,23 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let streamingSessions = activeSessions.filter { $0.isReady && $0.streamingTabId != nil }
         sessions.removeAll()
         sessionOrder.removeAll()
-        tabUrlsByProfile.removeAll()
-        tabUrlPushProfiles.removeAll()
+        tabUrlsBySession.removeAll()
+        tabUrlPushSessions.removeAll()
+        cachedFramesByTab.removeAll()
 
         let pending = pendingRequests
         pendingRequests.removeAll()
         let profilesHandler = _onProfilesChanged
         let pairingHandler = _onPairingStateChanged
         let stoppedHandler = _onBrowserStreamStopped
+        let targetLost = onHandoffTargetLost
         lock.unlock()
 
         for session in activeSessions {
             session.cancelChallengeTimeout()
             session.connection.cancel()
+            for tabId in session.privateTabs { targetLost?(session.targetInstanceId, tabId) }
+            revokeRecording(sessionId: session.id, tabId: nil, reason: "disconnected")
         }
         for entry in pending.values {
             entry.timeoutTask.cancel()
@@ -945,19 +975,23 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let activeSessions = Array(sessions.values)
         sessions.removeAll()
         sessionOrder.removeAll()
-        tabUrlsByProfile.removeAll()
-        tabUrlPushProfiles.removeAll()
+        tabUrlsBySession.removeAll()
+        tabUrlPushSessions.removeAll()
+        cachedFramesByTab.removeAll()
 
         let pending = pendingRequests
         pendingRequests.removeAll()
         let profilesHandler = _onProfilesChanged
         let pairingHandler = _onPairingStateChanged
+        let targetLost = onHandoffTargetLost
         lock.unlock()
 
         activeListener?.cancel()
         for session in activeSessions {
             session.cancelChallengeTimeout()
             session.connection.cancel()
+            for tabId in session.privateTabs { targetLost?(session.targetInstanceId, tabId) }
+            revokeRecording(sessionId: session.id, tabId: nil, reason: "disconnected")
         }
         for entry in pending.values {
             entry.timeoutTask.cancel()
@@ -998,16 +1032,294 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     // The daemon tells it when that control stops or ends (`tab_control`); the pill's Stop button comes back as
     // `stop_requested`. See docs/BRIDGE-PROTOCOL.md.
 
+    func cancelHandoffCommands(operationIds: [String], error: RPCErrorPayload) {
+        guard !operationIds.isEmpty else { return }
+        let ids = Set(operationIds)
+        let cancelled = lock.withLock {
+            let matches = pendingRequests.filter { $0.value.operationId.map(ids.contains) == true }
+            return matches.map { id, pending -> (String, PendingRequest, NWConnection?) in
+                pendingRequests.removeValue(forKey: id)
+                return (id, pending, sessions[pending.sessionId]?.connection)
+            }
+        }
+        for (requestId, pending, connection) in cancelled {
+            pending.timeoutTask.cancel()
+            if pending.sendsCancel, let connection {
+                sendEncodable(CancelWireMessage(tabId: pending.tabId, requestId: requestId), on: connection)
+            }
+            pending.continuation.resume(returning: BridgeResponse(ok: false, tabId: pending.tabId, error: error))
+        }
+    }
+
+    private struct RecordedEventEnvelope: Decodable {
+        let event: ChromeRecordedEvent
+    }
+
+    private struct RecordRevoked: Decodable {
+        let recorderId: String
+        let generation: UInt64
+        let tabId: Int
+        let reason: String
+    }
+
+    private struct RecordAck: Decodable {
+        let id: String
+        let ok: Bool
+        let recorderId: String
+        let generation: UInt64?
+        let tabId: Int?
+        let error: RPCErrorPayload?
+    }
+
+    private struct RecorderWireCommand: Encodable {
+        let type: String
+        let id: String
+        let recorderId: String
+        let generation: UInt64
+        let tabId: Int
+    }
+
+    private struct Recording: Equatable {
+        let id: String
+        let generation: UInt64
+        let tabId: Int
+        var acknowledged = false
+        var latestSequence = 0
+    }
+
+    private var recordings: [String: Recording] = [:]
+    private var _onRecordedEvent: (@Sendable (ChromeRecordedEvent) -> Void)?
+    private var _onRecordingRevoked: (@Sendable (String, UInt64, Int, String) -> Void)?
+    private var _isTargetReserved: (@Sendable (String?, Int) -> Bool)?
+    private var _onUserCancelledDebugger: (@Sendable (String, Int) -> Void)?
+
+    // Installed once by the engine before the bridge starts accepting connections.
+    var onHandoffTargetLost: (@Sendable (String, Int) -> Void)?
+    var reservationConflict: (@Sendable (String, Int?, String?) -> Bool)?
+
+    public var onRecordedEvent: (@Sendable (ChromeRecordedEvent) -> Void)? {
+        get { lock.withLock { _onRecordedEvent } }
+        set { lock.withLock { _onRecordedEvent = newValue } }
+    }
+
+    public var onRecordingRevoked: (@Sendable (String, UInt64, Int, String) -> Void)? {
+        get { lock.withLock { _onRecordingRevoked } }
+        set { lock.withLock { _onRecordingRevoked = newValue } }
+    }
+
+    public var isTargetReserved: (@Sendable (String?, Int) -> Bool)? {
+        get { lock.withLock { _isTargetReserved } }
+        set { lock.withLock { _isTargetReserved = newValue } }
+    }
+
+    public var onUserCancelledDebugger: (@Sendable (String, Int) -> Void)? {
+        get { lock.withLock { _onUserCancelledDebugger } }
+        set { lock.withLock { _onUserCancelledDebugger = newValue } }
+    }
+
+    public func capabilities(forProfileQuery profileQuery: String?) -> Set<String>? {
+        lock.withLock { resolveSessionLocked(profileQuery: profileQuery)?.capabilities }
+    }
+
+    func capabilityRefusal(_ feature: String, profileQuery: String?) -> BridgeResponse? {
+        lock.withLock {
+            guard let session = resolveSessionLocked(profileQuery: profileQuery),
+                  !session.capabilities.contains(feature) else { return nil }
+            return Self.unsupportedCapability(feature, version: session.extensionVersion)
+        }
+    }
+
+    private static func unsupportedCapability(_ feature: String, version: String) -> BridgeResponse {
+        BridgeResponse(ok: false, error: RPCErrorPayload(
+            code: "INVALID_ARGUMENT",
+            message: "Extension version \(version) does not support \(feature). Update it and run browser_reload_extension."
+        ))
+    }
+
+    func handoffSession(profileQuery: String?) -> (id: String, instanceId: String, profile: String)? {
+        lock.withLock {
+            resolveSessionLocked(profileQuery: profileQuery).map { ($0.id, $0.targetInstanceId, $0.profileName) }
+        }
+    }
+
+    public func sessionInstanceId(forProfileQuery profileQuery: String?, tabId: Int?) -> String? {
+        handoffSession(profileQuery: profileQuery)?.instanceId
+    }
+
+    public func browserBundleId(forProfileQuery profileQuery: String?) -> String? {
+        guard handoffSession(profileQuery: profileQuery) != nil else { return nil }
+        // The wire protocol carries no browser product or PID. Infer only when the running browser is unambiguous.
+        let browsers = NSWorkspace.shared.runningApplications.filter {
+            NativeBrowserSiteRules.isChromiumApp(bundleId: $0.bundleIdentifier, name: $0.localizedName)
+        }
+        return browsers.count == 1 ? browsers.first?.bundleIdentifier : nil
+    }
+
+    func isTabNavigationPending(sessionId: String, tabId: Int) -> Bool {
+        lock.withLock {
+            guard let session = sessions[sessionId], session.isReady else { return true }
+            return session.loadingTabs.contains(tabId)
+        }
+    }
+
+    func targetReservationRefusal(profileQuery: String?, tabId: Int?) -> BridgeResponse? {
+        lock.withLock {
+            guard let session = resolveSessionLocked(profileQuery: profileQuery) else { return nil }
+            return reservationRefusalLocked(session: session, tabId: tabId, excluding: UseMacEngineService.activeHandoffOperationId)
+        }
+    }
+
+    private func reservationRefusalLocked(session: ExtensionSession, tabId: Int?, excluding: String?) -> BridgeResponse? {
+        if let tabId, session.privateTabs.contains(tabId),
+           excluding == nil || reservationConflict?(session.targetInstanceId, tabId, excluding) != false {
+            return Self.reservedTabResponse(tabId: tabId, profile: session.profileName)
+        }
+        guard reservationConflict?(session.targetInstanceId, tabId, excluding) == true else { return nil }
+        return Self.reservedTabResponse(tabId: tabId, profile: session.profileName)
+    }
+
+    private static func reservedTabResponse(tabId: Int?, profile: String) -> BridgeResponse {
+        BridgeResponse(ok: false, tabId: tabId, profileName: profile,
+                       error: RPCErrorPayload(code: "TARGET_BUSY", message: "The browser tab is reserved for an active human handoff."))
+    }
+
+    public func sendTabControlHumanHandoff(tabId: Int, profileQuery: String?) {
+        sendHandoffTabControl(entering: true, tabId: tabId, profileQuery: profileQuery)
+    }
+
+    public func sendTabControlHandoffEnded(tabId: Int, profileQuery: String?) {
+        sendHandoffTabControl(entering: false, tabId: tabId, profileQuery: profileQuery)
+    }
+
+    func sendHandoffTabControl(entering: Bool, tabId: Int, profileQuery: String?) {
+        let target: (NWConnection, Bool, String, Recording?)? = lock.withLock {
+            guard let session = resolveSessionLocked(profileQuery: profileQuery) else { return nil }
+            if entering { session.privateTabs.insert(tabId) }
+            else { session.privateTabs.remove(tabId) }
+            dropFramesLocked(tabId: tabId, instanceId: session.targetInstanceId)
+            return (session.connection, session.capabilities.contains("human_handoff"), session.id, recordings[session.id])
+        }
+        guard let (connection, supported, sessionId, recording) = target else { return }
+        if supported {
+            sendEncodable(TabControlWireMessage(state: entering ? "human_handoff" : "handoff_ended", tabId: tabId), on: connection)
+        } else if entering {
+            // Legacy extensions do not understand private mode. Stop their capture rather than sending an unknown command.
+            stopStream(profileQuery: profileQuery, tabId: tabId)
+        }
+        if entering, let recording, recording.tabId == tabId {
+            if !supported {
+                sendEncodable(RecorderWireCommand(type: "record_cancel", id: UUID().uuidString, recorderId: recording.id,
+                                                  generation: recording.generation, tabId: tabId), on: connection)
+            }
+            revokeRecording(sessionId: sessionId, tabId: tabId, reason: "human_handoff")
+        }
+    }
+
+    private func dropFramesLocked(tabId: Int, instanceId: String) {
+        cachedFramesByTab.removeValue(forKey: "\(instanceId):\(tabId)")
+    }
+
+    public func startRecording(recorderId: String, generation: UInt64, tabId: Int, profileQuery: String?) async -> (ok: Bool, error: String?) {
+        guard let session = handoffSession(profileQuery: profileQuery) else {
+            return (false, "No authenticated browser extension is connected.")
+        }
+        if let refusal = capabilityRefusal("recorder", profileQuery: profileQuery) { return (false, refusal.error?.message) }
+        if let refusal = await targetRulesPreflight(profile: profileQuery, tabId: tabId) { return (false, refusal.error?.message) }
+        let record = Recording(id: recorderId, generation: generation, tabId: tabId)
+        let admitted = lock.withLock { () -> Bool in
+            guard sessions[session.id]?.isReady == true, recordings[session.id] == nil else { return false }
+            recordings[session.id] = record
+            return true
+        }
+        guard admitted else { return (false, "A recorder is already active or the extension disconnected.") }
+
+        let response = await sendRecordingCommand("record_start", record: record, sessionId: session.id)
+        if !response.ok {
+            lock.withLock {
+                if recordings[session.id] == record { recordings[session.id] = nil }
+            }
+        }
+        return (response.ok, response.error?.message)
+    }
+
+    public func stopRecording(recorderId: String, profileQuery: String?) async -> Bool {
+        await finishRecording("record_stop", recorderId: recorderId, profileQuery: profileQuery)
+    }
+
+    public func cancelRecording(recorderId: String, profileQuery: String?) async {
+        _ = await finishRecording("record_cancel", recorderId: recorderId, profileQuery: profileQuery)
+    }
+
+    private func finishRecording(_ type: String, recorderId: String, profileQuery: String?) async -> Bool {
+        guard let session = handoffSession(profileQuery: profileQuery),
+              let record = lock.withLock({ recordings[session.id] }), record.id == recorderId else { return false }
+        let response = await sendRecordingCommand(type, record: record, sessionId: session.id)
+        if !response.ok { revokeRecording(sessionId: session.id, tabId: record.tabId, reason: "recorder_command_failed") }
+        return response.ok
+    }
+
+    private func sendRecordingCommand(_ type: String, record: Recording, sessionId: String) async -> BridgeResponse {
+        await sendCommand(
+            profileQuery: nil, cancelTabId: record.tabId, targetSessionId: sessionId,
+            requiredCapability: "recorder", checksReservation: type == "record_start",
+            recorderCommand: type, recorderId: record.id
+        ) { id in
+            RecorderWireCommand(type: type, id: id, recorderId: record.id, generation: record.generation, tabId: record.tabId)
+        }
+    }
+
+    private func handleRecordAck(_ payload: RecordAck, sessionId: String) {
+        let accepted = lock.withLock { () -> Bool in
+            guard sessions[sessionId]?.isReady == true, let pending = pendingRequests[payload.id],
+                  pending.sessionId == sessionId, pending.recorderId == payload.recorderId,
+                  let type = pending.recorderCommand else { return false }
+            guard payload.ok else { return true }
+            guard let record = recordings[sessionId], record.id == payload.recorderId,
+                  record.generation == payload.generation, record.tabId == payload.tabId else { return false }
+            if type == "record_start" { recordings[sessionId]?.acknowledged = true }
+            else { recordings[sessionId] = nil }
+            return true
+        }
+        if accepted {
+            completePendingRequest(id: payload.id, sessionId: sessionId,
+                                   response: BridgeResponse(ok: payload.ok, tabId: payload.tabId, error: payload.error))
+        }
+    }
+
+    private func handleRecordedEvent(_ event: ChromeRecordedEvent, sessionId: String) {
+        let callback = lock.withLock { () -> (@Sendable (ChromeRecordedEvent) -> Void)? in
+            guard let session = sessions[sessionId], session.isReady, let record = recordings[sessionId],
+                  record.acknowledged, record.id == event.recorderId, record.generation == event.generation,
+                  record.tabId == event.tabId, event.seq > record.latestSequence,
+                  reservationRefusalLocked(session: session, tabId: event.tabId, excluding: nil) == nil,
+                  !Self.targetRulesBlockFrame(url: event.url) else { return nil }
+            recordings[sessionId]?.latestSequence = event.seq
+            return _onRecordedEvent
+        }
+        callback?(event)
+    }
+
+    private func handleRecordRevoked(_ payload: RecordRevoked, sessionId: String) {
+        revokeRecording(sessionId: sessionId, tabId: payload.tabId, reason: payload.reason,
+                        recorderId: payload.recorderId, generation: payload.generation)
+    }
+
+    private func revokeRecording(sessionId: String, tabId: Int?, reason: String, recorderId: String? = nil, generation: UInt64? = nil) {
+        let revoked = lock.withLock { () -> (Recording, (@Sendable (String, UInt64, Int, String) -> Void)?)? in
+            guard let record = recordings[sessionId], tabId == nil || record.tabId == tabId,
+                  recorderId == nil || (sessions[sessionId]?.isReady == true && record.id == recorderId && record.generation == generation)
+            else { return nil }
+            recordings[sessionId] = nil
+            return (record, _onRecordingRevoked)
+        }
+        if let (record, handler) = revoked { handler?(record.id, record.generation, record.tabId, reason) }
+    }
+
     private struct TabControlWireMessage: Encodable {
         let type = "tab_control"
         let state: String
-        let keepTabIds: [Int]?
-
-        private enum CodingKeys: String, CodingKey {
-            case type
-            case state
-            case keepTabIds
-        }
+        var keepTabIds: [Int]? = nil
+        var tabId: Int? = nil
     }
 
     private struct StopRequestedPayload: Decodable {
@@ -1127,7 +1439,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
     static func isMutatingStep(_ step: ActionStep) -> Bool {
         switch step.action {
-        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .assert, .scrollUntil:
+        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .waitForHuman, .assert, .scrollUntil:
             return false
         case .openURL, .navigate, .click, .doubleClick, .rightClick, .setValue, .type, .pressKey, .focus, .uploadFile, .axAction, .fillForm, .menuAction, .drag, .saveFile:
             return true
@@ -1135,10 +1447,11 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     }
 
     public func open(_ params: BrowserOpenParams) async -> BridgeResponse {
+        if let refusal = invalidWirePayload(steps: params.steps ?? [], emulation: params.emulation, profile: params.profile) { return refusal }
         let url = params.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let openIsMutating = (params.steps?.contains(where: Self.isMutatingStep) == true)
             || params.autoDismissOverlays == true
-            || params.dialogAction != nil
+            || params.dialogAction != nil || params.emulation != nil
         if let blocked = await targetRulesPreflight(
             profile: params.profile,
             tabId: params.tabId,
@@ -1171,7 +1484,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             timeoutSeconds: timeoutSec,
             sendCancelOnTimeout: hasInlineSteps,
             cancelTabId: params.tabId,
-            cancelByRequestId: params.tabId == nil
+            cancelByRequestId: params.tabId == nil,
+            requiredCapability: params.emulation == nil ? nil : "emulation",
+            checksReservation: params.tabId != nil || (params.newTab == false && params.newWindow != true)
         ) { requestId in
             OpenWireCommand(
                 id: requestId,
@@ -1186,7 +1501,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                 returnDiffOnly: params.returnDiffOnly,
                 observationMode: params.observationMode,
                 dialogAction: params.dialogAction,
-                dialogPromptText: params.dialogPromptText
+                dialogPromptText: params.dialogPromptText,
+                emulation: params.emulation
             )
         }
     }
@@ -1215,18 +1531,18 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let session = resolveSessionLocked(profileQuery: profileQuery) else { return }
-        let key = session.profileName.lowercased()
+        let key = session.id
         if let tabId {
-            if var entry = tabUrlsByProfile[key]?[tabId] {
+            if var entry = tabUrlsBySession[key]?[tabId] {
                 entry.loading = true
-                tabUrlsByProfile[key]?[tabId] = entry
+                tabUrlsBySession[key]?[tabId] = entry
             }
-        } else if var map = tabUrlsByProfile[key] {
+        } else if var map = tabUrlsBySession[key] {
             for (tid, var entry) in map {
                 entry.loading = true
                 map[tid] = entry
             }
-            tabUrlsByProfile[key] = map
+            tabUrlsBySession[key] = map
         }
     }
 
@@ -1237,9 +1553,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let session = resolveSessionLocked(profileQuery: profileQuery) else { return nil }
-        let key = session.profileName.lowercased()
-        guard tabUrlPushProfiles.contains(key),
-              let entry = tabUrlsByProfile[key]?[tabId],
+        let key = session.id
+        guard tabUrlPushSessions.contains(key),
+              let entry = tabUrlsBySession[key]?[tabId],
               !entry.loading else {
             return nil
         }
@@ -1251,40 +1567,28 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let session = resolveSessionLocked(profileQuery: profileQuery) else { return [:] }
-        return (tabUrlsByProfile[session.profileName.lowercased()] ?? [:]).mapValues(\.url)
+        return (tabUrlsBySession[session.id] ?? [:]).mapValues(\.url)
     }
 
     /// The freshest cached frame for the tab or profile, never one of a page the user's rules block.
     public func latestFrame(profileQuery: String? = nil, tabId: Int? = nil) -> CachedBrowserFrame? {
         guard let frame = cachedFrame(profileQuery: profileQuery, tabId: tabId),
-              !Self.targetRulesBlockFrame(url: frame.url) else { return nil }
+              !Self.targetRulesBlockFrame(url: frame.url),
+              frame.tabId.map({ isTargetReserved?(frame.extensionInstanceId, $0) != true }) != false else { return nil }
         return frame
     }
 
     private func cachedFrame(profileQuery: String?, tabId: Int?) -> CachedBrowserFrame? {
         lock.lock()
         defer { lock.unlock() }
-        if let tabId {
-            if let profileQuery, !profileQuery.isEmpty {
-                let exactKey = "\(profileQuery.lowercased()):\(tabId)"
-                if let match = cachedFramesByTab[exactKey] {
-                    return match
-                }
+        if let session = resolveSessionLocked(profileQuery: profileQuery) {
+            if let tabId {
+                return cachedFramesByTab["\(session.targetInstanceId):\(tabId)"]
             }
-            if let anyTabMatch = cachedFramesByTab.values.first(where: { $0.tabId == tabId }) {
-                return anyTabMatch
-            }
+            return cachedFramesByTab.values.filter { $0.extensionInstanceId == session.targetInstanceId }
+                .max { $0.capturedAt < $1.capturedAt }
         }
-        if let profileQuery, !profileQuery.isEmpty {
-            let lower = profileQuery.lowercased()
-            let matching = cachedFramesByTab.values
-                .filter { $0.profileName.lowercased().contains(lower) }
-                .sorted { $0.capturedAt > $1.capturedAt }
-            if let freshest = matching.first {
-                return freshest
-            }
-        }
-        return latestCachedFrame
+        return nil
     }
 
     /// Closes the tabs UseMac opened itself (never the user's own tabs), keeping `keepTabIds`, the tab the
@@ -1305,8 +1609,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     }
 
     /// Every tab, blocked ones included: only the rules check reads it, to find the tab a command would run on.
-    func unfilteredTabs(profile: String?, timeoutSeconds: TimeInterval) async -> BridgeResponse {
-        await sendCommand(profileQuery: profile, timeoutSeconds: timeoutSeconds) { requestId in
+    func unfilteredTabs(profile: String?, timeoutSeconds: TimeInterval, sessionId: String? = nil) async -> BridgeResponse {
+        await sendCommand(profileQuery: profile, timeoutSeconds: timeoutSeconds, targetSessionId: sessionId) { requestId in
             TabsWireCommand(id: requestId, query: nil)
         }
     }
@@ -1315,7 +1619,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         if let blocked = await targetRulesPreflight(profile: params.profile, tabId: params.tabId) {
             return blocked
         }
-        return await sendCommand(profileQuery: params.profile) { requestId in
+        return await sendCommand(profileQuery: params.profile, cancelTabId: params.tabId, checksReservation: true) { requestId in
             ObserveWireCommand(
                 id: requestId,
                 tabId: params.tabId,
@@ -1333,13 +1637,18 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
     public func extract(_ params: BrowserExtractParams) async -> BridgeResponse {
         let mode = params.normalizedMode
+        if mode == "console", let refusal = capabilityRefusal("console", profileQuery: params.profile) { return refusal }
         let isEval = (mode == "eval")
         let tabId = params.isDownloads ? nil : params.tabId
         if let blocked = await targetRulesPreflight(profile: params.profile, tabId: tabId, checksTab: !params.isDownloads, isMutating: isEval) {
             return blocked
         }
         let timeoutSec: TimeInterval = (params.scanHorizontal == true || params.scanVertical == true) ? 30.0 : 18.0
-        return await sendCommand(profileQuery: params.profile, timeoutSeconds: timeoutSec) { requestId in
+        return await sendCommand(
+            profileQuery: params.profile, timeoutSeconds: timeoutSec, cancelTabId: tabId,
+            requiredCapability: mode == "console" ? "console" : nil,
+            checksReservation: !params.isDownloads, consoleExtract: mode == "console"
+        ) { requestId in
             ExtractWireCommand(
                 id: requestId,
                 tabId: tabId,
@@ -1350,7 +1659,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                 scanVertical: params.scanVertical,
                 urlFilter: params.urlFilter,
                 frameIndex: params.frameIndex,
-                maxChars: params.maxChars ?? 16000
+                maxChars: params.maxChars ?? 16000,
+                level: params.level
             )
         }
     }
@@ -1359,7 +1669,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         if let blocked = await targetRulesPreflight(profile: params.profile, tabId: params.tabId) {
             return blocked
         }
-        return await sendCommand(profileQuery: params.profile, timeoutSeconds: 20) { requestId in
+        return await sendCommand(profileQuery: params.profile, timeoutSeconds: 20, cancelTabId: params.tabId, checksReservation: true) { requestId in
             ScreenshotWireCommand(
                 id: requestId,
                 tabId: params.tabId,
@@ -1375,7 +1685,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     }
 
     public func act(_ params: BrowserActParams) async -> BridgeResponse {
-        let actIsMutating = params.steps.contains(where: Self.isMutatingStep) || params.dialogAction != nil
+        if let refusal = invalidWirePayload(steps: params.steps, emulation: params.emulation, profile: params.profile) { return refusal }
+        let actIsMutating = params.steps.contains(where: Self.isMutatingStep) || params.dialogAction != nil || params.emulation != nil
         // A batch that opens or navigates to a blocked or Read-only site never runs, nor one on a tab that is on one.
         for step in params.steps where step.action == .openURL || step.action == .navigate {
             if let blocked = await targetRulesPreflight(profile: params.profile, tabId: nil, url: step.url ?? step.text, checksTab: false, isMutating: true) {
@@ -1394,7 +1705,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             profileQuery: params.profile,
             timeoutSeconds: timeoutSec,
             sendCancelOnTimeout: true,
-            cancelTabId: params.tabId
+            cancelTabId: params.tabId,
+            requiredCapability: params.emulation == nil ? nil : "emulation",
+            checksReservation: true
         ) { requestId in
             ActWireCommand(
                 id: requestId,
@@ -1409,9 +1722,21 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                 includeText: params.includeText,
                 includeTables: params.includeTables,
                 dialogAction: params.dialogAction,
-                dialogPromptText: params.dialogPromptText
+                dialogPromptText: params.dialogPromptText,
+                emulation: params.emulation
             )
         }
+    }
+
+    private func invalidWirePayload(steps: [ActionStep], emulation: BrowserEmulationParams?, profile: String?) -> BridgeResponse? {
+        if steps.contains(where: { $0.action == .waitForHuman }) {
+            return BridgeResponse(ok: false, error: .init(code: "DAEMON_REQUIRED", message: "The daemon must run human handoff steps."))
+        }
+        guard let emulation else { return nil }
+        if let invalid = emulation.validationError() {
+            return BridgeResponse(ok: false, error: .init(code: "INVALID_ARGUMENT", message: invalid))
+        }
+        return capabilityRefusal("emulation", profileQuery: profile)
     }
 
     // MARK: - Extension Reload
@@ -1647,24 +1972,24 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let wasStreaming = wasReady && removedSession?.streamingTabId != nil
         let removedTabId = removedSession?.streamingTabId
         let removedProfile = removedSession?.profileName ?? ""
-        if wasReady, !removedProfile.isEmpty {
-            let profileKey = removedProfile.lowercased()
-            let stillHasProfile = readySessionsLocked().contains { $0.profileName.lowercased() == profileKey }
-            if !stillHasProfile {
-                tabUrlsByProfile.removeValue(forKey: profileKey)
-                tabUrlPushProfiles.remove(profileKey)
-            }
+        tabUrlsBySession.removeValue(forKey: sessionId)
+        tabUrlPushSessions.remove(sessionId)
+        if let instanceId = removedSession?.targetInstanceId {
+            cachedFramesByTab = cachedFramesByTab.filter { $0.value.extensionInstanceId != instanceId }
         }
         let snapshot = readySessionsLocked().map(\.status)
         let pairingChanged = prevPending != pendingPairingProfilesLocked()
         let profilesHandler = wasReady ? _onProfilesChanged : nil
         let pairingHandler = pairingChanged ? _onPairingStateChanged : nil
         let stoppedHandler = _onBrowserStreamStopped
+        let targetLost = onHandoffTargetLost
         lock.unlock()
 
         guard let removedSession else { return }
         removedSession.cancelChallengeTimeout()
         removedSession.connection.cancel()
+        for tabId in removedSession.privateTabs { targetLost?(removedSession.targetInstanceId, tabId) }
+        revokeRecording(sessionId: sessionId, tabId: nil, reason: "disconnected")
 
         for req in failedRequests {
             req.timeoutTask.cancel()
@@ -1764,6 +2089,15 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                 )
             }
 
+        case .recordAck(let payload):
+            if let payload { handleRecordAck(payload, sessionId: sessionId) }
+
+        case .recordedEvent(let payload):
+            if let payload { handleRecordedEvent(payload.event, sessionId: sessionId) }
+
+        case .recordRevoked(let payload):
+            if let payload { handleRecordRevoked(payload, sessionId: sessionId) }
+
         case .unknown:
             break
         }
@@ -1771,23 +2105,33 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
     private func handleTabUrl(_ payload: TabUrlPayload, sessionId: String) {
         lock.lock()
-        defer { lock.unlock() }
-        guard let session = sessions[sessionId], session.isReady else {
+        guard let session = sessions[sessionId], session.isReady, let tabId = payload.tabId else {
+            lock.unlock()
             return
         }
-        let profileKey = session.profileName.lowercased()
-        tabUrlPushProfiles.insert(profileKey)
-        guard let tabId = payload.tabId else { return }
+        defer { lock.unlock() }
+        let profileKey = sessionId
+        tabUrlPushSessions.insert(profileKey)
         if payload.removed == true {
-            tabUrlsByProfile[profileKey]?.removeValue(forKey: tabId)
+            tabUrlsBySession[profileKey]?.removeValue(forKey: tabId)
+            session.loadingTabs.remove(tabId)
+            dropFramesLocked(tabId: tabId, instanceId: session.targetInstanceId)
+            let lost = onHandoffTargetLost
+            let instanceId = session.targetInstanceId
+            lock.unlock()
+            lost?(instanceId, tabId)
+            revokeRecording(sessionId: sessionId, tabId: tabId, reason: "closed")
+            lock.lock()
         } else if payload.loading == true {
+            session.loadingTabs.insert(tabId)
             let resolved = (payload.pendingUrl?.isEmpty == false ? payload.pendingUrl : payload.url)
-                ?? tabUrlsByProfile[profileKey]?[tabId]?.url
+                ?? tabUrlsBySession[profileKey]?[tabId]?.url
                 ?? ""
-            tabUrlsByProfile[profileKey, default: [:]][tabId] = CachedTabURL(url: resolved, loading: true)
+            tabUrlsBySession[profileKey, default: [:]][tabId] = CachedTabURL(url: resolved, loading: true)
         } else {
+            session.loadingTabs.remove(tabId)
             let resolved = (payload.url?.isEmpty == false ? payload.url : payload.pendingUrl) ?? ""
-            tabUrlsByProfile[profileKey, default: [:]][tabId] = CachedTabURL(url: resolved, loading: false)
+            tabUrlsBySession[profileKey, default: [:]][tabId] = CachedTabURL(url: resolved, loading: false)
         }
     }
 
@@ -1837,6 +2181,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         }
         let instanceId = payload.extensionInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines)
         session.instanceId = instanceId?.isEmpty == false ? instanceId : nil
+        session.capabilities = Set(payload.capabilities ?? [])
         if let version = payload.extensionVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !version.isEmpty {
             session.extensionVersion = version
         }
@@ -1962,20 +2307,6 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedName = trimmed.isEmpty ? "Chrome" : trimmed
             if session.profileName != resolvedName {
-                let oldKey = session.profileName.lowercased()
-                let newKey = resolvedName.lowercased()
-                if oldKey != newKey {
-                    if let existingUrls = tabUrlsByProfile.removeValue(forKey: oldKey) {
-                        var merged = tabUrlsByProfile[newKey] ?? [:]
-                        for (tid, url) in existingUrls where merged[tid] == nil {
-                            merged[tid] = url
-                        }
-                        tabUrlsByProfile[newKey] = merged
-                    }
-                    if tabUrlPushProfiles.remove(oldKey) != nil {
-                        tabUrlPushProfiles.insert(newKey)
-                    }
-                }
                 session.profileName = resolvedName
                 changed = true
             }
@@ -2025,6 +2356,11 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             lock.unlock()
             return
         }
+        if let tabId = payload.tabId,
+           session.privateTabs.contains(tabId) || _isTargetReserved?(session.targetInstanceId, tabId) == true {
+            lock.unlock()
+            return
+        }
         let changed = session.streamingTabId != payload.tabId
             || session.streamingUrl != payload.url
             || session.streamingTitle != payload.title
@@ -2046,15 +2382,15 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             url: payload.url ?? session.streamingUrl,
             title: title,
             capturedAt: Date(),
-            showsIndicator: payload.indicator == true
+            showsIndicator: payload.indicator == true,
+            extensionInstanceId: session.targetInstanceId
         )
-        let frameKey = "\(profileName.lowercased()):\(payload.tabId ?? -1)"
+        let frameKey = "\(session.targetInstanceId):\(payload.tabId ?? -1)"
         cachedFramesByTab[frameKey] = cached
         if cachedFramesByTab.count > 12 {
             let oldestKey = cachedFramesByTab.min { $0.value.capturedAt < $1.value.capturedAt }?.key
             if let oldestKey { cachedFramesByTab.removeValue(forKey: oldestKey) }
         }
-        latestCachedFrame = cached
 
         let frameHandler = _onBrowserFrame
         let profilesHandler = changed ? _onProfilesChanged : nil
@@ -2099,6 +2435,12 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             return
         }
         let stoppedTabId = payload?.tabId ?? session.streamingTabId
+        let instanceId = session.targetInstanceId
+        let cancelHandler = _onUserCancelledDebugger
+        let targetLost = onHandoffTargetLost
+        if let stoppedTabId, payload?.reason == "closed" || payload?.reason == "canceled_by_user" {
+            dropFramesLocked(tabId: stoppedTabId, instanceId: session.targetInstanceId)
+        }
         let profileName = session.profileName
         if payload?.tabId == nil || session.streamingTabId == payload?.tabId {
             session.streamingTabId = nil
@@ -2112,6 +2454,11 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let endedHandler = _onTabStreamEnded
         lock.unlock()
 
+        if let stoppedTabId, payload?.reason == "canceled_by_user" || payload?.reason == "closed" {
+            if payload?.reason == "canceled_by_user" { cancelHandler?(instanceId, stoppedTabId) }
+            else { targetLost?(instanceId, stoppedTabId) }
+            revokeRecording(sessionId: sessionId, tabId: stoppedTabId, reason: payload?.reason ?? "closed")
+        }
         profilesHandler?(snapshot)
         if let tabId = payload?.tabId {
             endedHandler?(profileName, tabId, payload?.reason)
@@ -2130,21 +2477,27 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         lock.lock()
         guard let session = sessions[sessionId],
               session.isReady,
-              pendingRequests[payload.id]?.sessionId == sessionId else {
+              let pending = pendingRequests[payload.id], pending.sessionId == sessionId, pending.recorderCommand == nil else {
             lock.unlock()
             return
         }
-        let sessionProfileKey = (payload.profileName?.isEmpty == false ? payload.profileName! : session.profileName).lowercased()
+        if pending.checksReservation,
+           let tabId = payload.tabId ?? pending.tabId,
+           let refusal = reservationRefusalLocked(session: session, tabId: tabId, excluding: pending.operationId) {
+            lock.unlock()
+            completePendingRequest(id: payload.id, sessionId: sessionId, response: refusal)
+            return
+        }
         let ownershipKey = session.ownershipKey
         if downloadsExtract == nil {
             if let listedTabs = payload.tabs {
-                var map = tabUrlsByProfile[sessionProfileKey] ?? [:]
+                var map = tabUrlsBySession[sessionId] ?? [:]
                 for tab in listedTabs {
                     map[tab.tabId] = CachedTabURL(url: tab.url, loading: tab.status == "loading")
                 }
-                tabUrlsByProfile[sessionProfileKey] = map
+                tabUrlsBySession[sessionId] = map
             } else if let tabId = payload.tabId, let pageURL, !pageURL.isEmpty {
-                tabUrlsByProfile[sessionProfileKey, default: [:]][tabId] = CachedTabURL(url: pageURL, loading: false)
+                tabUrlsBySession[sessionId, default: [:]][tabId] = CachedTabURL(url: pageURL, loading: false)
             }
         }
         lock.unlock()
@@ -2175,6 +2528,10 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
         // For network extraction under active site rules, drop any response entry whose URL is blocked.
         var filteredExtractResult = payload.extractResult?.publicResult(rules: rules)
+        if pending.consoleExtract || filteredExtractResult?.mode.lowercased() == "console",
+           let console = filteredExtractResult {
+            filteredExtractResult = Self.filteredConsoleResult(console, rules: rules)
+        }
         if var ext = filteredExtractResult,
            ext.mode.lowercased() == "network",
            let rawJSON = ext.jsonResult,
@@ -2201,6 +2558,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
         var actionResult = payload.actionResult
         if var result = actionResult {
+            result.consoleErrors = Self.filteredBatchConsole(result.consoleErrors, pageURL: pageURL, rules: rules)
             for index in result.stepResults.indices {
                 guard let path = result.stepResults[index].downloadPath else { continue }
                 let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -2244,11 +2602,13 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                 tabId: payload.tabId,
                 url: payload.url,
                 title: payload.title ?? "",
-                capturedAt: Date()
+                capturedAt: Date(),
+                extensionInstanceId: session.targetInstanceId
             )
-            let frameKey = "\(cached.profileName.lowercased()):\(payload.tabId ?? -1)"
-            cachedFramesByTab[frameKey] = cached
-            latestCachedFrame = cached
+            if payload.tabId.map({ !session.privateTabs.contains($0) && _isTargetReserved?(session.targetInstanceId, $0) != true }) != false {
+                let frameKey = "\(session.targetInstanceId):\(payload.tabId ?? -1)"
+                cachedFramesByTab[frameKey] = cached
+            }
             lock.unlock()
         }
 
@@ -2291,6 +2651,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     }
 
     private func resolveSessionLocked(profileQuery: String?) -> ExtensionSession? {
+        if let boundId = UseMacEngineService.activeHandoffBrowserSessionId {
+            return sessions[boundId].flatMap { $0.isReady ? $0 : nil }
+        }
         let ordered = readySessionsLocked()
         guard !ordered.isEmpty else { return nil }
 
@@ -2326,6 +2689,11 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         cancelTabId: Int? = nil,
         cancelByRequestId: Bool = false,
         targetSessionId: String? = nil,
+        requiredCapability: String? = nil,
+        checksReservation: Bool = false,
+        consoleExtract: Bool = false,
+        recorderCommand: String? = nil,
+        recorderId: String? = nil,
         buildCommand: (String) -> Command
     ) async -> BridgeResponse {
         let requestId = UUID().uuidString
@@ -2342,7 +2710,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             lock.lock()
             let effectiveTimeout = timeoutSeconds ?? _baseCommandTimeoutSeconds
             let target: ExtensionSession?
-            if let targetSessionId {
+            if let targetSessionId = targetSessionId ?? UseMacEngineService.activeHandoffBrowserSessionId {
                 target = sessions[targetSessionId].flatMap { $0.isReady ? $0 : nil }
             } else {
                 target = resolveSessionLocked(profileQuery: profileQuery)
@@ -2377,6 +2745,22 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
                 return
             }
 
+            if let error = UseMacEngineService.activeHandoffExecution?.failure {
+                lock.unlock()
+                continuation.resume(returning: BridgeResponse(ok: false, error: error))
+                return
+            }
+            if let requiredCapability, !session.capabilities.contains(requiredCapability) {
+                lock.unlock()
+                continuation.resume(returning: Self.unsupportedCapability(requiredCapability, version: session.extensionVersion))
+                return
+            }
+            let operationId = UseMacEngineService.activeHandoffOperationId
+            if checksReservation, let refusal = reservationRefusalLocked(session: session, tabId: cancelTabId, excluding: operationId) {
+                lock.unlock()
+                continuation.resume(returning: refusal)
+                return
+            }
             let connection = session.connection
             let sessionId = session.id
             let sleepNs = UInt64(max(0.01, effectiveTimeout) * 1_000_000_000.0)
@@ -2395,11 +2779,19 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             pendingRequests[requestId] = PendingRequest(
                 sessionId: sessionId,
                 continuation: continuation,
-                timeoutTask: timeoutTask
+                timeoutTask: timeoutTask,
+                checksReservation: checksReservation,
+                operationId: operationId,
+                tabId: cancelTabId,
+                consoleExtract: consoleExtract,
+                sendsCancel: sendCancelOnTimeout,
+                recorderCommand: recorderCommand,
+                recorderId: recorderId
             )
-            lock.unlock()
-
+            // Queue the command before releasing the pending-request lock, so a racing cancellation cannot
+            // reach the socket before the request it cancels.
             sendTextData(payloadData, on: connection)
+            lock.unlock()
         }
     }
 

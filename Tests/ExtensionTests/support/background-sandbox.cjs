@@ -351,12 +351,12 @@ function createBackgroundSandbox(options = {}) {
         record("debugger.detach", tabId);
         attached.delete(tabId);
       },
-      sendCommand: async ({ tabId }, method, params) => {
-        record("debugger.sendCommand", tabId, method, params);
+      sendCommand: async ({ tabId, sessionId }, method, params) => {
+        record("debugger.sendCommand", tabId, method, params, ...(sessionId ? [sessionId] : []));
         if (!attached.has(tabId)) {
           throw new Error(`Debugger is not attached to the tab with id: ${tabId}.`);
         }
-        const result = options.cdp ? await options.cdp(tabId, method, params) : undefined;
+        const result = options.cdp ? await options.cdp(tabId, method, params, sessionId) : undefined;
         const replace = method === "Runtime.evaluate" && /^location\.replace\((.*)\)$/.exec(params?.expression);
         if (replace && !result?.exceptionDetails) navigate(getTabOrThrow(tabId), JSON.parse(replace[1]));
         return result === undefined ? {} : result;
@@ -381,6 +381,7 @@ function createBackgroundSandbox(options = {}) {
     btoa,
     Blob,
     ...fakeImageApis(canvasDraws, drawImageCalls),
+    ...options.imageApis,
     crypto: globalThis.crypto,
     performance,
     navigator: { userAgent: options.userAgent || CHROME_UA },

@@ -65,7 +65,7 @@ extension AppState {
 
     /// Checks the deck once a second while it has a card behind the front one.
     func scheduleDeckShuffleIfNeeded() {
-        guard deckShuffle.tickTask == nil else { return }
+        guard !isHandoffPreviewPrivate, hudDeck.count > 1, deckShuffle.tickTask == nil else { return }
         deckShuffle.tickTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: Self.deckShuffleTickNs)
@@ -87,10 +87,11 @@ extension AppState {
                 id: card.id,
                 isCompleted: card.isCompleted && !card.isBusy,
                 lastStep: card.lastStepDate,
-                lastShown: card.lastShownDate
+                lastShown: card.lastShownDate,
+                isWaitingForHuman: card.isWaitingForHuman
             )
         }
-        let paused = isHUDHovered || status.killSwitchTripped || status.policy == .paused
+        let paused = activeHumanHandoff != nil || isHUDHovered || status.killSwitchTripped || status.policy == .paused
         guard let target = PreviewDeckFocus.shuffleTarget(
             front: cards.first,
             behind: Array(cards.dropFirst()),
@@ -104,7 +105,7 @@ extension AppState {
     /// The front card dips, goes to the back of the deck, and `target` rises to the front. With Reduce Motion the
     /// cards change places at once and the new front fades in (ActivityHUDView).
     func shuffleDeck(to target: String) {
-        guard let leaving = hudDeck.first?.id, leaving != target else { return }
+        guard !isHandoffPreviewPrivate, let leaving = hudDeck.first?.id, leaving != target else { return }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             applyShuffle(to: target, animation: nil)
             return
@@ -114,7 +115,7 @@ extension AppState {
         }
         deckShuffle.dipTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: Self.deckDipNs)
-            guard let self else { return }
+            guard let self, !Task.isCancelled, !self.isHandoffPreviewPrivate else { return }
             self.deckShuffle.dipTask = nil
             // The deck may have changed during the dip: shuffle only if both cards are still where they were.
             if self.hudDeck.first?.id == leaving, self.hudDeck.contains(where: { $0.id == target }) {

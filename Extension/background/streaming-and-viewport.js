@@ -2,6 +2,14 @@
 
 async function sendCDP(tabId, method, params = {}, cdpSessionId = null) {
   const target = cdpSessionId ? { tabId, sessionId: cdpSessionId } : { tabId };
+  if (method === "Page.captureScreenshot") {
+    const session = state.tabSessions.get(tabId);
+    if (session?.privateHandoff) throw CANCELLED_ERROR;
+    const epoch = session?.handoffEpoch;
+    const image = await chrome.debugger.sendCommand(target, method, params);
+    if (state.tabSessions.get(tabId) !== session || session?.handoffEpoch !== epoch) throw CANCELLED_ERROR;
+    return image;
+  }
   const pointer = TAB_INDICATOR_POINTER_METHODS.has(method);
   if (pointer && !cdpSessionId) await tabIndicatorBeforeAgentPointer(tabId, method, params);
   const kind = pointer && !(method === "Input.dispatchMouseEvent" && params.type === "mouseMoved")
@@ -16,6 +24,299 @@ async function sendCDP(tabId, method, params = {}, cdpSessionId = null) {
   }
 }
 
+const TAB_EMULATION_KEY = "usemacTabEmulation";
+// UseMac never changes a tab's viewport or layout size (no Emulation.setDeviceMetricsOverride, for any tab or
+// request): emulation only covers what leaves the layout alone, prefers-color-scheme and touch input.
+const EMULATION_PRESETS = {
+  reset: { reset: true, colorScheme: "system" }
+};
+const VIEWPORT_EMULATION_KEYS = ["width", "height", "scale", "deviceScaleFactor", "mobile"];
+const VIEWPORT_LOCKED_MESSAGE =
+  "UseMac never changes a tab's viewport size, so width, height, scale and device presets are not supported. " +
+  "Screenshots are scaled or cropped instead; emulation only sets colorScheme and touch.";
+
+function validateTabEmulation(raw) {
+  const invalid = (message) => { throw { code: "INVALID_ARGUMENT", message }; };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) invalid("emulation must be an object.");
+  const name = (value) => typeof value === "string" ? value.trim().toLowerCase() : null;
+  const preset = name(raw.preset);
+  const scheme = name(raw.colorScheme);
+  if (VIEWPORT_EMULATION_KEYS.some((key) => raw[key] != null) || ["mobile", "tablet", "desktop"].includes(preset)) {
+    invalid(VIEWPORT_LOCKED_MESSAGE);
+  }
+  if (raw.preset != null && !Object.hasOwn(EMULATION_PRESETS, preset)) invalid("preset must be reset.");
+  if (raw.colorScheme != null && !["dark", "light", "system"].includes(scheme)) {
+    invalid("colorScheme must be dark, light, or system.");
+  }
+  if (raw.touch != null && typeof raw.touch !== "boolean") invalid("touch must be a boolean.");
+  if (!preset && !scheme && raw.touch == null) invalid("emulation requires colorScheme, touch, or preset reset.");
+  if (preset === "reset") {
+    if (raw.touch != null || (scheme && scheme !== "system")) invalid("reset cannot be combined with emulation overrides.");
+    return EMULATION_PRESETS.reset;
+  }
+  return { colorScheme: scheme || "system", ...(raw.touch != null ? { touch: raw.touch } : {}) };
+}
+
+// A spec stored by an older build may still carry viewport fields: they are dropped, never applied.
+function layoutSafeEmulation(spec) {
+  if (!spec || spec.reset) return spec;
+  const { colorScheme, touch } = spec;
+  return { colorScheme: colorScheme || "system", ...(touch != null ? { touch } : {}) };
+}
+
+// Each tab serializes its CDP changes; the shared storage map also needs a lock across different tab queues.
+let emulationStoreQueue = Promise.resolve();
+async function readTabEmulations() {
+  return (await chrome.storage.session.get(TAB_EMULATION_KEY))?.[TAB_EMULATION_KEY] || {};
+}
+
+function changeEmulationStore(update) {
+  const next = emulationStoreQueue.then(async () => {
+    const entries = await readTabEmulations();
+    if (update(entries)) await chrome.storage.session.set({ [TAB_EMULATION_KEY]: entries });
+  });
+  emulationStoreQueue = next.catch(() => {});
+  return next;
+}
+
+function storeTabEmulation(tabId, entry) {
+  return changeEmulationStore((entries) => {
+    if (entry) {
+      entries[tabId] = entry;
+      return true;
+    }
+    return deleteEmulationEntry(entries, tabId);
+  });
+}
+
+function deleteEmulationEntry(entries, tabId) {
+  if (!Object.hasOwn(entries, tabId)) return false;
+  delete entries[tabId];
+  return true;
+}
+
+function serializeEmulation(session, change) {
+  const next = session.emulationQueue.then(change);
+  session.emulationQueue = next.catch(() => {});
+  return next;
+}
+
+async function setEmulatedMediaAndTouch(tabId, spec, childSessionId = null) {
+  const scheme = spec?.colorScheme;
+  const features = scheme && scheme !== "system" ? [{ name: "prefers-color-scheme", value: scheme }] : [];
+  const enabled = spec?.touch === true;
+  await sendCDP(tabId, "Emulation.setEmulatedMedia", { features }, childSessionId);
+  await sendCDP(tabId, "Emulation.setTouchEmulationEnabled", { enabled }, childSessionId);
+  // Chromium has one mouse-to-touch emulator per tab; this command is top-target only.
+  if (childSessionId) return;
+  await sendCDP(tabId, "Emulation.setEmitTouchEventsForMouse", {
+    enabled,
+    ...(enabled ? { configuration: "mobile" } : {})
+  }, childSessionId);
+}
+
+async function setTabEmulationOverrides(tabId, session, spec) {
+  await setEmulatedMediaAndTouch(tabId, spec);
+  for (const childId of [...session.childTargets.keys()]) {
+    try {
+      await setEmulatedMediaAndTouch(tabId, spec, childId);
+    } catch (error) {
+      // A disappearing target no longer has any overrides to update or roll back.
+      if (session.childTargets.has(childId)) throw error;
+    }
+  }
+}
+
+function applyTabEmulation(tabId, session, rawEmulation, { restored = null, allowUnpersistedOwner = false } = {}) {
+  const validated = restored?.spec ? layoutSafeEmulation(restored.spec) : validateTabEmulation(rawEmulation);
+  const spec = validated.reset ? null : validated;
+  return serializeEmulation(session, async () => {
+    if (!session.attached || session.privateHandoff || state.userCancelledTabs.has(tabId)) throw CANCELLED_ERROR;
+    if (!allowUnpersistedOwner) await assertEmulationTabOwned(tabId);
+    const handoffEpoch = session.handoffEpoch;
+    const attached = () =>
+      session.attached && !state.userCancelledTabs.has(tabId) && state.tabSessions.get(tabId) === session;
+    const assertCurrent = () => {
+      if (!attached() || session.privateHandoff || session.handoffEpoch !== handoffEpoch) throw CANCELLED_ERROR;
+    };
+    const previous = session.emulation;
+    const previousGeneration = session.emulationGeneration;
+    const generation = restored?.generation ?? previousGeneration + 1;
+    let beganCDP = false;
+    let saved = false;
+    try {
+      assertCurrent();
+      beganCDP = true;
+      await setTabEmulationOverrides(tabId, session, spec);
+      assertCurrent();
+      if (!restored) {
+        await storeTabEmulation(tabId, spec ? { spec, generation } : null);
+        saved = true;
+      }
+      assertCurrent();
+    } catch (error) {
+      if (beganCDP && attached()) {
+        try {
+          if (saved) {
+            await storeTabEmulation(tabId, previous ? { spec: previous, generation: previousGeneration } : null);
+          }
+          if (attached()) await setTabEmulationOverrides(tabId, session, previous);
+        } catch (_) {
+          // Detaching clears the debugger's overrides if CDP can't restore them directly.
+          await stopStreamingAndDetach(tabId, true, "detached");
+        }
+      }
+      throw error;
+    }
+    session.emulation = spec;
+    session.emulationGeneration = generation;
+    session.liveViewport = null;
+    await refreshLiveViewport(tabId, session);
+  });
+}
+
+function clearEndedTabEmulations(keep) {
+  const tracked = new Set([...state.tabSessions.keys(), ...state.tabQueues.keys()]);
+  const clearDetached = changeEmulationStore((entries) => {
+    const detached = Object.keys(entries).filter((id) => !tracked.has(Number(id)) && !keep.has(Number(id)));
+    for (const id of detached) delete entries[id];
+    return detached.length > 0;
+  });
+  const clearTracked = [...tracked].filter((tabId) => !keep.has(tabId)).map((tabId) =>
+    enqueueTabCommand(tabId, async () => {
+      const session = state.tabSessions.get(tabId);
+      if (session?.attached && session.emulation) {
+        try {
+          await applyTabEmulation(tabId, session, { preset: "reset" });
+        } catch (_) {
+          await stopStreamingAndDetach(tabId, true, "detached");
+          await storeTabEmulation(tabId, null);
+        }
+      } else {
+        await storeTabEmulation(tabId, null);
+      }
+    }, { countsAsActivity: false })
+  );
+  return Promise.allSettled([clearDetached, ...clearTracked]);
+}
+
+const consoleEncoder = new TextEncoder();
+
+function boundedConsoleString(value, limit) {
+  return typeof value === "string" ? value.slice(0, limit) : "";
+}
+
+function formatConsoleRemoteObject(remote) {
+  if (!remote) return "";
+  const primitive = remote.value;
+  if (primitive === null || ["string", "number", "boolean"].includes(typeof primitive)) {
+    return String(primitive).slice(0, 500);
+  }
+  const label = boundedConsoleString(remote.unserializableValue || remote.description || remote.className || remote.type, 500);
+  const properties = remote.preview?.properties;
+  if (!Array.isArray(properties) || !properties.length) return label;
+  const preview = properties.slice(0, 5).map((property) =>
+    `${boundedConsoleString(property.name, 60)}: ${boundedConsoleString(property.value || property.type, 80)}`
+  ).join(", ");
+  return `${label} {${preview}}`.slice(0, 500);
+}
+
+function normalizeConsoleLevel(level) {
+  if (["error", "assert", "exception"].includes(level)) return "error";
+  if (level === "warn" || level === "warning") return "warn";
+  if (level === "debug" || level === "verbose") return "debug";
+  return level === "info" ? "info" : "log";
+}
+
+function captureConsoleEvent(session, childSessionId, method, params) {
+  if (session.privateHandoff || params?.entry?.source === "network") return;
+  const capturedAt = params?.timestamp ?? params?.entry?.timestamp;
+  if (Number.isFinite(capturedAt) && capturedAt < session.handoffEndedAt) return;
+  const child = childSessionId ? session.childTargets.get(childSessionId) : null;
+  if (childSessionId && !child) return;
+  const now = Date.now();
+  while (session.consoleWindowEvents && now - session.consoleWindowStartMs >= CONSOLE_FLOOD_WINDOW_MS) {
+    session.consoleWindowBytes -= session.consoleWindow.shift().bytes;
+    session.consoleWindowEvents -= 1;
+    session.consoleWindowStartMs = session.consoleWindow[0]?.at || 0;
+  }
+  if (session.consoleWindowEvents >= CONSOLE_FLOOD_MAX_EVENTS || session.consoleWindowBytes >= CONSOLE_FLOOD_MAX_BYTES) {
+    session.consoleDroppedCount += 1;
+    return;
+  }
+  const exception = method === "Runtime.exceptionThrown" ? params?.exceptionDetails : null;
+  const log = method === "Log.entryAdded" ? params?.entry : null;
+  const rawLevel = exception ? "exception" : log ? log.level : params?.type;
+  const source = exception ? "exception" : log ? "log" : `console.${boundedConsoleString(rawLevel, 24) || "log"}`;
+  const level = normalizeConsoleLevel(rawLevel);
+  let text = "";
+  if (exception || log) {
+    text = boundedConsoleString(exception?.exception?.description || exception?.text || log?.text, 500);
+  } else {
+    const args = params?.args;
+    for (const arg of Array.isArray(args) ? args.slice(0, 12) : []) {
+      if (text) text += " ";
+      text += formatConsoleRemoteObject(arg);
+      if (text.length >= 500) break;
+    }
+  }
+  text = text.slice(0, 500);
+  const details = exception || log || params;
+  const frames = details?.stackTrace?.callFrames?.slice(0, 3) || [];
+  const first = frames[0];
+  const url = boundedConsoleString(details?.url || first?.url, 240);
+  let frameOrigin = "";
+  try {
+    const origin = new URL(child ? child.url : session.url).origin;
+    if (origin !== "null") frameOrigin = origin.slice(0, 240);
+  } catch (_) {}
+  const entry = {
+    seq: session.consoleSeq + 1, level, source, text, url,
+    line: details?.lineNumber ?? first?.lineNumber ?? null,
+    column: details?.columnNumber ?? first?.columnNumber ?? null,
+    stack: frames.map((frame) =>
+      `${boundedConsoleString(frame.functionName, 80) || "(anonymous)"} @ ${boundedConsoleString(frame.url, 240)}:${frame.lineNumber ?? 0}:${frame.columnNumber ?? 0}`
+    ).join("\n") || null,
+    timestampMs: now, tabId: session.tabId, documentId: session.documentId, frameOrigin, isOOPIF: Boolean(child)
+  };
+  const bytes = consoleEncoder.encode(JSON.stringify(entry)).length;
+  session.consoleWindow.push({ at: now, bytes });
+  session.consoleWindowStartMs = session.consoleWindow[0].at;
+  session.consoleWindowEvents += 1;
+  session.consoleWindowBytes += bytes;
+  if (session.consoleWindowBytes > CONSOLE_FLOOD_MAX_BYTES) {
+    session.consoleDroppedCount += 1;
+    return;
+  }
+  const normalized = (value) => value.replace(/\s+/g, " ").trim();
+  const normalizedText = normalized(text);
+  const recent = level === "error" ? session.consoleErrors : session.consoleRing;
+  const duplicate = recent.findLast((item) =>
+    now - item.timestampMs < CONSOLE_FLOOD_WINDOW_MS && item.level === level
+    && item.documentId === entry.documentId && item.frameOrigin === frameOrigin && item.isOOPIF === entry.isOOPIF
+    && normalized(item.text) === normalizedText
+  );
+  if (duplicate) {
+    session.consoleRepeatedCount += 1;
+    return;
+  }
+  session.consoleSeq = entry.seq;
+  session.consoleRing.push(entry);
+  if (session.consoleRing.length > CONSOLE_RING_MAX) session.consoleRing.shift();
+  if (level === "error") {
+    session.consoleErrors.push(entry);
+    if (session.consoleErrors.length > CONSOLE_ERRORS_MAX) session.consoleErrors.shift();
+  }
+}
+
+function clearCapturedConsole(session) {
+  session.consoleRing = [];
+  session.consoleErrors = [];
+  session.consoleDroppedCount = 0;
+  session.consoleRepeatedCount = 0;
+  // Keep the flood budget across navigations and handoffs so neither resets the rate limit.
+}
+
 async function initChildTargetSession(tabId, childSessionId) {
   const session = state.tabSessions.get(tabId);
   if (!session || !session.attached) return;
@@ -23,6 +324,7 @@ async function initChildTargetSession(tabId, childSessionId) {
   if (!entry) return;
   await Promise.all([
     sendCDP(tabId, "Runtime.enable", {}, childSessionId).catch(() => {}),
+    sendCDP(tabId, "Log.enable", {}, childSessionId).catch(() => {}),
     sendCDP(tabId, "DOM.enable", {}, childSessionId).catch(() => {}),
     sendCDP(tabId, "Page.enable", {}, childSessionId).catch(() => {}),
     sendCDP(tabId, "Network.enable", { maxPostDataSize: 0 }, childSessionId).catch(() => {}),
@@ -32,6 +334,11 @@ async function initChildTargetSession(tabId, childSessionId) {
       flatten: true
     }, childSessionId).catch(() => {})
   ]);
+  await serializeEmulation(session, async () => {
+    if (session.emulation && session.childTargets.get(childSessionId) === entry) {
+      await setEmulatedMediaAndTouch(tabId, session.emulation, childSessionId);
+    }
+  }).catch(() => {});
   entry.ready = true;
 }
 
@@ -67,6 +374,7 @@ function clearSessionFrameState(session) {
   session.networkPending?.clear();
   session.networkRing = [];
   session.networkErrors = [];
+  clearCapturedConsole(session);
   session.documentId = (session.documentId || 0) + 1;
   session.topLoaderId = null;
   session.navigating = false;
@@ -97,15 +405,18 @@ function clearIdleTimer(session) {
   }
 }
 
-function resetIdleTimer(tabId) {
+function resetIdleTimer(tabId, { markControlled = true } = {}) {
   const session = state.tabSessions.get(tabId);
   if (!session) return;
   clearIdleTimer(session);
-  markTabControlled(tabId);
+  if (session.privateHandoff || state.recorder?.tabId === tabId) return;
+  if (markControlled) markTabControlled(tabId);
   session.lastActiveAt = Date.now();
   session.idleTimer = setTimeout(() => {
     session.idleTimer = null;
-    enqueueTabCommand(tabId, () => stopStreamingAndDetach(tabId, true, "idle"));
+    enqueueTabCommand(tabId, () => {
+      if (!session.privateHandoff && state.recorder?.tabId !== tabId) return stopStreamingAndDetach(tabId, true, "idle");
+    });
   }, IDLE_TIMEOUT_MS);
 }
 
@@ -118,7 +429,7 @@ function stopCapturePump(session) {
 
 function emitPreviewFrameData(tabId, jpegBase64, indicatorOverride = undefined) {
   const session = state.tabSessions.get(tabId);
-  if (!session || !jpegBase64) return;
+  if (!session || session.privateHandoff || !jpegBase64) return;
   session.lastFrameAt = Date.now();
   const viewport = effectiveViewport(session);
   sendWS({
@@ -136,9 +447,10 @@ function emitPreviewFrameData(tabId, jpegBase64, indicatorOverride = undefined) 
 
 async function captureAndEmitFrame(tabId) {
   const session = state.tabSessions.get(tabId);
-  if (!session || !session.attached || session.captureInFlight) {
+  if (!session || !session.attached || session.privateHandoff || session.captureInFlight) {
     return;
   }
+  const handoffEpoch = session.handoffEpoch;
   session.captureInFlight = true;
   try {
     const res = await sendCDP(tabId, "Page.captureScreenshot", {
@@ -150,7 +462,9 @@ async function captureAndEmitFrame(tabId) {
       if (!session.url && !session.title) {
         await refreshTabMeta(tabId);
       }
-      emitPreviewFrameData(tabId, res.data);
+      if (state.tabSessions.get(tabId) === session && session.handoffEpoch === handoffEpoch) {
+        emitPreviewFrameData(tabId, res.data);
+      }
     }
   } catch (_) {
     // Tab may have navigated or detached
@@ -224,6 +538,7 @@ async function stopStreamingAndDetach(tabId, emitStopped = true, reason = "stopp
   const session = state.tabSessions.get(tabId);
   if (!session) return;
 
+  await revokeRecorder(tabId, reason, { resetIdle: false });
   await tabIndicatorBeforeDetach(tabId, session);
   clearIdleTimer(session);
   stopCapturePump(session);
@@ -252,7 +567,7 @@ async function stopStreamingAndDetach(tabId, emitStopped = true, reason = "stopp
 
 async function evictOldestSessionIfNeeded(keepingTabId) {
   const attached = Array.from(state.tabSessions.values())
-    .filter((s) => s.attached && s.tabId !== keepingTabId)
+    .filter((s) => s.attached && !s.privateHandoff && s.tabId !== state.recorder?.tabId && s.tabId !== keepingTabId)
     .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
 
   while (attached.length >= MAX_CONCURRENT_ATTACHED_TABS) {
@@ -264,8 +579,8 @@ async function evictOldestSessionIfNeeded(keepingTabId) {
 }
 
 // --- Visible vs hidden tabs ---------------------------------------------------------------------------------------
-// UseMac never changes a tab's size: every tab lays out at the size Chrome gives it, and coordinates use that real
-// size (see refreshLiveViewport). Visibility only decides where preview frames come from. A hidden tab gets a
+// Coordinates use the measured layout. Visibility only decides
+// where preview frames come from. A hidden tab gets a
 // screenshot pump that keeps the preview fresh. A tab the user is looking at gets no pump (polling screenshots there
 // forces repaints, which flicker); its preview comes from the screencast.
 
@@ -447,6 +762,7 @@ async function checkCoveredWhileVisible(tabId, session) {
 }
 
 async function ensureAttached(tabId) {
+  if (state.userCancelledTabs.has(tabId)) throw CANCELLED_ERROR;
   const existing = state.tabSessions.get(tabId);
   if (existing?.attached) {
     existing.lastActiveAt = Date.now();
@@ -462,12 +778,14 @@ async function ensureAttached(tabId) {
   state.lastTabId = tabId;
 
   await evictOldestSessionIfNeeded(tabId);
+  if (state.userCancelledTabs.has(tabId)) throw CANCELLED_ERROR;
 
   try {
     await chrome.debugger.attach({ tabId }, "1.3");
   } catch (err) {
     throw await toRestrictedPageErrorIfNeeded(err, tabId);
   }
+  if (state.tabSessions.get(tabId) !== session || state.userCancelledTabs.has(tabId)) throw CANCELLED_ERROR;
   session.attached = true;
   if (tab) {
     session.url = tab.url || session.url || "";
@@ -488,10 +806,22 @@ async function ensureAttached(tabId) {
     sendCDP(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {}),
     sendCDP(tabId, "Page.getFrameTree").catch(() => null),
     isTabVisibleToUser(tabId, tab),
-    refreshLiveViewport(tabId, session, tab)
+    refreshLiveViewport(tabId, session, tab),
+    sendCDP(tabId, "Log.enable").catch(() => {})
   ]);
 
+  if (state.userCancelledTabs.has(tabId)) throw CANCELLED_ERROR;
   session.topLoaderId ||= frameTreeRes?.frameTree?.frame?.loaderId || null;
+  await emulationStoreQueue;
+  const desired = (await readTabEmulations().catch(() => ({})))[tabId];
+  if (desired && (await loadOwnedTabIds()).has(tabId)) {
+    try {
+      await applyTabEmulation(tabId, session, null, { restored: desired });
+    } catch (error) {
+      await stopStreamingAndDetach(tabId, false);
+      throw error;
+    }
+  }
   session.visibleToUser = visible;
   // Wait briefly for OOPIF Target.attachedToTarget events ONLY when Page.getFrameTree actually reports child frames.
   if (Array.isArray(frameTreeRes?.frameTree?.childFrames) && frameTreeRes.frameTree.childFrames.length > 0) {
@@ -529,6 +859,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     return;
   }
   if (method === "Page.downloadWillBegin") {
+    if (state.tabSessions.get(source.tabId)?.privateHandoff) return;
     const at = Date.now();
     prunePageDownloads(at);
     state.pendingPageDownloads.push({
@@ -544,7 +875,17 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (!session || !session.attached) {
     return;
   }
+  if (method === "Runtime.consoleAPICalled" || method === "Runtime.exceptionThrown" || method === "Log.entryAdded") {
+    captureConsoleEvent(session, source.sessionId, method, params);
+    return;
+  }
+  if (method === "Runtime.bindingCalled" && params?.name === RECORDER_BINDING) {
+    handleRecorderBinding(source, session, params);
+    return;
+  }
+  observeRecorderLifecycle(source, session, method, params);
   if (method === "Page.javascriptDialogOpening") {
+    if (session.privateHandoff) return;
     const dialogType = String(params?.type || "alert");
     const message = String(params?.message ?? "").slice(0, 500);
     const defaultPrompt = typeof params?.defaultPrompt === "string" ? params.defaultPrompt.slice(0, 200) : undefined;
@@ -594,6 +935,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
   if (method === "Target.detachedFromTarget") {
     if (params?.sessionId) {
+      observeRecorderLifecycle({ ...source, sessionId: params.sessionId }, session, "Runtime.executionContextsCleared");
       pruneChildTarget(session, params.sessionId);
     }
     return;
@@ -655,6 +997,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       // Without an initial loader, a frame event for the URL we already attached to only establishes a baseline.
       if (session.topLoaderId || (params.frame.url && session.url && params.frame.url !== session.url)) {
         session.documentId += 1;
+        session.consoleRing = [];
         session.networkRing = [];
         session.networkPending.clear();
       }
@@ -669,6 +1012,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     });
     return;
   }
+  if (session.privateHandoff && method.startsWith("Network.")) return;
   if (method === "Network.requestWillBeSent") {
     session.networkRequestSeq = (session.networkRequestSeq || 0) + 1;
     if (source.sessionId) return;
@@ -780,6 +1124,8 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     }
     session.lastFrameAt = Date.now();
     session.lastScreencastFrameAt = session.lastFrameAt;
+    const capturedAt = params.metadata?.timestamp;
+    if (session.privateHandoff || (Number.isFinite(capturedAt) && capturedAt * 1000 < session.handoffEndedAt)) return;
     const viewport = effectiveViewport(session);
     sendWS({
       type: "frame",
@@ -795,17 +1141,27 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   }
 });
 
-chrome.debugger.onDetach.addListener((source) => {
+chrome.debugger.onDetach.addListener((source, reason) => {
   if (!source || source.tabId == null) {
     return;
   }
   const detachedTabId = source.tabId;
   const session = state.tabSessions.get(detachedTabId);
-  if (!session) {
+  if (source.sessionId) {
+    if (session) observeRecorderLifecycle(source, session, "Runtime.executionContextsCleared");
+    pruneChildTarget(session, source.sessionId);
     return;
   }
-  if (source.sessionId) {
-    pruneChildTarget(session, source.sessionId);
+  const canceled = reason === "canceled_by_user";
+  if (canceled) {
+    state.userCancelledTabs.add(detachedTabId);
+    state.tabCancelGeneration.set(detachedTabId, getTabCancelGen(detachedTabId) + 1);
+    // Serialize with an in-flight commit. A later explicit command waits for the deletion before restoring.
+    storeTabEmulation(detachedTabId, null).catch(() => {});
+  }
+  revokeRecorder(detachedTabId, canceled ? reason : "detached", { removeListeners: false, resetIdle: false });
+  if (!session) {
+    if (canceled) sendWS({ type: "stream_stopped", tabId: detachedTabId, reason });
     return;
   }
   if (session.tabIndicator) clearTabIndicatorUserPause(session.tabIndicator, true);
@@ -820,7 +1176,7 @@ chrome.debugger.onDetach.addListener((source) => {
     const remaining = Array.from(state.tabSessions.keys());
     state.lastTabId = remaining.length > 0 ? remaining[remaining.length - 1] : null;
   }
-  sendWS({ type: "stream_stopped", tabId: detachedTabId, reason: "detached" });
+  sendWS({ type: "stream_stopped", tabId: detachedTabId, reason: canceled ? reason : "detached" });
 });
 
 chrome.tabs.onCreated?.addListener((tab) => {
@@ -874,6 +1230,9 @@ chrome.windows?.onFocusChanged?.addListener(() => scheduleVisibilitySyncForAttac
 chrome.windows?.onBoundsChanged?.addListener(() => scheduleVisibilitySyncForAttachedTabs({ remeasure: true }));
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  storeTabEmulation(tabId, null).catch(() => {});
+  state.userCancelledTabs.delete(tabId);
+  revokeRecorder(tabId, "closed", { removeListeners: false, resetIdle: false });
   forgetOwnedTab(tabId).catch(() => {});
   state.tabCancelGeneration.delete(tabId);
   sendWS({ type: "tab_url", tabId, removed: true });

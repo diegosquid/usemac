@@ -662,10 +662,34 @@ async function handleExtractCommand(req, preResolvedTab = null) {
   let jsonResult = null;
   let downloads = null;
 
-  const needsChildFrames = mode !== "network" && (mode !== "eval" || (req.frameIndex != null && Number(req.frameIndex) > 0));
+  const needsChildFrames = mode !== "console" && mode !== "network" && (mode !== "eval" || (req.frameIndex != null && Number(req.frameIndex) > 0));
   const childFrames = needsChildFrames ? await discoverChildFrames(tab.id).catch(() => []) : [];
 
-  if (mode === "network") {
+  if (mode === "console") {
+    const session = getOrCreateTabSession(tab.id);
+    const level = String(req.level ?? "all").trim().toLowerCase();
+    const urlFilter = String(req.urlFilter ?? "").toLowerCase();
+    const droppedCount = session.consoleDroppedCount;
+    const repeatedCount = session.consoleRepeatedCount;
+    const payload = { entries: [], droppedCount, repeatedCount };
+    let length = JSON.stringify(payload).length;
+    const consoleMaxChars = clamp(Number(req.maxChars) || 16000, 1, 64000);
+    if (consoleMaxChars < length) {
+      throw { code: "INVALID_ARGUMENT", message: "maxChars is too small for the console counts." };
+    }
+    if (!session.privateHandoff) {
+      for (let i = session.consoleRing.length - 1; i >= 0; i--) {
+        const entry = session.consoleRing[i];
+        if (level !== "all" && entry.level !== level) continue;
+        if (urlFilter && ![entry.text, entry.url, entry.frameOrigin].some((value) => value.toLowerCase().includes(urlFilter))) continue;
+        length += JSON.stringify(entry).length + (payload.entries.length ? 1 : 0);
+        if (length > consoleMaxChars) break;
+        payload.entries.unshift(entry);
+      }
+    }
+    jsonResult = JSON.stringify(payload);
+    rowCount = payload.entries.length;
+  } else if (mode === "network") {
     const netRes = await extractNetworkResponses(tab.id, {
       urlFilter: req.urlFilter || null,
       maxChars
@@ -749,7 +773,7 @@ async function handleExtractCommand(req, preResolvedTab = null) {
   } else if (mode === "text") {
     text = await extractTextAcrossFrames(tab.id, req.selector || null, maxChars, childFrames);
   } else {
-    throw { code: "INVALID_ARGUMENT", message: `Unsupported extract mode: ${mode}. Use auto, tables, text, kpis, eval, network, or downloads.` };
+    throw { code: "INVALID_ARGUMENT", message: `Unsupported extract mode: ${mode}. Use auto, tables, text, kpis, eval, network, console, or downloads.` };
   }
 
   resetIdleTimer(tab.id);
@@ -1156,6 +1180,14 @@ async function captureFullPageScreenshot(tabId, quality, fitBox, pixelRatio) {
     return shot;
   }
 
+  const pageBackground = await pageScriptValue(tabId, null, `(() => {
+    for (const el of [document.body, document.documentElement]) {
+      const color = el && getComputedStyle(el).backgroundColor;
+      if (color && color !== "transparent" && !/^rgba\\([^)]*,\\s*0(?:\\.0+)?\\)$/.test(color)) return color;
+    }
+    return null;
+  })()`).catch(() => null);
+  const dark = state.tabSessions.get(tabId)?.emulation?.colorScheme === "dark";
   const wanted = Math.min(pageH, FULL_PAGE_LIMITS.maxHeight);
   let truncated = pageH > wanted;
   const startedAt = performance.now();
@@ -1194,14 +1226,14 @@ async function captureFullPageScreenshot(tabId, quality, fitBox, pixelRatio) {
             canvas = new OffscreenCanvas(size.width, size.height);
             ctx = canvas.getContext("2d");
             ctx.imageSmoothingQuality = "high";
-            // White, not transparent (black in a JPEG), where a capture leaves a gap.
-            ctx.fillStyle = "#ffffff";
+            // A scroll-snap gap should use the page canvas color, not JPEG transparency.
+            ctx.fillStyle = typeof pageBackground === "string" && pageBackground ? pageBackground : dark ? "#121212" : "#ffffff";
             ctx.fillRect(0, 0, size.width, size.height);
             scaleX = size.width / viewW;
             scaleY = size.height / wanted;
           }
           // This capture shows page rows scrollTop .. scrollTop + viewH; draw the ones not drawn yet. (A page that
-          // snaps its scroll can land past `covered`; those rows stay white.)
+          // snaps its scroll can land past `covered`; those rows keep the background color.)
           const from = Math.max(covered, scrollTop);
           const to = Math.min(scrollTop + viewH, wanted);
           if (to <= covered + 0.5) break; // the page did not scroll any further: it ends here

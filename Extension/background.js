@@ -19,6 +19,7 @@ importScripts("background/dom-actions.js");
 importScripts("background/dom-extract-and-screenshots.js");
 
 // Command entry points can use all of the helpers above.
+importScripts("background/recorder.js");
 importScripts("background/commands-and-rpc.js");
 
 // Register lifecycle handlers before starting the bridge on this wake.

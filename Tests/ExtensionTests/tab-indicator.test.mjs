@@ -772,3 +772,59 @@ test("request cancellation and explicit detach cannot strand a paused action", a
   assert.equal((await second).response.error?.code, "CANCELLED");
   assert.equal(page.host, null);
 });
+
+test("private handoff shows an amber Stop-only pill, ignores user input, acknowledges but never forwards private frames", async (t) => {
+  let releaseCapture;
+  let holdCapture = false;
+  const { sb, pages } = withSandbox(t, {
+    fallback(_tabId, method, params) {
+      if (holdCapture && method === "Page.captureScreenshot" && params.optimizeForSpeed) {
+        return new Promise((resolve) => { releaseCapture = () => resolve({ data: "before-handoff" }); });
+      }
+    }
+  });
+  await observe(sb, VISIBLE);
+  const page = pages.page(VISIBLE);
+  await waitFor(() => page.shown && sb.eval("!state.tabSessions.get(31).captureInFlight"), "initial preview to settle");
+  holdCapture = true;
+  const inFlight = sb.call("captureAndEmitFrame", VISIBLE);
+  await waitFor(() => Boolean(releaseCapture), "capture to start");
+
+  await sb.deliver({ type: "tab_control", state: "human_handoff", tabId: VISIBLE });
+  await waitFor(() => page.text === "Your turn · Click Continue in UseMac", "private handoff pill");
+  assert.match(page.part("frame").className, /human_handoff/);
+  assert.match(page.host.shadow.querySelector("style").textContent, /#D97706[\s\S]*max-width: calc\(100vw - 24px\)[\s\S]*flex-wrap: wrap/);
+  assert.equal(page.part("stop").hasAttribute("hidden"), false);
+  assert.equal(page.part("resume").hasAttribute("hidden"), true);
+  assert.equal(page.part("human-step").hasAttribute("hidden"), true);
+  assert.equal(sb.eval("state.tabSessions.get(31).idleTimer"), null);
+  page.document.body.dispatch("keydown", { key: "a" });
+  // Even a valid isolated-world indicator binding cannot enter user-paused mode during a handoff.
+  const ind = indicator(sb, VISIBLE);
+  sb.debuggerEvent(VISIBLE, "Runtime.bindingCalled", {
+    name: "__usemacTabIndicatorStop", executionContextId: ind.contextId,
+    payload: JSON.stringify({ token: ind.token, action: "user_input", eventType: "keydown" })
+  });
+  assert.equal(indicator(sb, VISIBLE).userPaused, false);
+  const frameCount = sb.sent.filter((msg) => msg.type === "frame").length;
+  const captureCount = sb.callsTo("debugger.sendCommand").filter(({ args }) => args[1] === "Page.captureScreenshot").length;
+  sb.debuggerEvent(VISIBLE, "Page.screencastFrame", { data: "private", sessionId: 71 });
+  assert.ok(sb.callsTo("debugger.sendCommand").some(({ args }) => args[1] === "Page.screencastFrameAck" && args[2].sessionId === 71));
+  await sb.call("captureAndEmitFrame", VISIBLE);
+  assert.equal(sb.callsTo("debugger.sendCommand").filter(({ args }) => args[1] === "Page.captureScreenshot").length, captureCount);
+  assert.equal(sb.sent.filter((msg) => msg.type === "frame").length, frameCount);
+
+  await sb.deliver({ type: "tab_control", state: "handoff_ended", tabId: VISIBLE });
+  await waitFor(() => page.text === ACTIVE_TEXT, "active pill");
+  holdCapture = false;
+  releaseCapture();
+  await inFlight;
+  assert.equal(sb.sent.filter((msg) => msg.type === "frame").length, frameCount, "the pre-handoff capture is stale");
+  assert.equal(sb.eval("Boolean(state.tabSessions.get(31).idleTimer)"), true);
+  sb.debuggerEvent(VISIBLE, "Page.screencastFrame", {
+    data: "stale-private", sessionId: 72, metadata: { timestamp: (Date.now() - 1000) / 1000 }
+  });
+  assert.equal(sb.sent.filter((msg) => msg.type === "frame").length, frameCount);
+  sb.debuggerEvent(VISIBLE, "Page.screencastFrame", { data: "public", sessionId: 73 });
+  assert.equal(sb.sent.filter((msg) => msg.type === "frame").at(-1).jpegBase64, "public");
+});
