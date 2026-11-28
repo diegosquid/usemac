@@ -6,6 +6,15 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-28
+
+UseMac 1.0. It includes everything in 1.0.0-rc.1 and 1.0.0-rc.2 below. The agent protocol is version `1`, and within
+1.x it follows the [compatibility policy](docs/COMPATIBILITY.md).
+
+### Added
+
+- **Brazilian Portuguese for the new screens:** the human handoff card and pill, the live preview's handoff and recording states, **Settings → Skills**, **Save as Skill…** in History and the skill recorder's notices. The Chrome extension's own text (its popup and the pill inside a tab) is still in English.
+
 ## [1.0.0-rc.2] - 2026-11-28
 
 The second release candidate for 1.0. The agent protocol stays at version `1`: the new method and fields are additive.
@@ -424,7 +433,8 @@ First public release.
 - Live preview HUD, on-device vision (Apple Vision OCR and a local MLX model) and a first-run setup guide.
 - Sparkle 2 updates and a drag-to-Applications DMG.
 
-[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.0.0-rc.2...HEAD
+[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/diegosquid/usemac/compare/v0.11.0...v1.0.0
 [1.0.0-rc.2]: https://github.com/diegosquid/usemac/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/diegosquid/usemac/compare/v0.11.0...v1.0.0-rc.1
 [0.11.0]: https://github.com/diegosquid/usemac/compare/v0.10.0...v0.11.0
