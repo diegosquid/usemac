@@ -301,6 +301,7 @@ node --test Tests/ExtensionTests/*.test.mjs
 
 - [Agent Guide](.agents/AGENTS.md) — Complete setup, Unix socket, MCP, CLI, and reliability reference
 - [Agent Skill](.agents/skills/usemac/SKILL.md) — Compact ≤ 5.5 KB core skill installed by `usemac install-skill` (full spec in [references/REFERENCE.md](.agents/skills/usemac/references/REFERENCE.md))
+- [Compatibility Policy](docs/COMPATIBILITY.md) — Protocol version, capabilities, what stays stable, and the legacy MCP tool names
 - [Chrome Extension Bridge Protocol](docs/BRIDGE-PROTOCOL.md) — WebSocket + CDP bridge specification
 - [Live Smoke Run](docs/SMOKE.md) — Pre-release live check via `scripts/smoke.sh`
 - [Chrome Web Store Release](docs/CHROME-WEB-STORE.md) — Store ID (`USEMAC_CHROME_EXTENSION_ID`), packaging, and submission

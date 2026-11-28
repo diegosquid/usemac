@@ -6,6 +6,10 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Protocol version and capabilities:** `status` (socket, `usemac status` with and without `--json`, and MCP) reports `protocolVersion` (now `1`) and `capabilities`, the sorted socket methods the daemon answers. `usemac status` prints one line when the CLI and the daemon speak different protocol versions and says which side is older. A status from an older daemon still decodes. [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) says what stays stable within a major version, how additive and breaking changes are made, and that the legacy MCP tool names are accepted throughout 1.x.
+
 ## [0.11.0] - 2026-11-27
 
 ### Added
