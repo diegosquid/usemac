@@ -443,14 +443,11 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
 
         cancelPermissionPolling()
 
-        lock.lock()
-        let mode = currentMode
-        let targetApp = currentTargetApp
-        let existingStream = stream
-        let existingKey = activeTargetKey
-        let existingSize = activeSourceSize
-        let pinned = pinnedPid == targetApp?.pid ? pinnedWindowID : nil
-        lock.unlock()
+        let (mode, targetApp, existingStream, existingKey, existingSize, pinned) = lock.withLock {
+            () -> (HUDStreamMode, AppDescriptor?, SCStream?, StreamTargetKey?, CGSize, CGWindowID?) in
+            let pinned: CGWindowID? = pinnedPid == currentTargetApp?.pid ? pinnedWindowID : nil
+            return (currentMode, currentTargetApp, stream, activeTargetKey, activeSourceSize, pinned)
+        }
 
         if existingStream == nil {
             emitStatus(.connecting)
@@ -484,9 +481,7 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
             resolved = target
         case .waitingForWindow:
             stopCurrentStreamIfNeeded(generation: gen, keepMetadataLoop: true)
-            lock.lock()
-            let lastFrameIsTargetApp = lastStreamedPid != nil && lastStreamedPid == targetApp?.pid
-            lock.unlock()
+            let lastFrameIsTargetApp = lock.withLock { lastStreamedPid != nil && lastStreamedPid == targetApp?.pid }
             // Same app: keep its last frame on screen while its window comes back. Another app: clear the
             // preview rather than show the previous app's window under the new name. Either way, keep
             // retrying from the metadata loop.
@@ -503,17 +498,19 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
 
         if let existingStream {
             if existingKey == resolved.key {
-                lock.lock()
-                guard isActive, self.generation == gen, self.stream === existingStream else {
-                    lock.unlock()
-                    return
+                // nil: the stream changed meanwhile, so stop here.
+                let resizeUpdate: Bool? = lock.withLock {
+                    guard isActive, self.generation == gen, self.stream === existingStream else {
+                        return nil
+                    }
+                    applySourceLocked(resolved)
+                    let needsResizeUpdate = existingSize != resolved.sourceSize
+                    if needsResizeUpdate {
+                        activeSourceSize = resolved.sourceSize
+                    }
+                    return needsResizeUpdate
                 }
-                applySourceLocked(resolved)
-                let needsResizeUpdate = existingSize != resolved.sourceSize
-                if needsResizeUpdate {
-                    activeSourceSize = resolved.sourceSize
-                }
-                lock.unlock()
+                guard let needsResizeUpdate = resizeUpdate else { return }
 
                 if needsResizeUpdate {
                     try? await existingStream.updateConfiguration(config)
@@ -524,15 +521,16 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
             }
 
             // Target changed while stream is running: update filter & configuration smoothly
-            lock.lock()
-            guard isActive, self.generation == gen, self.stream === existingStream else {
-                lock.unlock()
-                return
+            let stillCurrent: Bool = lock.withLock {
+                guard isActive, self.generation == gen, self.stream === existingStream else {
+                    return false
+                }
+                activeTargetKey = resolved.key
+                activeSourceSize = resolved.sourceSize
+                applySourceLocked(resolved)
+                return true
             }
-            activeTargetKey = resolved.key
-            activeSourceSize = resolved.sourceSize
-            applySourceLocked(resolved)
-            lock.unlock()
+            guard stillCurrent else { return }
 
             do {
                 try await existingStream.updateContentFilter(resolved.filter)
@@ -543,13 +541,13 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
                 return
             } catch {
                 // Fall back to recreating the stream if updateContentFilter fails
-                lock.lock()
-                if self.stream === existingStream {
-                    self.stream = nil
-                    self.activeTargetKey = nil
-                    self.activeSourceSize = .zero
+                lock.withLock {
+                    if self.stream === existingStream {
+                        self.stream = nil
+                        self.activeTargetKey = nil
+                        self.activeSourceSize = .zero
+                    }
                 }
-                lock.unlock()
                 try? await existingStream.stopCapture()
                 guard isStillActive(generation: gen), !Task.isCancelled else { return }
             }
@@ -589,18 +587,21 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
             return
         }
 
-        lock.lock()
-        guard isActive, self.generation == gen else {
-            lock.unlock()
+        let (installed, supersededStream): (Bool, SCStream?) = lock.withLock {
+            guard isActive, self.generation == gen else {
+                return (false, nil)
+            }
+            let supersededStream = self.stream
+            self.stream = newStream
+            self.activeTargetKey = resolved.key
+            self.activeSourceSize = resolved.sourceSize
+            applySourceLocked(resolved)
+            return (true, supersededStream)
+        }
+        guard installed else {
             try? await newStream.stopCapture()
             return
         }
-        let supersededStream = self.stream
-        self.stream = newStream
-        self.activeTargetKey = resolved.key
-        self.activeSourceSize = resolved.sourceSize
-        applySourceLocked(resolved)
-        lock.unlock()
 
         if let supersededStream, supersededStream !== newStream {
             try? await supersededStream.stopCapture()
@@ -822,15 +823,13 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
     }
 
     private func refreshAutoWindowMetadata(generation gen: UInt64) async {
-        lock.lock()
-        let shouldCheck = isActive && self.generation == gen && currentMode == .autoWindow
-            && currentTargetApp != nil && runningReconcileToken == nil
-        let targetApp = currentTargetApp
-        let existingStream = stream
-        let existingKey = activeTargetKey
-        let existingSize = activeSourceSize
-        let pinned = pinnedPid == targetApp?.pid ? pinnedWindowID : nil
-        lock.unlock()
+        let (shouldCheck, targetApp, existingStream, existingKey, existingSize, pinned) = lock.withLock {
+            () -> (Bool, AppDescriptor?, SCStream?, StreamTargetKey?, CGSize, CGWindowID?) in
+            let shouldCheck = isActive && self.generation == gen && currentMode == .autoWindow
+                && currentTargetApp != nil && runningReconcileToken == nil
+            let pinned: CGWindowID? = pinnedPid == currentTargetApp?.pid ? pinnedWindowID : nil
+            return (shouldCheck, currentTargetApp, stream, activeTargetKey, activeSourceSize, pinned)
+        }
 
         guard shouldCheck else { return }
         guard let shareable = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) else {
@@ -841,11 +840,11 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
         switch resolveTarget(in: shareable, mode: .autoWindow, targetApp: targetApp, pinnedWindowId: pinned) {
         case .target(let resolved):
             if existingStream != nil, resolved.key == existingKey, resolved.sourceSize == existingSize {
-                lock.lock()
-                if isActive, self.generation == gen, self.stream === existingStream {
-                    applySourceLocked(resolved)
+                lock.withLock {
+                    if isActive, self.generation == gen, self.stream === existingStream {
+                        applySourceLocked(resolved)
+                    }
                 }
-                lock.unlock()
             } else {
                 // The target moved to another real window, the pinned one was resized, or a window showed up
                 // while waiting.

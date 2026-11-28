@@ -94,7 +94,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         case ready
     }
 
-    private final class ExtensionSession {
+    // @unchecked: the `var` fields are written only while the bridge's `lock` is held (sessions live in `sessions`).
+    private final class ExtensionSession: @unchecked Sendable {
         let id: String
         let connection: NWConnection
         var authState: AuthState
