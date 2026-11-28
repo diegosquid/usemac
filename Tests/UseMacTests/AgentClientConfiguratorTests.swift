@@ -519,6 +519,54 @@ final class AgentClientConfiguratorTests: XCTestCase {
         }
     }
 
+    /// Every in-place edit is checked against the parsed original before it is written. These configs must pass
+    /// that check, and the written result must equal the original with only UseMac's entry changed.
+    func testInPlaceEditsChangeOnlyUseMacsEntryInTheParsedDocument() throws {
+        try withFixture { fixture in
+            for client in [AgentClientID.cursor, .zed, .gitHubCopilot] {
+                let key = try XCTUnwrap(client.jsonServersKey)
+                let configs = [
+                    "{}",
+                    "{\n  \"theme\": \"dark\"\n}\n",
+                    #"{"\#(key)":{"anotherServer":{"command":"/bin/echo","args":["existing"]},"usemac":{"command":"/old","args":["mcp"]}},"ui":{"enabled":true},"count":7}"#,
+                    "{\r\n\t\"\(key)\": {\r\n\t\t\"other\": {\"type\": \"http\", \"url\": \"https://example.com/mcp\"}\r\n\t}\r\n}",
+                    // An escaped key still names UseMac's entry.
+                    "{\"\(key)\": {\"use\\u006dac\": {\"command\": \"/old\"}}, \"n\": [1, 2.5, true, null, \"\\u00e9\"]}"
+                ]
+                var entry: [String: Any] = ["command": cliPath, "args": ["mcp"]]
+                if client == .zed { entry["env"] = [String: Any]() }
+                if client == .gitHubCopilot {
+                    entry["type"] = "stdio"
+                    entry["tools"] = ["*"]
+                }
+
+                for original in configs {
+                    let path = client.configRelativePath
+                    try fixture.write(original, to: path)
+                    let originalObject = try parsedObject(original)
+
+                    try configure(client, in: fixture)
+                    var expected = originalObject
+                    var servers = expected[key] as? [String: Any] ?? [:]
+                    servers["usemac"] = entry
+                    expected[key] = servers
+                    let connected = try parsedObject(fixture.read(path))
+                    XCTAssertEqual(NSDictionary(dictionary: connected), NSDictionary(dictionary: expected), original)
+
+                    try fixture.configurator.disconnect(client: client, confirmedBy: click)
+                    servers["usemac"] = nil
+                    expected[key] = servers
+                    let disconnected = try parsedObject(fixture.read(path))
+                    XCTAssertEqual(NSDictionary(dictionary: disconnected), NSDictionary(dictionary: expected), original)
+                }
+            }
+        }
+    }
+
+    private func parsedObject(_ text: String) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    }
+
     private struct Fixture {
         let root: URL
 

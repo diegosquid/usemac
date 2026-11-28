@@ -480,6 +480,68 @@ private enum JSONMCPConfiguration {
     }
 
     static func update(_ original: Data?, entry: Entry, target: Target) throws -> ConfigUpdate {
+        try verified(splicedUpdate(original, entry: entry, target: target), original: original, entry: entry, target: target)
+    }
+
+    static func remove(_ original: Data?, target: Target) throws -> ConfigUpdate {
+        try verified(splicedRemoval(original, target: target), original: original, entry: nil, target: target)
+    }
+
+    /// Proves an edit before anything is written: the result must be strict JSON that lists the servers object and
+    /// UseMac's entry once, and whose parsed value differs from the original's only in that entry (`entry` set, or
+    /// removed when nil). Otherwise nothing is written and the user gets the same steps as for a file with comments.
+    private static func verified(
+        _ result: ConfigUpdate, original: Data?, entry: Entry?, target: Target
+    ) throws -> ConfigUpdate {
+        guard let updated = result.updated else { return result }
+        let failure = manualSetupError(target, entry: entry, reason: "couldn’t be edited safely")
+        let bytes = [UInt8](updated)
+        guard let object = try? JSONSerialization.jsonObject(with: updated),
+              let document = object as? [String: Any],
+              let root = try? StrictJSONScanner.rootObject(bytes),
+              root.members.filter({ $0.key == target.serversKey }).count == 1,
+              let serversValue = root.members.first(where: { $0.key == target.serversKey })?.value,
+              let servers = try? StrictJSONScanner.object(in: bytes, at: serversValue.lowerBound),
+              servers.members.filter({ $0.key == serverName }).count == (entry == nil ? 0 : 1) else {
+            throw failure
+        }
+
+        // A fresh file has no original to compare with.
+        guard let original, !original.isEmpty else { return result }
+        guard var expected = (try? JSONSerialization.jsonObject(with: original)) as? [String: Any] else {
+            throw failure
+        }
+        var expectedServers = expected[target.serversKey] as? [String: Any] ?? [:]
+        if let entry {
+            expectedServers[serverName] = dictionary(for: entry)
+        } else {
+            expectedServers[serverName] = nil
+        }
+        expected[target.serversKey] = expectedServers
+        guard let actual = canonical(document), let wanted = canonical(expected), actual == wanted else {
+            throw failure
+        }
+        return result
+    }
+
+    /// The parsed value in a canonical form (sorted keys), so two values compare independently of their text.
+    private static func canonical(_ value: [String: Any]) -> Data? {
+        try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
+    }
+
+    private static func dictionary(for entry: Entry) -> [String: Any] {
+        var object: [String: Any] = [:]
+        for field in entry {
+            switch field.value {
+            case .string(let text): object[field.key] = text
+            case .strings(let items): object[field.key] = items
+            case .emptyObject: object[field.key] = [String: Any]()
+            }
+        }
+        return object
+    }
+
+    private static func splicedUpdate(_ original: Data?, entry: Entry, target: Target) throws -> ConfigUpdate {
         guard let original, !original.isEmpty else {
             let object = serversObject(entry, indent: "  ", unit: "  ", newline: "\n")
             let text = "{\n  \(quoted(target.serversKey)): \(object)\n}\n"
@@ -542,7 +604,7 @@ private enum JSONMCPConfiguration {
         return ConfigUpdate(hasServer: false, updated: splice(bytes, (object.open + 1)..<object.close, text))
     }
 
-    static func remove(_ original: Data?, target: Target) throws -> ConfigUpdate {
+    private static func splicedRemoval(_ original: Data?, target: Target) throws -> ConfigUpdate {
         guard let original, !original.isEmpty else { return ConfigUpdate(hasServer: false, updated: nil) }
         let parsed = try parse(original, target: target, entry: nil)
         let bytes = parsed.bytes
@@ -618,17 +680,8 @@ private enum JSONMCPConfiguration {
     }
 
     private static func matches(_ existing: Any?, _ entry: Entry) -> Bool {
-        guard let existing = existing as? [String: Any] else { return false }
-        var desired: [String: Any] = [:]
-        for field in entry {
-            switch field.value {
-            case .string(let text): desired[field.key] = text
-            case .strings(let items): desired[field.key] = items
-            case .emptyObject: desired[field.key] = [String: Any]()
-            }
-        }
-        guard let current = try? JSONSerialization.data(withJSONObject: existing, options: [.sortedKeys]),
-              let wanted = try? JSONSerialization.data(withJSONObject: desired, options: [.sortedKeys]) else {
+        guard let existing = existing as? [String: Any],
+              let current = canonical(existing), let wanted = canonical(dictionary(for: entry)) else {
             return false
         }
         return current == wanted
