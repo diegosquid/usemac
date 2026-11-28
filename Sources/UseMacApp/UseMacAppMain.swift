@@ -45,6 +45,10 @@ public final class UseMacAppDelegate: NSObject, NSApplicationDelegate, NSMenuDel
         state.onShowPermissionHelper = { [weak self] kind in
             self?.permissionHelperController.show(for: kind)
         }
+        // A click on an "expired" approval notification opens History.
+        ApprovalNotifier.shared.onOpenHistory = { [weak self] in
+            self?.controlCenterController.show(section: .audit)
+        }
 
         let hotKeys = HotKeyManager()
         hotKeys.onToggleHUD = { [weak self] in

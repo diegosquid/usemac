@@ -9,6 +9,7 @@ All notable changes to UseMac are documented here. The format follows
 ### Added
 
 - **Locked screen:** while the Mac's screen is locked, steps that need real keyboard or mouse input and foreground bursts fail with the new `SCREEN_LOCKED` error (CLI exit code 6) before anything is sent, so typed text can't land in the password field. Background steps and the Chrome tools keep working. A native capture that fails while the screen is locked also returns `SCREEN_LOCKED`, and `status` reports `screenLocked`.
+- **Approval notifications:** when an agent waits for an Ask approval, UseMac posts a macOS notification that says which agent wants to do what and where, and replaces it with a "request expired" notice if nobody answers in time. The notification never answers the prompt; clicking it only brings the prompt forward. Turn it off in **Settings → General → Safety**.
 
 ### Changed
 
