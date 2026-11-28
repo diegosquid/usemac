@@ -17,7 +17,7 @@ All notable changes to UseMac are documented here. The format follows
 
 ### Changed
 
-- Split the Swift accessibility indexer (`AXIndexer.swift`) into smaller files without changing its behaviour.
+- Split the largest Swift sources (`AXIndexer.swift`, `AppState.swift`, `ChromeExtensionBridge.swift` and `Models.swift`) into smaller files without changing their behaviour.
 
 ### Security
 
