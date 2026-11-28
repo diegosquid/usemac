@@ -72,12 +72,14 @@ class FakeNode {
     return false;
   }
 
-  /** Light-DOM descendants with that tag (never inside shadow roots, like the real querySelectorAll). */
-  querySelectorAll(tag) {
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+
+  /** Light-DOM descendants matching a simple selector, never inside shadow roots. */
+  querySelectorAll(selector) {
     const out = [];
     const walk = (node) => {
       for (const child of node.childNodes) {
-        if (child.tagName && child.tagName.toLowerCase() === String(tag).toLowerCase()) out.push(child);
+        if (child.matches?.(selector)) out.push(child);
         walk(child);
       }
     };
@@ -116,6 +118,20 @@ class FakeElement extends FakeNode {
     this.popoverOpen = false;
     this.rect = { left: 0, top: 0, width: 0, height: 0 };
   }
+
+  get id() { return this.getAttribute("id") || ""; }
+  get type() { return this.getAttribute("type") || (this.localName === "input" ? "text" : ""); }
+  get children() { return this.childNodes; }
+  get parentElement() { return this.parentNode instanceof FakeElement ? this.parentNode : null; }
+
+  closest(selector) {
+    for (let node = this; node; node = node.parentElement) {
+      if (node.matches(selector)) return node;
+    }
+    return null;
+  }
+
+  getClientRects() { return [this.getBoundingClientRect()]; }
 
   get localName() {
     return this.tagName.toLowerCase();
@@ -178,7 +194,24 @@ class FakeElement extends FakeNode {
 
   matches(selector) {
     if (selector === ":popover-open") return this.popoverOpen && this.isConnected;
-    return false;
+    return selector.split(",").some((part) => {
+      part = part.trim();
+      if (part === "*") return true;
+      const not = part.match(/:not\(([^()]+)\)$/);
+      if (not) return !this.matches(not[1]) && this.matches(part.slice(0, not.index));
+      const levels = part.split(" > ");
+      if (levels.length > 1) return this.matches(levels.pop()) && Boolean(this.parentElement?.matches(levels.join(" > ")));
+      const nth = part.match(/:nth-of-type\((\d+)\)$/);
+      if (nth) {
+        const siblings = this.parentNode?.children?.filter((node) => node.localName === this.localName) || [];
+        return siblings.indexOf(this) + 1 === Number(nth[1]) && this.matches(part.slice(0, nth.index));
+      }
+      const match = /^([\w-]*)(?:#([\w-]+)|\[([\w-]+)(?:=["']?([^"']*?)["']?)?\])?$/.exec(part);
+      if (!match || (!match[1] && !match[2] && !match[3])) return false;
+      const [, tag, id, attr, value] = match;
+      return (!tag || tag === this.localName) && (!id || this.id === id) &&
+        (!attr || (value === undefined ? this.hasAttribute(attr) : this.getAttribute(attr) === value));
+    });
   }
 
   removeChild(child) {
@@ -194,6 +227,7 @@ class FakeElement extends FakeNode {
     const path = [];
     for (let node = this; node; node = node.parentNode || node.hostElement || null) path.push(node);
     const event = {
+      ...init,
       type,
       target: this,
       isTrusted: init.isTrusted !== false,
@@ -306,9 +340,10 @@ class FakeMutationObserver {
  * @param {(event: object) => void} options.onBinding  Called with Runtime.bindingCalled params.
  */
 class FakePage {
-  constructor(tabId, { onBinding }) {
+  constructor(tabId, { onBinding, sessionId }) {
     this.tabId = tabId;
     this.onBinding = onBinding;
+    this.sessionId = sessionId;
     this.bindings = new Set();
     this.nextContextId = tabId * 100;
     this.calls = [];
@@ -327,7 +362,7 @@ class FakePage {
     this.dispose();
     this.document = new FakeDocument();
     this.world = null;
-    this.frameId = `frame-${this.tabId}`;
+    this.frameId = this.sessionId ? `frame-${this.tabId}-${this.sessionId}` : `frame-${this.tabId}`;
     this.navigations = (this.navigations || 0) + 1;
   }
 
@@ -375,6 +410,8 @@ class FakePage {
         console
       };
       world.globalThis = world;
+      world.window = world;
+      world.getComputedStyle = () => ({ display: "block", visibility: "visible", opacity: "1" });
       this.world = { id: ++this.nextContextId, context: vm.createContext(world), document: doc };
       this.installBindings();
     }
@@ -394,6 +431,10 @@ class FakePage {
     if (method === "Runtime.addBinding") {
       this.bindings.add(params.name);
       this.installBindings();
+      return {};
+    }
+    if (method === "Runtime.removeBinding") {
+      this.bindings.delete(params.name);
       return {};
     }
     if (method === "Page.createIsolatedWorld") {
@@ -430,16 +471,18 @@ class FakePage {
 function createFakePages(fallback = () => undefined) {
   const pages = new Map();
   let sandbox = null;
-  const pageFor = (tabId) => {
-    if (!pages.has(tabId)) {
+  const pageFor = (tabId, sessionId = null) => {
+    const key = sessionId ? `${tabId}:${sessionId}` : tabId;
+    if (!pages.has(key)) {
       pages.set(
-        tabId,
+        key,
         new FakePage(tabId, {
-          onBinding: (params) => sandbox?.chrome.debugger.onEvent.emit({ tabId }, "Runtime.bindingCalled", params)
+          sessionId,
+          onBinding: (params) => sandbox?.debuggerEvent(tabId, "Runtime.bindingCalled", params, sessionId)
         })
       );
     }
-    return pages.get(tabId);
+    return pages.get(key);
   };
   return {
     pages,
@@ -447,8 +490,8 @@ function createFakePages(fallback = () => undefined) {
     attach(sb) {
       sandbox = sb;
     },
-    cdp(tabId, method, params) {
-      const handled = pageFor(tabId).handle(method, params);
+    cdp(tabId, method, params, sessionId) {
+      const handled = pageFor(tabId, sessionId).handle(method, params);
       return handled === undefined ? fallback(tabId, method, params) : handled;
     },
     /** Clears all pending page timers so Node exits immediately after tests finish. */

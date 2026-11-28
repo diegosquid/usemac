@@ -97,6 +97,7 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
     public var returnDiffOnly: Bool?
     public var observationMode: ObservationMode?
     public var waitForLeaseMs: Int?
+    public var emulation: BrowserEmulationParams?
     public var dialogAction: String?
     public var dialogPromptText: String?
 
@@ -115,7 +116,8 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
         observationMode: ObservationMode? = nil,
         waitForLeaseMs: Int? = nil,
         dialogAction: String? = nil,
-        dialogPromptText: String? = nil
+        dialogPromptText: String? = nil,
+        emulation: BrowserEmulationParams? = nil
     ) {
         self.url = url
         self.profile = profile
@@ -132,6 +134,7 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
         self.waitForLeaseMs = waitForLeaseMs
         self.dialogAction = dialogAction
         self.dialogPromptText = dialogPromptText
+        self.emulation = emulation
     }
 }
 
@@ -303,6 +306,7 @@ public struct BrowserExtractParams: Codable, Equatable, Sendable {
     public var maxChars: Int?
     public var urlFilter: String?
     public var scanVertical: Bool?
+    public var level: String?
     public var frameIndex: Int?
 
     public var normalizedMode: String { mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -318,7 +322,8 @@ public struct BrowserExtractParams: Codable, Equatable, Sendable {
         maxChars: Int? = 16000,
         urlFilter: String? = nil,
         scanVertical: Bool? = nil,
-        frameIndex: Int? = nil
+        frameIndex: Int? = nil,
+        level: String? = nil
     ) {
         self.profile = profile
         self.tabId = tabId
@@ -330,6 +335,7 @@ public struct BrowserExtractParams: Codable, Equatable, Sendable {
         self.urlFilter = urlFilter
         self.scanVertical = scanVertical
         self.frameIndex = frameIndex
+        self.level = level
     }
 
     public init(from decoder: Decoder) throws {
@@ -344,6 +350,7 @@ public struct BrowserExtractParams: Codable, Equatable, Sendable {
         self.urlFilter = try c.decodeIfPresent(String.self, forKey: .urlFilter)
         self.scanVertical = try c.decodeIfPresent(Bool.self, forKey: .scanVertical)
         self.frameIndex = try c.decodeIfPresent(Int.self, forKey: .frameIndex)
+        self.level = try c.decodeIfPresent(String.self, forKey: .level)
     }
 }
 
@@ -452,6 +459,7 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
     public var includeTables: Bool?
     public var diffCrop: Bool?
     public var waitForLeaseMs: Int?
+    public var emulation: BrowserEmulationParams?
     public var dialogAction: String?
     public var dialogPromptText: String?
 
@@ -472,7 +480,8 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
         diffCrop: Bool? = nil,
         waitForLeaseMs: Int? = nil,
         dialogAction: String? = nil,
-        dialogPromptText: String? = nil
+        dialogPromptText: String? = nil,
+        emulation: BrowserEmulationParams? = nil
     ) {
         self.profile = profile
         self.tabId = tabId
@@ -491,6 +500,7 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
         self.waitForLeaseMs = waitForLeaseMs
         self.dialogAction = dialogAction
         self.dialogPromptText = dialogPromptText
+        self.emulation = emulation
     }
 
     public init(from decoder: Decoder) throws {
@@ -512,6 +522,7 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
         self.waitForLeaseMs = try c.decodeIfPresent(Int.self, forKey: .waitForLeaseMs)
         self.dialogAction = try c.decodeIfPresent(String.self, forKey: .dialogAction)
         self.dialogPromptText = try c.decodeIfPresent(String.self, forKey: .dialogPromptText)
+        self.emulation = try c.decodeIfPresent(BrowserEmulationParams.self, forKey: .emulation)
     }
 }
 

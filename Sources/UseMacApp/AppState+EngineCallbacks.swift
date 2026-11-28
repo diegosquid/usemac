@@ -14,7 +14,14 @@ extension AppState {
         // `report_prepare` opens its review window (ProblemReportWindow.swift).
         ProblemReportReviewController.shared.attach(to: engine)
         // `debug_capture` asks which window is the live preview, Settings, … (DebugCaptureWindows.swift).
-        DebugCaptureWindows.attach(to: engine)
+        engine.setDebugCaptureWindowProvider {
+            await MainActor.run {
+                DebugCaptureWindows.current().filter {
+                    let panel = NSApp.window(withWindowNumber: Int($0.windowId)) as? ApprovalPromptPanel
+                    return panel?.isPrivateHandoff != true
+                }
+            }
+        }
         engine.onOverlayEvent = { [weak self] event in
             Task { @MainActor [weak self] in
                 self?.handleOverlayEvent(event)
@@ -33,9 +40,11 @@ extension AppState {
         engine.liveStreamer.onFrame = { [weak self] surface, width, height, sourceBounds, sourceName, isWindow, windowId, pid in
             // nonisolated(unsafe): an IOSurface may be used from any thread, and the streamer keeps no reference to it.
             nonisolated(unsafe) let frameSurface = surface
+            let receivedAt = ProcessInfo.processInfo.systemUptime
             Task { @MainActor [weak self] in
                 guard let self, self.isStreamActive, !self.isBrowserStreamActive,
-                      !self.showingFrozenBrowserFrame, !self.chromePreviewHidden else { return }
+                      !self.showingFrozenBrowserFrame, !self.chromePreviewHidden, !self.isHandoffPreviewPrivate,
+                      receivedAt >= self.previewPrivacyBoundary else { return }
                 if self.hudStreamMode == .autoWindow, let target = self.liveStreamTargetApp,
                    let targetWindowId = target.windowId {
                     guard isWindow, pid == target.pid, windowId == targetWindowId else { return }
@@ -179,7 +188,7 @@ extension AppState {
                             self.hudDeck.removeAll { card in
                                 let matches = card.id == cardId || (card.isBrowser && card.browserTabId == tabId)
                                 // A stop acknowledgement must not discard a pinned, settled card's last frame.
-                                return matches && !(self.isHUDManuallyPinned && !card.isBusy)
+                                return matches && !card.isWaitingForHuman && !(self.isHUDManuallyPinned && !card.isBusy)
                             }
                         }
                         if self.hudDeck.count != beforeCount {
@@ -249,6 +258,7 @@ extension AppState {
     nonisolated func decodeBrowserFrame(
         tabId: Int?, jpegData: Data, width: Int, height: Int, profileName: String, title: String
     ) {
+        let receivedAt = ProcessInfo.processInfo.systemUptime
         Self.browserFrameDecodeQueue.async { [weak self] in
             let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
             guard let source = CGImageSourceCreateWithData(jpegData as CFData, options as CFDictionary),
@@ -256,7 +266,7 @@ extension AppState {
             Task { @MainActor [weak self] in
                 self?.handleDecodedBrowserFrame(
                     tabId: tabId, cgImage: cgImage, width: width, height: height,
-                    profileName: profileName, title: title
+                    profileName: profileName, title: title, receivedAt: receivedAt
                 )
             }
         }
@@ -268,9 +278,11 @@ extension AppState {
         width: Int,
         height: Int,
         profileName: String,
-        title: String
+        title: String,
+        receivedAt: TimeInterval
     ) {
-        guard isAgentBusy, !engine.isKillSwitchTripped(), status.policy != .paused else { return }
+        guard !isHandoffPreviewPrivate, receivedAt >= previewPrivacyBoundary,
+              isAgentBusy, !engine.isKillSwitchTripped(), status.policy != .paused else { return }
         let shownCardId = browserCardIdForTab(tabId)
         let cardId = shownCardId ?? Self.browserCardId(profile: profileName, tabId: tabId)
         let displayTitle = title.isEmpty ? "Chrome (\(profileName))" : title

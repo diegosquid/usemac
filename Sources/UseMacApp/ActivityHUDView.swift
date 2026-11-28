@@ -21,6 +21,7 @@ private enum MinimalHUDPalette {
 /// Transparent margin around the HUD that its own soft shadow draws into. The panel has no system shadow, and
 /// ActivityHUDController makes the panel this much larger on every side.
 let hudShadowInset: CGFloat = 18
+let hudRecordingStackHeight: CGFloat = 36
 
 private extension View {
     /// The HUD's shadow: a 1.5 pt contact shadow, plus a soft ambient one under the front card and the pill.
@@ -42,14 +43,59 @@ public struct ActivityHUDView: View {
     }
 
     public var body: some View {
-        Group {
+        let recording = appState.chromeRecorderState.isRecording
+        let bottom = appState.hudCorner == .bottomLeading || appState.hudCorner == .bottomTrailing
+        let trailing = appState.hudCorner == .topTrailing || appState.hudCorner == .bottomTrailing
+        VStack(alignment: trailing ? .trailing : .leading, spacing: 6) {
+            if recording && bottom {
+                HUDRecordingPill(appState: appState)
+            }
             if appState.isHUDCollapsed {
                 CollapsedMicroPill(appState: appState, videoSink: appState.videoSink)
             } else {
                 StackedPiPDeckView(appState: appState, videoSink: appState.videoSink)
             }
+            if recording && !bottom {
+                HUDRecordingPill(appState: appState)
+            }
         }
         .padding(hudShadowInset)
+    }
+}
+
+private struct HUDRecordingPill: View {
+    @ObservedObject var appState: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var pulsing = false
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(MinimalHUDPalette.stopRed)
+                .frame(width: 6, height: 6)
+                .opacity(pulsing && !reduceMotion ? 0.38 : 1)
+            Text("Recording · \(appState.chromeRecorderState.stepCount) steps")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .fixedSize()
+            Button("Stop") {
+                appState.markControlTap()
+                Task { await appState.stopChromeRecording() }
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .buttonStyle(.borderless)
+            .disabled(appState.isChangingChromeRecorder)
+            .accessibilityLabel("Stop skill recording")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: hudRecordingStackHeight - 6)
+        .background(UseMacTheme.surface(colorScheme), in: Capsule())
+        .overlay(Capsule().strokeBorder(UseMacTheme.hairline(colorScheme)))
+        .onAppear {
+            if !reduceMotion {
+                withAnimation(.easeInOut(duration: 0.72).repeatForever(autoreverses: true)) { pulsing = true }
+            }
+        }
     }
 }
 
@@ -226,7 +272,7 @@ private struct CollapsedMicroPill: View {
         .overlay(
             Capsule(style: .continuous)
                 .strokeBorder(
-                    appState.isAgentBusy && !appState.status.killSwitchTripped
+                    !appState.isHandoffPreviewPrivate && appState.isAgentBusy && !appState.status.killSwitchTripped
                         ? MinimalHUDPalette.liveGreen.opacity(0.4)
                         : MinimalHUDPalette.hairline,
                     lineWidth: 0.5
@@ -242,6 +288,7 @@ private struct CollapsedMicroPill: View {
 
     private var headline: String {
         if appState.status.killSwitchTripped { return String(localized: "Stopped") }
+        if appState.isHandoffPreviewPrivate { return String(localized: "Needs you") }
         let baseTitle = appState.latestCaptionItem?.title ?? videoSink.sourceName
         guard let agent = appState.frontAgentName else { return baseTitle }
         return "\(agent) · \(baseTitle)"
@@ -260,7 +307,7 @@ private struct CollapsedMicroPill: View {
 
     private var statusColor: Color {
         if appState.status.killSwitchTripped { return MinimalHUDPalette.stopRed }
-        if appState.status.policy == .paused { return UseMacTheme.statusAmber }
+        if appState.isHandoffPreviewPrivate || appState.status.policy == .paused { return UseMacTheme.statusAmber }
         if appState.isAgentBusy || videoSink.hasReceivedFrame { return MinimalHUDPalette.liveGreen }
         return MinimalHUDPalette.whisper.opacity(0.7)
     }
@@ -438,12 +485,16 @@ private struct FramelessLivePiPCard: View {
     var body: some View {
         let cardShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         let isStopped = appState.status.killSwitchTripped
-        let isCompleted = appState.hasCompletedHUDAction && !isStopped && !isFrontBusy
+        let isPrivate = appState.isHandoffPreviewPrivate
+        let isCompleted = appState.hasCompletedHUDAction && !isStopped && !isFrontBusy && !isPrivate
 
         ZStack {
             Color.white
 
-            if appState.chromePreviewHidden && !appState.isBrowserStreamActive {
+            if isPrivate {
+                handoffPrivacyCard
+                    .transition(.identity)
+            } else if appState.chromePreviewHidden && !appState.isBrowserStreamActive {
                 PrivatePreviewPlaceholder()
                     .transition(.opacity)
             } else if videoSink.hasReceivedFrame {
@@ -476,13 +527,17 @@ private struct FramelessLivePiPCard: View {
                     .allowsHitTesting(false)
             }
 
-            whisperFloatingChrome(isCompleted: isCompleted)
+            if !isPrivate {
+                whisperFloatingChrome(isCompleted: isCompleted)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipShape(cardShape)
         .overlay(
             Group {
-                if isStopped {
+                if isPrivate {
+                    cardShape.strokeBorder(UseMacTheme.statusAmber, lineWidth: 1.75)
+                } else if isStopped {
                     cardShape
                         .strokeBorder(MinimalHUDPalette.stopRed.opacity(0.75), lineWidth: 1.75)
                 } else {
@@ -501,9 +556,9 @@ private struct FramelessLivePiPCard: View {
                 isHovering = hovering
             }
         }
-        .animation(.easeInOut(duration: 0.18), value: videoSink.hasReceivedFrame)
-        .animation(.easeInOut(duration: 0.16), value: appState.latestCaptionItem?.id)
-        .animation(.easeOut(duration: 0.28), value: isCompleted)
+        .animation(isPrivate ? nil : .easeInOut(duration: 0.18), value: videoSink.hasReceivedFrame)
+        .animation(isPrivate ? nil : .easeInOut(duration: 0.16), value: appState.latestCaptionItem?.id)
+        .animation(isPrivate ? nil : .easeOut(duration: 0.28), value: isCompleted)
         .onAppear {
             guard isCompleted else { return }
             completionReveal = false
@@ -630,6 +685,33 @@ private struct FramelessLivePiPCard: View {
     }
 
     // MARK: - Whisper-Quiet Floating Chrome (No Screen Pill, Nearly Invisible CTAs)
+
+    private var handoffPrivacyCard: some View {
+        VStack(spacing: 6) {
+            Image(systemName: "lock.shield.fill")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(UseMacTheme.statusAmber)
+                .accessibilityHidden(true)
+            Text("Your turn")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(MinimalHUDPalette.ink)
+            Text("Preview paused for privacy")
+                .font(.system(size: 11))
+                .foregroundStyle(MinimalHUDPalette.softIcon)
+            if let target = appState.activeHumanHandoff?.target.targetDisplayName {
+                Text(target)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(MinimalHUDPalette.ink)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(UseMacTheme.surface(.light))
+        .accessibilityElement(children: .combine)
+    }
 
     private func whisperFloatingChrome(isCompleted: Bool) -> some View {
         let controlsOpacity: Double = {

@@ -35,6 +35,7 @@ public enum PreviewCardLifecycle {
         public var lastActivity: Date
         public var hasExplicitTask: Bool = false
         public var isPinned: Bool = false
+        public var isWaitingForHuman: Bool = false
 
         public init(
             isBrowser: Bool,
@@ -45,7 +46,8 @@ public enum PreviewCardLifecycle {
             appRunning: Bool = true,
             lastActivity: Date,
             hasExplicitTask: Bool = false,
-            isPinned: Bool = false
+            isPinned: Bool = false,
+            isWaitingForHuman: Bool = false
         ) {
             self.isBrowser = isBrowser
             self.isFront = isFront
@@ -56,6 +58,7 @@ public enum PreviewCardLifecycle {
             self.lastActivity = lastActivity
             self.hasExplicitTask = hasExplicitTask
             self.isPinned = isPinned
+            self.isWaitingForHuman = isWaitingForHuman
         }
     }
 
@@ -84,6 +87,7 @@ public enum PreviewCardLifecycle {
         if card.isCompleted {
             return elapsed >= completedCardFailsafeSeconds ? .remove : .keep
         }
+        if card.isWaitingForHuman { return .keep }
 
         let timeout = idleTimeoutSeconds(hasExplicitTask: card.hasExplicitTask)
         guard elapsed >= timeout else { return .keep }
@@ -126,9 +130,10 @@ public enum PreviewCardLifecycle {
         isFront: Bool,
         hasPreview: Bool,
         lastAttempt: Date?,
-        now: Date
+        now: Date,
+        isWaitingForHuman: Bool = false
     ) -> Bool {
-        guard !isBrowser, !isChromium else { return false }
+        guard !isBrowser, !isChromium, !isWaitingForHuman else { return false }
         // The live stream keeps the front card's picture current.
         if isFront && hasPreview { return false }
         guard let lastAttempt else { return true }

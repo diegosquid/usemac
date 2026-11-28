@@ -530,6 +530,11 @@ public final class UnixSocketServer: @unchecked Sendable {
     }
 
     private static func requiresOrderedExecution(_ request: RPCRequest) -> Bool {
+        if request.method == .humanHandoff,
+           let operation = request.humanHandoff?.effectiveOperation,
+           operation == .status || operation == .cancel {
+            return false
+        }
         if request.actsOnTarget || request.taskStart != nil || request.taskComplete != nil {
             return true
         }

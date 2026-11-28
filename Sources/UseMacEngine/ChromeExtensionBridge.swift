@@ -98,6 +98,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         public let capturedAt: Date
         /// The frame shows UseMac's tab indicator (border and pill), so agents must not get it as a screenshot.
         public var showsIndicator: Bool = false
+        var extensionInstanceId: String? = nil
         /// The browser of the profile that sent it, so a frame cached before the user denied that browser is dropped.
         public var browser: NativeBrowserSiteRules.ChromiumBrowser = NativeBrowserSiteRules.googleChrome
     }
@@ -120,11 +121,19 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     var sessionOrder: [String] = []
     var pendingRequests: [String: PendingRequest] = [:]
     var cachedFramesByTab: [String: CachedBrowserFrame] = [:]
-    var latestCachedFrame: CachedBrowserFrame?
     /// Live `lowercased(profileName) -> [tabId: CachedTabURL]` cache populated by `tab_url` push events and `tabs`/`open` responses.
-    var tabUrlsByProfile: [String: [Int: CachedTabURL]] = [:]
+    var tabUrlsBySession: [String: [Int: CachedTabURL]] = [:]
     /// Lowercased profile names whose active session has pushed at least one `tab_url` event.
-    var tabUrlPushProfiles: Set<String> = []
+    var tabUrlPushSessions: Set<String> = []
+    var recordings: [String: Recording] = [:]
+    var _onRecordedEvent: (@Sendable (ChromeRecordedEvent) -> Void)?
+    var _onRecordingRevoked: (@Sendable (String, UInt64, Int, String) -> Void)?
+    var _isTargetReserved: (@Sendable (String?, Int) -> Bool)?
+    var _onUserCancelledDebugger: (@Sendable (String, Int) -> Void)?
+    // Installed once by the engine before the bridge starts accepting connections.
+    var onHandoffTargetLost: (@Sendable (String, Int) -> Void)?
+    var reservationConflict: (@Sendable (String, Int?, String?) -> Bool)?
+    var _onHandoffDecisionFromTab: (@Sendable (_ instanceId: String, _ tabId: Int, _ decision: String) -> Void)?
     private let originLog = ExtensionOriginLog()
     /// The extension copy inside UseMac.app: its version and the ID Chrome gives that folder when loaded unpacked.
     public let bundledExtension: BundledChromeExtension?
@@ -334,19 +343,23 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let streamingSessions = activeSessions.filter { $0.isReady && $0.streamingTabId != nil }
         sessions.removeAll()
         sessionOrder.removeAll()
-        tabUrlsByProfile.removeAll()
-        tabUrlPushProfiles.removeAll()
+        tabUrlsBySession.removeAll()
+        tabUrlPushSessions.removeAll()
+        cachedFramesByTab.removeAll()
 
         let pending = pendingRequests
         pendingRequests.removeAll()
         let profilesHandler = _onProfilesChanged
         let pairingHandler = _onPairingStateChanged
         let stoppedHandler = _onBrowserStreamStopped
+        let targetLost = onHandoffTargetLost
         lock.unlock()
 
         for session in activeSessions {
             session.cancelChallengeTimeout()
             session.connection.cancel()
+            for tabId in session.privateTabs { targetLost?(session.targetInstanceId, tabId) }
+            revokeRecording(sessionId: session.id, tabId: nil, reason: "disconnected")
         }
         for entry in pending.values {
             entry.timeoutTask.cancel()
@@ -480,19 +493,23 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let activeSessions = Array(sessions.values)
         sessions.removeAll()
         sessionOrder.removeAll()
-        tabUrlsByProfile.removeAll()
-        tabUrlPushProfiles.removeAll()
+        tabUrlsBySession.removeAll()
+        tabUrlPushSessions.removeAll()
+        cachedFramesByTab.removeAll()
 
         let pending = pendingRequests
         pendingRequests.removeAll()
         let profilesHandler = _onProfilesChanged
         let pairingHandler = _onPairingStateChanged
+        let targetLost = onHandoffTargetLost
         lock.unlock()
 
         activeListener?.cancel()
         for session in activeSessions {
             session.cancelChallengeTimeout()
             session.connection.cancel()
+            for tabId in session.privateTabs { targetLost?(session.targetInstanceId, tabId) }
+            revokeRecording(sessionId: session.id, tabId: nil, reason: "disconnected")
         }
         for entry in pending.values {
             entry.timeoutTask.cancel()
@@ -586,6 +603,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         session.browser = NativeBrowserSiteRules.browser(reported: payload.browser, runningBundleIds: running)
         let instanceId = payload.extensionInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines)
         session.instanceId = instanceId?.isEmpty == false ? instanceId : nil
+        session.capabilities = Set(payload.capabilities ?? [])
         if let version = payload.extensionVersion?.trimmingCharacters(in: .whitespacesAndNewlines), !version.isEmpty {
             session.extensionVersion = version
         }

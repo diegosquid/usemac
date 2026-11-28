@@ -5,6 +5,7 @@ public enum SkillStoreError: Error, LocalizedError, Equatable {
     case invalidName
     case emptySteps
     case notFound(String)
+    case validationFailed([SkillValidationIssue])
 
     public var errorDescription: String? {
         switch self {
@@ -14,6 +15,11 @@ public enum SkillStoreError: Error, LocalizedError, Equatable {
             return "Skill must contain at least one action step."
         case .notFound(let name):
             return "No saved skill named \"\(name)\"."
+        case .validationFailed(let issues):
+            return issues.filter { $0.severity == .error }.map { issue in
+                let prefix = issue.stepIndex.map { "Step \($0 + 1): " } ?? ""
+                return prefix + issue.message
+            }.joined(separator: " ")
         }
     }
 }
@@ -31,12 +37,21 @@ public final class SkillStore: @unchecked Sendable {
     public let storageURL: URL
     private let lock = NSLock()
     private var records: [String: SkillRecord] = [:]
+    private var corruptCount = 0
+    private var changeCallback: (@Sendable () -> Void)?
+
+    public var corruptedRecordCount: Int { lock.withLock { corruptCount } }
+
+    public var onChanged: (@Sendable () -> Void)? {
+        get { lock.withLock { changeCallback } }
+        set { lock.withLock { changeCallback = newValue } }
+    }
 
     private static let placeholderRegex = try! NSRegularExpression(pattern: #"\{\{([^{}]+)\}\}"#)
 
     public init(storageURL: URL = SkillStore.defaultStorageURL) {
         self.storageURL = storageURL
-        self.records = Self.loadFromDisk(url: storageURL)
+        (records, corruptCount) = Self.loadFromDisk(url: storageURL)
     }
 
     // MARK: - CRUD
@@ -47,13 +62,6 @@ public final class SkillStore: @unchecked Sendable {
         nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     ) throws -> SkillRecord {
         let cleanName = params.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanName.isEmpty else {
-            throw SkillStoreError.invalidName
-        }
-        guard !params.steps.isEmpty else {
-            throw SkillStoreError.emptySteps
-        }
-
         let declaredParams: [String]? = {
             if let explicit = params.params {
                 return explicit
@@ -62,11 +70,7 @@ public final class SkillStore: @unchecked Sendable {
             return extracted.isEmpty ? nil : extracted
         }()
 
-        lock.lock()
-        defer { lock.unlock() }
-
-        let existing = records[cleanName]
-        let record = SkillRecord(
+        var record = SkillRecord(
             name: cleanName,
             description: params.description,
             target: params.target,
@@ -74,37 +78,62 @@ public final class SkillStore: @unchecked Sendable {
             urlPattern: params.urlPattern,
             params: declaredParams,
             steps: params.steps,
-            createdAtMs: existing?.createdAtMs ?? nowMs,
-            updatedAtMs: nowMs,
-            runCount: existing?.runCount ?? 0,
-            lastSuccessAtMs: existing?.lastSuccessAtMs
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs
         )
-        var candidate = records
-        candidate[cleanName] = record
-        try persistLocked(candidate)
-        records = candidate
+        try validateForSave(record, preserveLegacyErrors: true)
+        try lock.withLock {
+            if let existing = records[cleanName] {
+                record.createdAtMs = existing.createdAtMs
+                record.runCount = existing.runCount
+                record.lastSuccessAtMs = existing.lastSuccessAtMs
+            }
+            try replaceLocked(record)
+        }
+        onChanged?()
         return record
     }
 
     @discardableResult
     public func save(_ record: SkillRecord) throws -> SkillRecord {
-        let cleanName = record.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanName.isEmpty else {
-            throw SkillStoreError.invalidName
-        }
-        guard !record.steps.isEmpty else {
-            throw SkillStoreError.emptySteps
-        }
         var normalized = record
-        normalized.name = cleanName
+        normalized.name = record.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        try validateForSave(normalized)
 
-        lock.lock()
-        defer { lock.unlock() }
+        try lock.withLock { try replaceLocked(normalized) }
+        onChanged?()
+        return normalized
+    }
+
+    public func validationReport(for record: SkillRecord) -> SkillValidationReport {
+        SkillValidator.validate(record, mode: .save)
+    }
+
+    public func exportJSON(records: [SkillRecord]) throws -> Data {
+        try Self.encode(records.map { record in
+            var copy = record
+            copy.runCount = 0
+            copy.lastSuccessAtMs = nil
+            return copy
+        })
+    }
+
+    private func validateForSave(_ record: SkillRecord, preserveLegacyErrors: Bool = false) throws {
+        let report = validationReport(for: record)
+        guard !report.isValid else { return }
+        if preserveLegacyErrors {
+            // Preserve the two original errors on the parameter-based save API.
+            if record.name.isEmpty { throw SkillStoreError.invalidName }
+            if record.steps.isEmpty { throw SkillStoreError.emptySteps }
+        }
+        throw SkillStoreError.validationFailed(report.issues)
+    }
+
+    private func replaceLocked(_ record: SkillRecord) throws {
         var candidate = records
-        candidate[cleanName] = normalized
+        candidate[record.name] = record
         try persistLocked(candidate)
         records = candidate
-        return normalized
     }
 
     public func get(name: String) -> SkillRecord? {
@@ -119,15 +148,15 @@ public final class SkillStore: @unchecked Sendable {
     public func delete(name: String) throws -> Bool {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty else { return false }
-        lock.lock()
-        defer { lock.unlock() }
-        var candidate = records
-        guard candidate.removeValue(forKey: cleanName) != nil else {
-            return false
+        let deleted = try lock.withLock {
+            var candidate = records
+            guard candidate.removeValue(forKey: cleanName) != nil else { return false }
+            try persistLocked(candidate)
+            records = candidate
+            return true
         }
-        try persistLocked(candidate)
-        records = candidate
-        return true
+        if deleted { onChanged?() }
+        return deleted
     }
 
     public func list(filter: SkillListParams? = nil) -> [SkillRecord] {
@@ -171,29 +200,40 @@ public final class SkillStore: @unchecked Sendable {
     ) -> SkillRecord? {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        guard var existing = records[cleanName] else { return nil }
-        existing.runCount += 1
-        existing.updatedAtMs = nowMs
-        if success {
-            existing.lastSuccessAtMs = nowMs
+        let updated = lock.withLock { () -> SkillRecord? in
+            guard var existing = records[cleanName] else { return nil }
+            if existing.runCount < Int.max { existing.runCount += 1 }
+            existing.updatedAtMs = nowMs
+            if success { existing.lastSuccessAtMs = nowMs }
+            do {
+                try replaceLocked(existing)
+                return existing
+            } catch {
+                return nil
+            }
         }
-        var candidate = records
-        candidate[cleanName] = existing
-        try? persistLocked(candidate)
-        records = candidate
-        return existing
+        if updated != nil { onChanged?() }
+        return updated
     }
 
     public func reload() {
-        let loaded = Self.loadFromDisk(url: storageURL)
-        lock.lock()
-        records = loaded
-        lock.unlock()
+        lock.withLock { (records, corruptCount) = Self.loadFromDisk(url: storageURL) }
     }
 
     // MARK: - Interpolation
+
+    /// Use at the execution boundary, after resolving the runner's target and app overrides.
+    public static func expandedSteps(
+        for record: SkillRecord, with params: [String: String], target: String? = nil, app: String? = nil
+    ) throws -> [ActionStep] {
+        var expanded = record
+        expanded.target = target ?? record.target
+        expanded.app = app ?? record.app
+        expanded.steps = interpolate(steps: record.steps, with: params)
+        let report = SkillValidator.validate(expanded, mode: .runtimeExpanded)
+        guard report.isValid else { throw SkillStoreError.validationFailed(report.issues) }
+        return expanded.steps
+    }
 
     /// Replaces `{{param}}` placeholders in `steps` across `text`, `url`, `match.{title,text,value}`,
     /// `fields.{value,label}`, `expectText`, `expectNotText`, `expectUrl`, `expectTitle`, `menuPath`, and `files`.
@@ -340,20 +380,24 @@ public final class SkillStore: @unchecked Sendable {
         return url.localizedCaseInsensitiveContains(pattern)
     }
 
-    private static func loadFromDisk(url: URL) -> [String: SkillRecord] {
-        guard FileManager.default.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([SkillRecord].self, from: data) else {
-            return [:]
-        }
+    private static func loadFromDisk(url: URL) -> ([String: SkillRecord], Int) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return ([:], 0) }
+        guard let data = try? Data(contentsOf: url),
+              let array = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return ([:], 1) }
+        let decoder = JSONDecoder()
         var map: [String: SkillRecord] = [:]
-        for record in decoded {
-            let key = record.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty {
-                map[key] = record
+        var corrupt = 0
+        for entry in array {
+            guard let data = try? JSONSerialization.data(withJSONObject: entry, options: [.fragmentsAllowed]),
+                  var record = try? decoder.decode(SkillRecord.self, from: data),
+                  SkillValidator.validate(record, mode: .save).isValid else {
+                corrupt += 1
+                continue
             }
+            record.name = record.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            map[record.name] = record
         }
-        return map
+        return (map, corrupt)
     }
 
     private func persistLocked(_ snapshot: [String: SkillRecord]) throws {
@@ -362,9 +406,14 @@ public final class SkillStore: @unchecked Sendable {
         let sorted = snapshot.values.sorted {
             $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
+        let data = try Self.encode(sorted)
+        try data.write(to: storageURL, options: .atomic)
+        corruptCount = 0
+    }
+
+    private static func encode(_ records: [SkillRecord]) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(sorted)
-        try data.write(to: storageURL, options: .atomic)
+        return try encoder.encode(records)
     }
 }

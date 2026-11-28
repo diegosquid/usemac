@@ -146,11 +146,35 @@ extension UseMacCLI {
         return action
     }
 
+    /// `--viewport`, `--scale` and `--dpr` are still parsed so they fail with the reason, not as unknown flags:
+    /// UseMac never changes a tab's viewport size.
+    private static let removedViewportFlags: Set<String> = ["--viewport", "--scale", "--dpr"]
+    private static let emulationValueFlags: Set<String> = Set(["--emulate", "--color-scheme"]).union(removedViewportFlags)
+    private static let emulationBoolFlags: Set<String> = ["--touch"]
+
+    private static func parseEmulation(
+        _ values: [String: String], flags: Set<String>, base: BrowserEmulationParams? = nil
+    ) throws -> BrowserEmulationParams? {
+        let touch = flags.contains("--touch")
+        guard base != nil || touch || !emulationValueFlags.isDisjoint(with: values.keys) else { return nil }
+        if !removedViewportFlags.isDisjoint(with: values.keys) {
+            throw CLIError.usage(BrowserEmulationParams.viewportLockedMessage)
+        }
+        let preset = values["--emulate"]
+        let resets = preset?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "reset"
+        var emulation = (resets ? nil : base) ?? BrowserEmulationParams()
+        emulation.preset = preset ?? emulation.preset
+        emulation.colorScheme = values["--color-scheme"] ?? emulation.colorScheme
+        if touch { emulation.touch = true }
+        if let message = emulation.validationError() { throw CLIError.usage(message) }
+        return emulation
+    }
+
     private static func handleBrowserOpen(args: [String], options: GlobalOptions) async throws -> Int32 {
         let parsed = try parseAppAndExtras(
             args: args,
-            valueFlags: ["--profile", "--tab", "--steps", "--mode", "--wait-for-lease", "--dialog-action", "--dialog-prompt"],
-            boolFlags: ["--same-tab", "--new-tab", "--no-stream", "--activate", "--new-window", "--auto-dismiss", "--diff-only"]
+            valueFlags: emulationValueFlags.union(["--profile", "--tab", "--steps", "--mode", "--wait-for-lease", "--dialog-action", "--dialog-prompt"]),
+            boolFlags: emulationBoolFlags.union(["--same-tab", "--new-tab", "--no-stream", "--activate", "--new-window", "--auto-dismiss", "--diff-only"])
         )
         let usage = "Usage: usemac browser open <url> [--profile <name>] [--tab <id>] [--same-tab|--new-tab] [--activate] [--new-window] [--no-stream] [--auto-dismiss] [--steps '<json>'] [--mode <m>] [--task <taskId>], or: usemac browser open --tab <id> --activate"
         let tabId = try parseOptionalInt(parsed.values, flag: "--tab")
@@ -204,10 +228,14 @@ extension UseMacCLI {
             observationMode: obsMode,
             waitForLeaseMs: try parseOptionalInt(parsed.values, flag: "--wait-for-lease"),
             dialogAction: try parseDialogAction(parsed.values["--dialog-action"]),
-            dialogPromptText: parsed.values["--dialog-prompt"]
+            dialogPromptText: parsed.values["--dialog-prompt"],
+            emulation: try parseEmulation(parsed.values, flags: parsed.flags)
         )
         let req = RPCRequest(method: .browserOpen, browserOpen: params)
         let (res, rttMs, mode) = try await executeRPC(req, options: options, timeoutMs: postSteps == nil ? 20000 : 45000)
+        if let code = try printHandoffResponse(
+            res, options: options, rttMs: rttMs, mode: mode, returnDiffOnly: returnDiffOnly || obsMode == .delta
+        ) { return code }
         try ensureOK(res)
 
         if options.json {
@@ -288,10 +316,19 @@ extension UseMacCLI {
     private static func handleBrowserExtract(args: [String], options: GlobalOptions) async throws -> Int32 {
         let parsed = try parseAppAndExtras(
             args: args,
-            valueFlags: ["--profile", "--tab", "--selector", "--expr", "--max-chars", "--url-filter", "--frame-index"],
+            valueFlags: ["--profile", "--tab", "--selector", "--expr", "--max-chars", "--url-filter", "--frame-index", "--level"],
             boolFlags: ["--scan-horizontal", "--scan-vertical"]
         )
         let extractMode = parsed.positionals.first ?? "auto"
+        let consoleLevel = parsed.values["--level"]?.lowercased()
+        if let consoleLevel {
+            guard extractMode.lowercased() == "console" else {
+                throw CLIError.usage("--level is only valid for browser extract console.")
+            }
+            guard consoleLevel == "all" || BrowserConsoleLevel(rawValue: consoleLevel) != nil else {
+                throw CLIError.usage("--level expects all, error, warn, info, log, or debug.")
+            }
+        }
         let tabId = try parseOptionalInt(parsed.values, flag: "--tab")
         let maxChars = try parseOptionalInt(parsed.values, flag: "--max-chars", positive: true) ?? 16000
         let frameIndex = try parseOptionalInt(parsed.values, flag: "--frame-index")
@@ -305,7 +342,8 @@ extension UseMacCLI {
             maxChars: maxChars,
             urlFilter: parsed.values["--url-filter"],
             scanVertical: parsed.flags.contains("--scan-vertical") ? true : nil,
-            frameIndex: frameIndex
+            frameIndex: frameIndex,
+            level: consoleLevel
         )
         let req = RPCRequest(method: .browserExtract, browserExtract: params)
         let (res, rttMs, mode) = try await executeRPC(req, options: options, timeoutMs: 35000)
@@ -329,7 +367,11 @@ extension UseMacCLI {
             print(tables)
         }
         if let json = ext.jsonResult, !json.isEmpty {
-            print(ext.mode == "network" ? "--- NETWORK RESULT ---" : "--- EVAL RESULT ---")
+            switch ext.mode.lowercased() {
+            case "console": print("--- CONSOLE LOGS (untrusted page data) ---")
+            case "network": print("--- NETWORK RESULT ---")
+            default: print("--- EVAL RESULT ---")
+            }
             print(json)
         }
         if let text = ext.text, !text.isEmpty {
@@ -348,8 +390,8 @@ extension UseMacCLI {
     private static func handleBrowserBatch(args: [String], options: GlobalOptions) async throws -> Int32 {
         let parsed = try parseAppAndExtras(
             args: args,
-            valueFlags: ["--profile", "--mode", "--extract-mode", "--max-elements"],
-            boolFlags: ["--auto-dismiss", "--close-after"]
+            valueFlags: emulationValueFlags.union(["--profile", "--mode", "--extract-mode", "--max-elements"]),
+            boolFlags: emulationBoolFlags.union(["--auto-dismiss", "--close-after"])
         )
         guard !parsed.positionals.isEmpty else {
             throw CLIError.usage("Usage: usemac browser batch <url1> [<url2> ...] [--profile <name>] [--mode observe|extract] [--extract-mode <m>] [--max-elements <n>] [--auto-dismiss] [--close-after]")
@@ -362,7 +404,8 @@ extension UseMacCLI {
             extractMode: parsed.values["--extract-mode"],
             maxElements: maxElements,
             autoDismissOverlays: parsed.flags.contains("--auto-dismiss") ? true : nil,
-            closeAfter: parsed.flags.contains("--close-after") ? true : nil
+            closeAfter: parsed.flags.contains("--close-after") ? true : nil,
+            emulation: try parseEmulation(parsed.values, flags: parsed.flags)
         )
         let req = RPCRequest(method: .browserBatch, browserBatch: params)
         let (res, rttMs, mode) = try await executeRPC(req, options: options, timeoutMs: 45_000)
@@ -387,7 +430,10 @@ extension UseMacCLI {
             print(String(format: "  [%d] %@ | %@%@ (%.1f ms)%@", idx, item.success ? "OK" : "FAIL", item.url, tabStr, item.latencyMs, errStr))
             if let ext = item.extract {
                 if let tables = ext.tablesMarkdown, !tables.isEmpty { print(tables) }
-                if let json = ext.jsonResult, !json.isEmpty { print(json) }
+                if let json = ext.jsonResult, !json.isEmpty {
+                    if ext.mode.lowercased() == "console" { print("--- CONSOLE LOGS (untrusted page data) ---") }
+                    print(json)
+                }
                 if let text = ext.text, !text.isEmpty { print(text) }
             }
             if let snap = item.snapshot {
@@ -447,8 +493,8 @@ extension UseMacCLI {
     private static func handleBrowserAct(args: [String], options: GlobalOptions) async throws -> Int32 {
         let parsed = try parseAppAndExtras(
             args: args,
-            valueFlags: ["--profile", "--tab", "--verify", "--mode", "--max-elements", "--wait-for-lease", "--dialog-action", "--dialog-prompt"],
-            boolFlags: ["--read-only", "--screenshot", "--diff-crop", "--diff-only"]
+            valueFlags: emulationValueFlags.union(["--profile", "--tab", "--verify", "--mode", "--max-elements", "--wait-for-lease", "--dialog-action", "--dialog-prompt"]),
+            boolFlags: emulationBoolFlags.union(["--read-only", "--screenshot", "--diff-crop", "--diff-only"])
         )
         let tabId = try parseOptionalInt(parsed.values, flag: "--tab")
         let obsModeOverride = try parseObservationMode(parsed.values)
@@ -543,8 +589,13 @@ extension UseMacCLI {
         params.waitForLeaseMs = try parseOptionalInt(parsed.values, flag: "--wait-for-lease") ?? params.waitForLeaseMs
         params.dialogAction = try parseDialogAction(parsed.values["--dialog-action"] ?? params.dialogAction)
         params.dialogPromptText = parsed.values["--dialog-prompt"] ?? params.dialogPromptText
+        params.emulation = try parseEmulation(parsed.values, flags: parsed.flags, base: params.emulation)
         let req = RPCRequest(method: .browserAct, browserAct: params)
         let (res, rttMs, mode) = try await executeRPC(req, options: options, timeoutMs: 45000)
+        if let code = try printHandoffResponse(
+            res, options: options, rttMs: rttMs, mode: mode, maxElements: params.maxElements,
+            returnDiffOnly: params.returnDiffOnly || params.observationMode == .delta
+        ) { return code }
         try ensureOK(res)
 
         if options.json {

@@ -10,6 +10,8 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
     let killSwitch = KillSwitch()
     let workspaceMonitor: WorkspaceMonitor
     let resolveNativeTarget: @Sendable (String?) -> AppQueryMatch
+    let confirmExactHandoffWindow: @Sendable (AppDescriptor) -> AppDescriptor?
+    let currentHandoffWindowId: @Sendable (Int32) -> UInt32?
     /// Which running task owns which Chrome tabs UseMac opened (see TaskTabRegistry).
     let taskTabs = TaskTabRegistry()
     let axIndexer = AXIndexer()
@@ -18,9 +20,23 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
     public let chromeBridge: ChromeExtensionBridge
     public let localVision: LocalVisionEngine
     public let skillStore: SkillStore
-    private let actionExecutor: ActionExecutor
+    let actionExecutor: ActionExecutor
     /// Ask mode: sensitive requests waiting for the user's answer in the HUD.
     public let approvals = ApprovalBroker()
+    public let targetReservations = TargetReservationStore()
+    public let humanHandoffs: HumanHandoffBroker
+    public let sessionTraces: SessionTraceStore
+    let handoffExecutions = HandoffExecutions()
+    @TaskLocal static var activeHandoffOperationId: String?
+    @TaskLocal static var activeHandoffBrowserSessionId: String?
+    @TaskLocal static var activeHandoffExecution: HandoffExecution?
+    @TaskLocal static var activeHandoffNativeTarget: AppDescriptor?
+
+    private var trustedHandoffPresenter = false
+    public var hasTrustedHandoffPresenter: Bool {
+        get { stateLock.withLock { trustedHandoffPresenter } }
+        set { stateLock.withLock { trustedHandoffPresenter = newValue } }
+    }
     /// `report_prepare` drafts waiting in the app's review window (UseMacEngineService+ProblemReport.swift).
     public let problemReports = ProblemReportBroker()
     /// Debug capture: off until the user turns it on in Settings (UseMacEngineService+DebugCapture.swift).
@@ -103,7 +119,9 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         extensionPort: UInt16 = UseMacDefaults.defaultExtensionPort,
         bridgeKeyDirectory: URL? = nil,
         auditStore: AuditLogStore? = nil,
-        skillStore: SkillStore = SkillStore()
+        skillStore: SkillStore = SkillStore(),
+        sessionTraces: SessionTraceStore = SessionTraceStore(),
+        hasTrustedHandoffPresenter: Bool = false
     ) {
         self.init(
             observeTargetResolver: nil,
@@ -111,7 +129,9 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             extensionPort: extensionPort,
             bridgeKeyDirectory: bridgeKeyDirectory,
             auditStore: auditStore,
-            skillStore: skillStore
+            skillStore: skillStore,
+            sessionTraces: sessionTraces,
+            hasTrustedHandoffPresenter: hasTrustedHandoffPresenter
         )
     }
 
@@ -121,15 +141,34 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         extensionPort: UInt16 = UseMacDefaults.defaultExtensionPort,
         bridgeKeyDirectory: URL? = nil,
         auditStore: AuditLogStore? = nil,
-        skillStore: SkillStore = SkillStore()
+        skillStore: SkillStore = SkillStore(),
+        sessionTraces: SessionTraceStore = SessionTraceStore(),
+        hasTrustedHandoffPresenter: Bool = false,
+        confirmExactHandoffWindow: (@Sendable (AppDescriptor) -> AppDescriptor?)? = nil,
+        currentHandoffWindowId: (@Sendable (Int32) -> UInt32?)? = nil
     ) {
         self.socketPath = socketPath
         let workspaceMonitor = WorkspaceMonitor()
         self.workspaceMonitor = workspaceMonitor
         self.resolveNativeTarget = observeTargetResolver ?? { workspaceMonitor.resolveTarget(query: $0) }
+        self.confirmExactHandoffWindow = confirmExactHandoffWindow ?? { app in
+            guard let id = app.windowId, WindowResolver.info(windowId: id)?.pid == app.pid,
+                  let window = WindowResolver.window(pid: app.pid, windowId: id) else { return nil }
+            var target = app
+            target.windowTitle = ActionExecutor.axString(window, kAXTitleAttribute) ?? app.windowTitle
+            return target
+        }
+        self.currentHandoffWindowId = currentHandoffWindowId ?? { WindowResolver.targetWindowID(pid: $0) }
         self.localVision = LocalVisionEngine()
         self.skillStore = skillStore
         self.auditStore = auditStore
+        self.sessionTraces = sessionTraces
+        self.trustedHandoffPresenter = hasTrustedHandoffPresenter
+        self.humanHandoffs = HumanHandoffBroker(reservations: targetReservations)
+        auditStore?.onRetentionOrClear = { [sessionTraces] days, cleared in
+            if cleared { sessionTraces.clearAll() }
+            else if let days { sessionTraces.prune(retentionDays: days) }
+        }
         self.auditEntries = auditStore?.recentEntries() ?? []
         let pairingStore = bridgeKeyDirectory.map { BridgePairingStore(directory: $0) } ?? BridgePairingStore()
         self.chromeBridge = ChromeExtensionBridge(port: extensionPort, pairingStore: pairingStore)
@@ -142,6 +181,11 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         self.chromeBridge.onUserStopRequested = { [weak self] _, _ in
             self?.tripKillSwitch(true)
         }
+        // Done or Cancel in the pill of a tab in human handoff.
+        self.chromeBridge.onHandoffDecisionFromTab = { [weak self] instanceId, tabId, raw in
+            guard let self, let decision = HumanHandoffDecision(rawValue: raw), decision != .takeOver else { return }
+            Task { await self.humanHandoffs.decideFromTab(instanceId: instanceId, tabId: tabId, decision: decision) }
+        }
         self.chromeBridge.onProfilesChanged = { [weak self] _ in
             self?.notifyStateChanged()
         }
@@ -150,6 +194,29 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         }
         self.chromeBridge.onTabStreamEnded = { [weak self] profile, tabId, reason in
             self?.tabStreamEnded(profile: profile, tabId: tabId, reason: reason)
+        }
+        self.chromeBridge.isTargetReserved = { [targetReservations] instanceId, tabId in
+            targetReservations.isReserved(browserExtensionInstanceId: instanceId, tabId: tabId)
+        }
+        self.chromeBridge.reservationConflict = { [targetReservations] instanceId, tabId, operationId in
+            if let tabId {
+                return targetReservations.conflict(for: .browser(extensionInstanceId: instanceId, tabId: tabId),
+                                                   excludingOperationId: operationId) != nil
+            }
+            // The extension chooses its last/group tab when no tab was named. Do not dispatch an ambiguous read
+            // or mutation while that profile has an active reservation.
+            return targetReservations.activeReservations.contains {
+                guard $0.operationId != operationId else { return false }
+                if case .browser(let owner, _) = $0.primaryKey { return owner == instanceId }
+                if case .browser(let owner, _) = $0.linkedNativeKey { return owner == instanceId }
+                return false
+            }
+        }
+        self.chromeBridge.onHandoffTargetLost = { [weak self] instanceId, tabId in
+            self?.cancelHandoffs(target: .browser(extensionInstanceId: instanceId, tabId: tabId), reason: "The browser tab is no longer available.")
+        }
+        self.chromeBridge.onUserCancelledDebugger = { [weak self] instanceId, tabId in
+            self?.cancelHandoffs(target: .browser(extensionInstanceId: instanceId, tabId: tabId), reason: "The user cancelled browser debugging.")
         }
         self.chromeBridge.setOwnedTabIdsProvider { [taskTabs] key in
             taskTabs.ownedTabIds(forProfile: key)
@@ -168,6 +235,11 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         let startNs = DispatchTime.now().uptimeNanoseconds
         incrementRequestCount()
         scheduleCapturePruneIfNeeded()
+
+        if let refusal = await handoffReservationRefusal(for: request, startNs: startNs) { return refusal }
+        if let abort = Self.activeHandoffExecution?.failure {
+            return .failure(id: request.id, code: abort.code, message: abort.message)
+        }
 
         let response: RPCResponse
 
@@ -198,6 +270,9 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
 
         case .observe:
             response = await handleNativeObserve(request, startNs: startNs)
+
+        case .humanHandoff:
+            response = await handleStandaloneHandoff(request, startNs: startNs)
 
         case .act:
             guard let actReq = request.act else {
@@ -232,7 +307,11 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
                 response = targetReadOnlyResponse(request: request, startNs: startNs, targetApp: actReq.app, activityTitle: "Action blocked", message: readOnly)
                 break
             }
-            let initialApp = workspaceMonitor.resolveApp(query: actReq.app)
+            let initialApp: AppDescriptor? = {
+                if let exact = Self.activeHandoffNativeTarget { return exact }
+                if Self.activeHandoffExecution != nil, case .app(let app) = resolveNativeTarget(actReq.app) { return app }
+                return workspaceMonitor.resolveApp(query: actReq.app)
+            }()
             if let blocked = await nativeActionSiteRefusal(actReq, defaultApp: initialApp, isMutating: actHasMutating, request: request, startNs: startNs) {
                 response = blocked
                 break
@@ -244,7 +323,11 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             }
 
             // Neither the app nor its active browser tab is guaranteed to survive an approval prompt unchanged.
-            let preResolvedApp = workspaceMonitor.resolveApp(query: actReq.app)
+            let preResolvedApp = Self.activeHandoffExecution == nil ? workspaceMonitor.resolveApp(query: actReq.app) : initialApp
+            if let refusal = await handoffReservationRefusal(for: request, startNs: startNs) {
+                response = refusal
+                break
+            }
             if actHasMutating, let readOnly = TargetRulesStore.shared.readOnlyMessage(forQueries: [actReq.app] + actReq.steps.map(\.app), in: workspaceMonitor) {
                 response = targetReadOnlyResponse(request: request, startNs: startNs, targetApp: actReq.app, activityTitle: "Action blocked", message: readOnly)
                 break
@@ -294,11 +377,30 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
                 preResolvedTarget: preResolvedApp,
                 siteRuleGuard: { [chromeBridge] app in
                     await NativeBrowserSiteRules.blockedMessage(for: app, chromeBridge: chromeBridge)
+                },
+                targetGuard: { [targetReservations, confirmExactHandoffWindow, currentHandoffWindowId] app in
+                    if let abort = Self.activeHandoffExecution?.failure { return abort }
+                    if let exact = Self.activeHandoffNativeTarget,
+                       exact.pid != app?.pid || confirmExactHandoffWindow(exact) == nil ||
+                       currentHandoffWindowId(exact.pid) != exact.windowId {
+                        return .init(code: "HANDOFF_CANCELLED", message: "The continuation no longer resolves to the original window.")
+                    }
+                    guard let app, targetReservations.conflict(
+                        for: .native(pid: app.pid, windowId: WindowResolver.targetWindowID(pid: app.pid) ?? app.windowId),
+                        excludingOperationId: Self.activeHandoffOperationId
+                    ) != nil else { return nil }
+                    return .init(code: "TARGET_BUSY", message: "The window is reserved for an active human handoff.")
                 }
             )
             incrementActionCount(by: actResult.stepResults.count)
+            if let stopped = actResult.stepResults.first(where: { ["TARGET_BUSY", "HANDOFF_CANCELLED"].contains($0.errorCode ?? "") }),
+               let code = stopped.errorCode {
+                response = .failure(id: request.id, code: code, message: stopped.message ?? "The action lost its target.")
+                break
+            }
 
             let targetApp = resolvedApp ?? preResolvedApp ?? workspaceMonitor.resolveApp(query: actReq.app)
+            if let targetApp { Self.activeHandoffExecution?.recordNativeApp(targetApp) }
             if let pid = targetApp?.pid {
                 taskTabs.recordApp(pid, taskId: taskId)
             }
@@ -464,13 +566,16 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
                 visualDeltaOCR: actionVisualDeltaOCR
             )
             let latencyMs = elapsedMs(since: startNs)
-            appendAudit(
+            let auditId = appendAudit(
                 method: request.method.rawValue,
                 targetApp: targetApp?.name ?? actReq.app,
                 summary: "Executed \(actResult.stepResults.count) step(s): \(actResult.success ? "ok" : "failed") · \(AuditRedactor.describeSteps(actReq.steps))",
                 latencyMs: latencyMs,
                 success: actResult.success
             )
+            if actResult.success {
+                recordSessionTrace(auditId: auditId, method: .act, steps: actReq.steps, results: actResult.stepResults, app: targetApp)
+            }
             let activityApp = observation?.app ?? targetApp
             let rawDiff = observation?.diff?.summary.trimmingCharacters(in: .whitespacesAndNewlines)
             let completeSubtitle = (rawDiff?.isEmpty == false) ? rawDiff : nil
@@ -528,6 +633,10 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
                 ))
                 response = .failure(id: request.id, code: "POLICY_LOCKED", message: message, latencyMs: latencyMs, hint: ExecutionModeNotice.relaxHint(current: currentPolicy))
                 break
+            }
+            if policy == .paused {
+                await cancelAllHandoffsNow(reason: "Execution is paused.", isPolicyBlock: true)
+                chromeBridge.sendTabControlStopped()
             }
             emitLiveActivity(LiveActivityItem(
                 kind: .policyOrSafety,
@@ -695,6 +804,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             response = await handleSkillRun(request, startNs: startNs)
         }
 
+        if let refusal = await handoffReservationRefusal(for: request, startNs: startNs) { return refusal }
         notifyStateChanged()
         return response
     }
@@ -847,7 +957,10 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
 
     public func setGovernancePolicy(_ policy: GovernancePolicy) {
         killSwitch.setPolicy(policy)
-        if policy == .paused { chromeBridge.sendTabControlStopped() }
+        if policy == .paused {
+            cancelAllHandoffs(reason: "Execution is paused.", isPolicyBlock: true)
+            chromeBridge.sendTabControlStopped()
+        }
         emitLiveActivity(LiveActivityItem(
             kind: .policyOrSafety,
             title: "Policy set to \(policy.rawValue)",
@@ -864,6 +977,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
     public func tripKillSwitch(_ tripped: Bool) {
         killSwitch.trip(tripped)
         if tripped {
+            cancelAllHandoffs(reason: "The Kill Switch stopped execution.", isPolicyBlock: true)
             onOverlayEvent?(.clear)
             chromeBridge.sendTabControlStopped()
             chromeBridge.cancelActiveCommands()
@@ -877,6 +991,13 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             isInProgress: false
         ))
         notifyStateChanged()
+    }
+
+    public func shutdown() async {
+        hasTrustedHandoffPresenter = false
+        await cancelAllHandoffsNow(reason: "The UseMac daemon is shutting down.", isPolicyBlock: false)
+        chromeBridge.stop()
+        liveStreamer.stop()
     }
 
     public func isKillSwitchTripped() -> Bool {
@@ -925,9 +1046,10 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         for app: AppDescriptor?,
         maxDimension: Int = 560
     ) async -> (image: CGImage, windowBounds: ScreenRect?)? {
-        guard permissionManager.isScreenRecordingGranted() else {
-            return nil
-        }
+        if let app {
+            guard !targetReservations.isReserved(pid: app.pid, windowId: app.windowId) else { return nil }
+        } else if !targetReservations.activeReservations.isEmpty { return nil }
+        guard permissionManager.isScreenRecordingGranted() else { return nil }
         return await screenCapturer.capturePreviewCGImage(targetApp: app, maxDimension: maxDimension, streamer: liveStreamer)
     }
 
@@ -1213,7 +1335,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
 
     func isMutatingStepForPolicy(_ step: ActionStep) -> Bool {
         switch step.action {
-        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .assert, .scrollUntil:
+        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .waitForHuman, .assert, .scrollUntil:
             return false
         case .openURL, .navigate, .click, .doubleClick, .rightClick, .setValue, .type, .pressKey, .focus, .uploadFile, .axAction, .fillForm, .menuAction, .drag, .saveFile:
             return true
@@ -1262,6 +1384,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         stateLock.unlock()
     }
 
+    @discardableResult
     func appendAudit(
         method: String,
         targetApp: String?,
@@ -1270,14 +1393,15 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         success: Bool,
         taskId: String? = nil,
         agent: String? = nil
-    ) {
+    ) -> String {
         let request = AuditRequestContext.request
         let hint = request?.auditTaskHint
         let entry = AuditEntry(
             timestampMs: Int64(Date().timeIntervalSince1970 * 1000),
             method: method,
             targetApp: targetApp,
-            summary: AuditRedactor.scrub(summary, secrets: request?.auditSecrets ?? []),
+            summary: AuditRedactor.scrub(summary, secrets: request?.auditSecrets ?? [],
+                                         recordText: Self.activeHandoffOperationId == nil && AuditLogSettings.recordsTypedText),
             latencyMs: latencyMs,
             success: success,
             taskId: taskId ?? taskTabs.resolve(taskId: hint?.taskId, tabId: hint?.tabId),
@@ -1291,6 +1415,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         }
         stateLock.unlock()
         auditStore?.append(entry)
+        return entry.id
     }
 
     func emitLiveActivity(_ item: LiveActivityItem) {
@@ -1372,6 +1497,9 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             }
             return nil
         }()
+        if let completedTask = completion.taskId ?? taskId {
+            cancelTaskHandoffs(taskId: completedTask, excluding: Self.activeHandoffOperationId)
+        }
         approvals.endTask(completion.taskId)
         WindowResolver.clearPins(forTaskId: completion.taskId)
         let resolvedApp = params.app.flatMap { workspaceMonitor.resolveApp(query: $0) }
@@ -1387,7 +1515,12 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             success: success,
             taskId: completion.taskId
         )
-        chromeBridge.sendTabControlEnded(keepTabIds: Array(completion.protectedTabIds))
+        let keptHandoffs = targetReservations.activeReservations.compactMap { reservation -> Int? in
+            guard reservation.operationId != Self.activeHandoffOperationId,
+                  case .browser(_, let tabId) = reservation.primaryKey else { return nil }
+            return tabId
+        }
+        chromeBridge.sendTabControlEnded(keepTabIds: Array(completion.protectedTabIds) + keptHandoffs)
         emitLiveActivity(LiveActivityItem(
             kind: .taskComplete,
             appName: targetName,

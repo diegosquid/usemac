@@ -28,7 +28,17 @@ extension AppState {
         syncLiveStream()
     }
 
-    public func stopDaemon() {
+    @discardableResult
+    public func stopDaemon() -> Task<Void, Never> {
+        engine.hasTrustedHandoffPresenter = false
+        server?.stop()
+        isServerRunning = false
+        updateHumanHandoff(nil)
+        for task in [hudAutoHideTask, completionCleanupTask, taskIdleSettleTask,
+                     deckShuffle.tickTask, deckShuffle.dipTask, deckHygiene.sweepTask] {
+            task?.cancel()
+        }
+        clearChromeRecorder()
         refreshDebounceTask?.cancel()
         refreshDebounceTask = nil
         isAgentBusy = false
@@ -36,11 +46,9 @@ extension AppState {
         if !isHUDManuallyPinned && isHUDVisible {
             hideHUD(userInitiated: false)
         }
-        engine.chromeBridge.stop()
-        server?.stop()
-        isServerRunning = server?.isRunning ?? false
         syncLiveStream()
         clearOverlay()
+        return Task { await engine.shutdown() }
     }
 
     /// Coalesces rapid engine state updates (e.g. RPC bursts) into at most one `@MainActor` refresh per 250 ms.

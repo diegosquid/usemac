@@ -43,6 +43,9 @@ extension ChromeExtensionBridge {
         case .stopRequested(let payload):
             handleStopRequested(payload, sessionId: sessionId)
 
+        case .handoffDecision(let payload):
+            handleHandoffDecision(payload, sessionId: sessionId)
+
         case .tabUrl(let payload):
             guard let payload else { return }
             handleTabUrl(payload, sessionId: sessionId)
@@ -62,6 +65,15 @@ extension ChromeExtensionBridge {
                 )
             }
 
+        case .recordAck(let payload):
+            if let payload { handleRecordAck(payload, sessionId: sessionId) }
+
+        case .recordedEvent(let payload):
+            if let payload { handleRecordedEvent(payload.event, sessionId: sessionId) }
+
+        case .recordRevoked(let payload):
+            if let payload { handleRecordRevoked(payload, sessionId: sessionId) }
+
         case .unknown:
             break
         }
@@ -69,23 +81,33 @@ extension ChromeExtensionBridge {
 
     private func handleTabUrl(_ payload: TabUrlPayload, sessionId: String) {
         lock.lock()
-        defer { lock.unlock() }
-        guard let session = sessions[sessionId], session.isReady else {
+        guard let session = sessions[sessionId], session.isReady, let tabId = payload.tabId else {
+            lock.unlock()
             return
         }
-        let profileKey = session.profileName.lowercased()
-        tabUrlPushProfiles.insert(profileKey)
-        guard let tabId = payload.tabId else { return }
+        defer { lock.unlock() }
+        let profileKey = sessionId
+        tabUrlPushSessions.insert(profileKey)
         if payload.removed == true {
-            tabUrlsByProfile[profileKey]?.removeValue(forKey: tabId)
+            tabUrlsBySession[profileKey]?.removeValue(forKey: tabId)
+            session.loadingTabs.remove(tabId)
+            dropFramesLocked(tabId: tabId, instanceId: session.targetInstanceId)
+            let lost = onHandoffTargetLost
+            let instanceId = session.targetInstanceId
+            lock.unlock()
+            lost?(instanceId, tabId)
+            revokeRecording(sessionId: sessionId, tabId: tabId, reason: "closed")
+            lock.lock()
         } else if payload.loading == true {
+            session.loadingTabs.insert(tabId)
             let resolved = (payload.pendingUrl?.isEmpty == false ? payload.pendingUrl : payload.url)
-                ?? tabUrlsByProfile[profileKey]?[tabId]?.url
+                ?? tabUrlsBySession[profileKey]?[tabId]?.url
                 ?? ""
-            tabUrlsByProfile[profileKey, default: [:]][tabId] = CachedTabURL(url: resolved, loading: true)
+            tabUrlsBySession[profileKey, default: [:]][tabId] = CachedTabURL(url: resolved, loading: true)
         } else {
+            session.loadingTabs.remove(tabId)
             let resolved = (payload.url?.isEmpty == false ? payload.url : payload.pendingUrl) ?? ""
-            tabUrlsByProfile[profileKey, default: [:]][tabId] = CachedTabURL(url: resolved, loading: false)
+            tabUrlsBySession[profileKey, default: [:]][tabId] = CachedTabURL(url: resolved, loading: false)
         }
     }
 
@@ -102,20 +124,6 @@ extension ChromeExtensionBridge {
             let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
             let resolvedName = trimmed.isEmpty ? "Chrome" : trimmed
             if session.profileName != resolvedName {
-                let oldKey = session.profileName.lowercased()
-                let newKey = resolvedName.lowercased()
-                if oldKey != newKey {
-                    if let existingUrls = tabUrlsByProfile.removeValue(forKey: oldKey) {
-                        var merged = tabUrlsByProfile[newKey] ?? [:]
-                        for (tid, url) in existingUrls where merged[tid] == nil {
-                            merged[tid] = url
-                        }
-                        tabUrlsByProfile[newKey] = merged
-                    }
-                    if tabUrlPushProfiles.remove(oldKey) != nil {
-                        tabUrlPushProfiles.insert(newKey)
-                    }
-                }
                 session.profileName = resolvedName
                 changed = true
             }
@@ -169,6 +177,11 @@ extension ChromeExtensionBridge {
             lock.unlock()
             return
         }
+        if let tabId = payload.tabId,
+           session.privateTabs.contains(tabId) || _isTargetReserved?(session.targetInstanceId, tabId) == true {
+            lock.unlock()
+            return
+        }
         let changed = session.streamingTabId != payload.tabId
             || session.streamingUrl != payload.url
             || session.streamingTitle != payload.title
@@ -191,15 +204,15 @@ extension ChromeExtensionBridge {
             title: title,
             capturedAt: Date(),
             showsIndicator: payload.indicator == true,
+            extensionInstanceId: session.targetInstanceId,
             browser: session.browser
         )
-        let frameKey = "\(profileName.lowercased()):\(payload.tabId ?? -1)"
+        let frameKey = "\(session.targetInstanceId):\(payload.tabId ?? -1)"
         cachedFramesByTab[frameKey] = cached
         if cachedFramesByTab.count > 12 {
             let oldestKey = cachedFramesByTab.min { $0.value.capturedAt < $1.value.capturedAt }?.key
             if let oldestKey { cachedFramesByTab.removeValue(forKey: oldestKey) }
         }
-        latestCachedFrame = cached
 
         let frameHandler = _onBrowserFrame
         let profilesHandler = changed ? _onProfilesChanged : nil
@@ -244,6 +257,12 @@ extension ChromeExtensionBridge {
             return
         }
         let stoppedTabId = payload?.tabId ?? session.streamingTabId
+        let instanceId = session.targetInstanceId
+        let cancelHandler = _onUserCancelledDebugger
+        let targetLost = onHandoffTargetLost
+        if let stoppedTabId, payload?.reason == "closed" || payload?.reason == "canceled_by_user" {
+            dropFramesLocked(tabId: stoppedTabId, instanceId: session.targetInstanceId)
+        }
         let profileName = session.profileName
         if payload?.tabId == nil || session.streamingTabId == payload?.tabId {
             session.streamingTabId = nil
@@ -257,6 +276,11 @@ extension ChromeExtensionBridge {
         let endedHandler = _onTabStreamEnded
         lock.unlock()
 
+        if let stoppedTabId, payload?.reason == "canceled_by_user" || payload?.reason == "closed" {
+            if payload?.reason == "canceled_by_user" { cancelHandler?(instanceId, stoppedTabId) }
+            else { targetLost?(instanceId, stoppedTabId) }
+            revokeRecording(sessionId: sessionId, tabId: stoppedTabId, reason: payload?.reason ?? "closed")
+        }
         profilesHandler?(snapshot)
         if let tabId = payload?.tabId {
             endedHandler?(profileName, tabId, payload?.reason)
@@ -275,22 +299,28 @@ extension ChromeExtensionBridge {
         lock.lock()
         guard let session = sessions[sessionId],
               session.isReady,
-              pendingRequests[payload.id]?.sessionId == sessionId else {
+              let pending = pendingRequests[payload.id], pending.sessionId == sessionId, pending.recorderCommand == nil else {
             lock.unlock()
             return
         }
-        let sessionProfileKey = (payload.profileName?.isEmpty == false ? payload.profileName! : session.profileName).lowercased()
+        if pending.checksReservation,
+           let tabId = payload.tabId ?? pending.tabId,
+           let refusal = reservationRefusalLocked(session: session, tabId: tabId, excluding: pending.operationId) {
+            lock.unlock()
+            completePendingRequest(id: payload.id, sessionId: sessionId, response: refusal)
+            return
+        }
         let ownershipKey = session.ownershipKey
         let sessionBrowser = session.browser
         if downloadsExtract == nil {
             if let listedTabs = payload.tabs {
-                var map = tabUrlsByProfile[sessionProfileKey] ?? [:]
+                var map = tabUrlsBySession[sessionId] ?? [:]
                 for tab in listedTabs {
                     map[tab.tabId] = CachedTabURL(url: tab.url, loading: tab.status == "loading")
                 }
-                tabUrlsByProfile[sessionProfileKey] = map
+                tabUrlsBySession[sessionId] = map
             } else if let tabId = payload.tabId, let pageURL, !pageURL.isEmpty {
-                tabUrlsByProfile[sessionProfileKey, default: [:]][tabId] = CachedTabURL(url: pageURL, loading: false)
+                tabUrlsBySession[sessionId, default: [:]][tabId] = CachedTabURL(url: pageURL, loading: false)
             }
         }
         lock.unlock()
@@ -322,6 +352,10 @@ extension ChromeExtensionBridge {
 
         // For network extraction under active site rules, drop any response entry whose URL is blocked.
         var filteredExtractResult = payload.extractResult?.publicResult(rules: rules)
+        if pending.consoleExtract || filteredExtractResult?.mode.lowercased() == "console",
+           let console = filteredExtractResult {
+            filteredExtractResult = Self.filteredConsoleResult(console, rules: rules)
+        }
         if var ext = filteredExtractResult,
            ext.mode.lowercased() == "network",
            let rawJSON = ext.jsonResult,
@@ -348,6 +382,7 @@ extension ChromeExtensionBridge {
 
         var actionResult = payload.actionResult
         if var result = actionResult {
+            result.consoleErrors = Self.filteredBatchConsole(result.consoleErrors, pageURL: pageURL, rules: rules)
             for index in result.stepResults.indices {
                 guard let path = result.stepResults[index].downloadPath else { continue }
                 let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -392,11 +427,13 @@ extension ChromeExtensionBridge {
                 url: payload.url,
                 title: payload.title ?? "",
                 capturedAt: Date(),
+                extensionInstanceId: session.targetInstanceId,
                 browser: sessionBrowser
             )
-            let frameKey = "\(cached.profileName.lowercased()):\(payload.tabId ?? -1)"
-            cachedFramesByTab[frameKey] = cached
-            latestCachedFrame = cached
+            if payload.tabId.map({ !session.privateTabs.contains($0) && _isTargetReserved?(session.targetInstanceId, $0) != true }) != false {
+                let frameKey = "\(session.targetInstanceId):\(payload.tabId ?? -1)"
+                cachedFramesByTab[frameKey] = cached
+            }
             lock.unlock()
         }
 

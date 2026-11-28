@@ -31,7 +31,8 @@ extension UseMacEngineService {
         let killSwitch = self.killSwitch
         let targetAsk = ask.kinds.contains(.targetRule)
         let sensitive = !ask.kinds.subtracting([.targetRule]).isEmpty
-        let cancelReason: @Sendable () -> String? = {
+        let cancelReason: @Sendable () -> String? = { [execution = Self.activeHandoffExecution] in
+            if let failure = execution?.failure { return failure.message }
             if killSwitch.isTripped { return "the Kill Switch was used" }
             let mode = killSwitch.getPolicy()
             if mode == .paused || mode == .readOnly || (mode == .confirmSensitive && sensitive) || (!targetAsk && mode != .ask) {
@@ -99,7 +100,11 @@ extension UseMacEngineService {
     /// Where the app shows the approval prompt (global coordinates, top-left origin), or nil once it is gone. UseMac
     /// refuses to post real mouse input there.
     public func setApprovalPromptFrame(_ frame: CGRect?) {
-        killSwitch.approvalPromptFrame = frame
+        setProtectedPromptFrame(frame, id: "approval")
+    }
+
+    public func setProtectedPromptFrame(_ frame: CGRect?, id: String) {
+        killSwitch.setProtectedPromptFrame(frame, id: id)
     }
 
     /// The prompt dropped a click some process posted. Logged once per prompt.
@@ -274,18 +279,20 @@ extension UseMacEngineService {
             )
         case .browserAct:
             guard hasSitePolicies, let params = request.browserAct,
-                  params.steps.contains(where: isMutatingStepForPolicy) || params.dialogAction != nil else { return .none }
+                  params.steps.contains(where: isMutatingStepForPolicy) || params.dialogAction != nil || params.emulation != nil else { return .none }
+            let extras = [params.dialogAction == nil ? nil : "Answer a browser dialog",
+                          params.emulation == nil ? nil : "Change browser emulation"].compactMap { $0 }
             return await browserTargetRuleApproval(
                 request: request, profile: params.profile, tabId: params.tabId,
                 candidateURLs: Self.navigationDestinations(in: params.steps), checksTab: true,
-                steps: params.steps, extraLine: params.dialogAction == nil ? nil : "Answer a browser dialog"
+                steps: params.steps, extraLine: extras.isEmpty ? nil : extras.joined(separator: "; ")
             )
         case .browserOpen:
             guard hasSitePolicies, let params = request.browserOpen else { return .none }
             let steps = params.steps ?? []
             let overlays = params.autoDismissOverlays == true ? "Dismiss browser overlays" : nil
             let dialog = params.dialogAction != nil ? "Answer a browser dialog" : nil
-            let extras = [overlays, dialog].compactMap { $0 }
+            let extras = [overlays, dialog, params.emulation == nil ? nil : "Change browser emulation"].compactMap { $0 }
             guard steps.contains(where: isMutatingStepForPolicy) || !extras.isEmpty else { return .none }
             return await browserTargetRuleApproval(
                 request: request, profile: params.profile, tabId: params.tabId,

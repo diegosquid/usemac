@@ -9,6 +9,7 @@ public struct BrowserBatchParams: Codable, Equatable, Sendable {
     public var extractMode: String?
     public var maxElements: Int?
     public var autoDismissOverlays: Bool?
+    public var emulation: BrowserEmulationParams?
     public var closeAfter: Bool?
 
     public init(
@@ -18,7 +19,8 @@ public struct BrowserBatchParams: Codable, Equatable, Sendable {
         extractMode: String? = nil,
         maxElements: Int? = nil,
         autoDismissOverlays: Bool? = nil,
-        closeAfter: Bool? = nil
+        closeAfter: Bool? = nil,
+        emulation: BrowserEmulationParams? = nil
     ) {
         self.profile = profile
         self.urls = urls
@@ -27,6 +29,7 @@ public struct BrowserBatchParams: Codable, Equatable, Sendable {
         self.maxElements = maxElements
         self.autoDismissOverlays = autoDismissOverlays
         self.closeAfter = closeAfter
+        self.emulation = emulation
     }
 }
 

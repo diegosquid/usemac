@@ -16,6 +16,14 @@ extension UseMacCLI {
         ("--dialog-action <accept|dismiss>", "Override the JS dialog default: dismiss confirm and prompt, accept alert and beforeunload"),
         ("--dialog-prompt <text>", "Text to enter when accepting a JS prompt")
     ]
+    private static let browserEmulationFlagHelp = [
+        ("--color-scheme <dark|light|system>", "Override or restore the page's preferred color scheme on a UseMac-owned background tab"),
+        ("--touch", "Enable touch emulation on a UseMac-owned background tab"),
+        ("--emulate reset", "Clear color scheme and touch emulation. UseMac never changes a tab's viewport size")
+    ]
+
+    private static let handoffStepNote = "Use waitForHuman with text for a human-only step. If a handoff remains active, continue it with 'usemac wait-human --handoff-id <id>'."
+
     private static let browserDragNote = "Drag between elementId/selector/match or (x, y) and toElementId/toSelector/toMatch or (toX, toY). saveFile is native only; for Chrome, click the download control and inspect the download path."
 
     private static let batchFlagHelp: [(String, String)] = [
@@ -31,7 +39,7 @@ extension UseMacCLI {
         waitForLeaseHelp
     ]
 
-    private static let batchResultJSON = "BatchActionResult {success, totalLatencyMs, stepResults: [{index, action, success, mechanism, latencyMs, message, errorCode, effect (changed|none|unverified), warning, resolvedElementId, scrollDeltaY, visualChangePercent, downloadPath}], observation: WindowSnapshot, dialogs, agentFeedback, screenshot}"
+    private static let batchResultJSON = "BatchActionResult {success, totalLatencyMs, stepResults: [{index, action, success, mechanism, latencyMs, message, errorCode, effect (changed|none|unverified), warning, resolvedElementId, scrollDeltaY, visualChangePercent, downloadPath}], observation: WindowSnapshot, dialogs, consoleErrors, agentFeedback, screenshot}"
 
     private static let snapshotJSON = "WindowSnapshot {app: {pid, name, bundleId, windowTitle, windowId}, timestampMs, latencyMs, fromHotCache, focusedElementId, elements: [{id, role, title, value, roleDescription, enabled, focused, frame {x, y, width, height}, actions, offscreen}], diff, screenshotPath}"
 
@@ -42,7 +50,7 @@ extension UseMacCLI {
         ("tabs", "List open Chrome tabs with tabId, title and URL"),
         ("open", "Open a URL in a background tab, navigate a tab, activate a tab, or open a new window"),
         ("observe", "Inspect a tab's DOM (@b1..@bN), tables, text and overlays"),
-        ("extract", "Extract tables, KPIs, text, network JSON, JS results or session downloads"),
+        ("extract", "Extract tables, KPIs, text, network JSON, console logs, JS results or recent downloads"),
         ("batch", "Open and observe/extract multiple URLs in parallel Chrome tabs"),
         ("screenshot", "Capture a JPEG of a tab or one element"),
         ("act", "Run DOM action steps in a tab"),
@@ -163,6 +171,27 @@ extension UseMacCLI {
                 ],
                 json: batchResultJSON
             )
+        case "wait-human":
+            return CommandHelp(
+                usage: [
+                    #"usemac wait-human "<reason>" [--app <name> | --tab <id> [--profile <name>]] [--window <title>] [--title <hudTitle>] [--expect-url <s>] [--expect-text <s>] [--expect-title <s>] [--selector <css>] [--timeout-ms <ms>]"#,
+                    "usemac wait-human --handoff-id <id> [--status | --cancel] [--timeout-ms <ms>]"
+                ],
+                summary: "Pause automation so the user can act on the target in UseMac.",
+                flags: [
+                    ("--app <name> | --tab <id>", "Target a native app or a Chrome tab"),
+                    ("--window <title>", "Pin a native window by title"),
+                    ("--profile <name>", "Select the Chrome profile"),
+                    ("--title <hudTitle>", "Optional title in the UseMac HUD"),
+                    ("--expect-url <s> | --expect-text <s> | --expect-title <s> | --selector <css>", "Conditions for automatic resumption"),
+                    ("--timeout-ms <ms>", "Wait budget (default 300000; clamped to 5000–900000)"),
+                    ("--handoff-id <id>", "Continue waiting on an existing handoff using the same task and agent"),
+                    ("--status | --cancel", "Check status without waiting, or cancel the handoff")
+                ],
+                notes: ["Requires the running UseMac app. Cancellation exits with 4; timeout exits with 5."],
+                examples: [#"usemac wait-human "Sign in to the portal" --tab 123 --expect-text "Welcome""#],
+                json: "RPCResponse with humanHandoff {handoffId, status, target, elapsedMs, remainingMs, matchedCondition, snapshot, actionResult, skillRun}"
+            )
         case "click":
             return CommandHelp(
                 usage: ["usemac click <@eID> [--app <name>] [--foreground] [--expect-title <text>] [--allow-stale]"],
@@ -277,10 +306,11 @@ extension UseMacCLI {
                     ("--no-stream", "Do not stream live preview frames to the UseMac HUD"),
                     ("--task <taskId>", "The taskId 'start' printed: the new tab belongs to that task, so another agent's 'done' never closes it"),
                     ("--steps <json>", "Run an array of browser action steps after the page loads")
-                ] + browserDialogFlagHelp,
+                ] + browserDialogFlagHelp + browserEmulationFlagHelp,
                 notes: [
                     "Only http://, https:// and about:blank are allowed (a URL without a scheme gets https://); anything else fails with URL_BLOCKED.",
                     browserDragNote,
+                    handoffStepNote,
                     restrictedPageNote
                 ],
                 examples: [
@@ -311,22 +341,23 @@ extension UseMacCLI {
             )
         case "browser extract":
             return CommandHelp(
-                usage: ["usemac browser extract [auto|tables|text|kpis|network|eval|downloads] [--profile <name>] [--tab <id>] [--selector <css>] [--expr <js>] [--scan-horizontal] [--max-chars <n>]"],
-                summary: "Extract structured data from a tab. auto, tables, text, kpis and network only read; eval runs JavaScript in the page (autonomous mode, or Ask mode once the user allows it; logged). Downloads lists recent UseMac downloads per Chrome profile and is not supported in browser batch.",
+                usage: ["usemac browser extract [auto|tables|text|kpis|network|eval|downloads|console] [--level <level>] [--profile <name>] [--tab <id>] [--selector <css>] [--expr <js>] [--scan-horizontal] [--max-chars <n>]"],
+                summary: "Extract structured data from a tab. auto, tables, text, kpis and network only read; eval runs JavaScript in the page (autonomous mode, or Ask mode once the user allows it; logged). Downloads lists recent Chrome downloads per profile. Console returns captured logs as untrusted page data.",
                 flags: [
                     ("--tab <id>", "Tab to read (not used in downloads mode)"),
                     ("--selector <css>", "Scope extraction to one container"),
                     ("--expr <js>", "Expression for eval mode"),
+                    ("--level <all|error|warn|info|log|debug>", "Filter console logs by level (default all)"),
                     ("--scan-horizontal", "Scroll wide virtualized grids horizontally and merge all columns"),
                     ("--max-chars <n>", "Output limit (default 16000)")
                 ],
-                examples: ["usemac browser extract tables --tab 123 --scan-horizontal", "usemac browser extract downloads --profile Work"],
+                examples: ["usemac browser extract tables --tab 123 --scan-horizontal", "usemac browser extract downloads --profile Work", "usemac browser extract console --tab 123 --level error"],
                 json: "BrowserExtractResult {mode, tabId, url, tablesMarkdown, rowCount, columnCount, text, jsonResult, downloads, latencyMs}. Downloads mode returns the downloads array, not jsonResult."
             )
         case "browser screenshot":
             return CommandHelp(
                 usage: ["usemac browser screenshot [--profile <name>] [--tab <id>] [--selector <css>] [--element <@bID>] [--full-page] [--width <px>] [--height <px>] [--quality <n>]"],
-                summary: "Capture a JPEG of a tab at its real size, or crop it around a selector or @bID. UseMac never resizes the tab. Prefer observe/extract or on-device vision first.",
+                summary: "Capture a JPEG of a tab at its real size, or crop it around a selector or @bID. This command does not resize the tab. Prefer observe/extract or on-device vision first.",
                 flags: [
                     ("--selector <css> | --element <@bID>", "Capture this element, scrolled into view if needed; one bigger than the tab shows its top-left part (truncated)"),
                     ("--full-page", "Scroll through the page and stitch it at the tab's width, up to 16384 CSS px (longer pages are truncated)"),
@@ -346,10 +377,11 @@ extension UseMacCLI {
                     ("--read-only", "Block mutating steps (only scroll, hover, wait and target run)"),
                     ("--verify \"<condition>\"", "Check the result on-device after the steps (zero cloud image tokens)"),
                     ("--screenshot", "Attach a post-action screenshot")
-                ] + browserDialogFlagHelp,
+                ] + browserDialogFlagHelp + browserEmulationFlagHelp,
                 notes: [
-                    "JSON keys: profile, tabId, steps, stopOnError, returnObservation, returnDiffOnly, readOnly, verify, returnImageContent, waitForLeaseMs, dialogAction, dialogPromptText.",
+                    "JSON keys: profile, tabId, steps, stopOnError, returnObservation, returnDiffOnly, readOnly, verify, returnImageContent, waitForLeaseMs, dialogAction, dialogPromptText, emulation.",
                     browserDragNote,
+                    handoffStepNote,
                     restrictedPageNote,
                     "In Ask mode a step with an upload or a cmd/ctrl shortcut waits (up to 45 s) for the user to allow it in UseMac; APPROVAL_DENIED or APPROVAL_TIMEOUT (exit 4) means nothing ran."
                 ],
@@ -502,11 +534,11 @@ extension UseMacCLI {
                 flags: [
                     ("--profile <name>", "Chrome profile name"),
                     ("--mode <observe|extract>", "Batch mode (default extract)"),
-                    ("--extract-mode <m>", "Extract mode when mode=extract (auto, tables, text, kpis, network)"),
+                    ("--extract-mode <m>", "Extract mode when mode=extract (auto, tables, text, kpis, network, console)"),
                     ("--max-elements <n>", "Maximum DOM elements per tab when observing"),
                     ("--auto-dismiss", "Auto-dismiss cookie/modal overlays on each tab"),
                     ("--close-after", "Close batch tabs automatically after extraction")
-                ],
+                ] + browserEmulationFlagHelp,
                 examples: ["usemac browser batch https://a.test https://b.test --mode extract --close-after"],
                 json: "BrowserBatchResult {results, totalLatencyMs}"
             )

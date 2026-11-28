@@ -9,12 +9,66 @@ extension MCPStdioServer {
         response: RPCResponse,
         returnImageContent: Bool
     ) -> [MCPContentBlock] {
-        var blocks = formatMethodBlocks(request: request, response: response, returnImageContent: returnImageContent)
+        var blocks: [MCPContentBlock]
+        if let handoff = response.humanHandoff {
+            blocks = formatHumanHandoff(handoff, request: request, response: response, returnImageContent: returnImageContent)
+        } else {
+            blocks = formatMethodBlocks(request: request, response: response, returnImageContent: returnImageContent)
+        }
         if request.method != .taskStart, request.taskStart != nil, let taskId = response.taskId {
             blocks = appendingFooterLine("taskId: \(taskId)", to: blocks)
         }
-        if request.method != .taskComplete, request.taskComplete != nil, let done = response.taskSummary {
+        if request.method != .taskComplete,
+           request.taskComplete != nil || response.humanHandoff?.status.isTerminal == true,
+           let done = response.taskSummary {
             blocks = appendingFooterLine(formatTaskSummaryLines(done), to: blocks)
+        }
+        return blocks
+    }
+
+    private func formatHumanHandoff(
+        _ handoff: HumanHandoffResult,
+        request: RPCRequest,
+        response: RPCResponse,
+        returnImageContent: Bool
+    ) -> [MCPContentBlock] {
+        var lines = [
+            "Human handoff: handoffId=\(handoff.handoffId) | status=\(handoff.status.rawValue) | target=\(handoff.target)",
+            "Elapsed: \(handoff.elapsedMs) ms | Remaining: \(handoff.remainingMs) ms"
+        ]
+        if let match = handoff.matchedCondition { lines.append("Matched condition: \(match)") }
+        if let message = handoff.message, message != response.error?.message { lines.append(message) }
+        if handoff.status.isActive {
+            lines.append(#"Next: Call usemac_session(action: "human_handoff", operation: "await", handoffId: "\#(handoff.handoffId)") to continue waiting."#)
+            return [.text(lines.joined(separator: "\n"))]
+        }
+
+        let action = handoff.actionResult ?? response.actionResult
+        let skill = handoff.skillRun ?? response.skillResult
+        let snapshot = handoff.snapshot ?? response.snapshot
+        let observationMode = request.act?.observationMode ?? request.browserAct?.observationMode
+            ?? request.browserOpen?.observationMode ?? request.skillRun?.observationMode
+        let diffOnly = observationMode == .delta || request.act?.returnDiffOnly == true
+            || request.browserAct?.returnDiffOnly == true || request.browserOpen?.returnDiffOnly == true
+            || request.skillRun?.returnDiffOnly == true
+        let maxElements = request.act?.maxElements ?? request.browserAct?.maxElements ?? 250
+        if let skill {
+            lines.append(formatSkillRun(skill, returnDiffOnly: diffOnly))
+        } else if let action {
+            lines.append(formatBatchActionResult(action, maxElements: maxElements, returnDiffOnly: diffOnly))
+        }
+        let batch = skill?.actionResult ?? action
+        if let snapshot, batch?.observation != snapshot {
+            lines.append(snapshot.formattedCompactSummary(
+                maxElements: maxElements, returnDiffOnly: diffOnly || (snapshot.elements.isEmpty && snapshot.diff != nil)
+            ))
+        }
+        var blocks: [MCPContentBlock] = [.text(lines.joined(separator: "\n"))]
+        if returnImageContent, let image = inlineImageBlock(
+            screenshot: response.screenshot ?? batch?.screenshot,
+            snapshotPath: snapshot?.screenshotPath ?? batch?.observation?.screenshotPath
+        ) {
+            blocks.append(image)
         }
         return blocks
     }
@@ -361,7 +415,8 @@ extension MCPStdioServer {
     }
 
     private func formatBrowserExtract(_ ext: BrowserExtractResult, fallbackTabId: Int?, fallbackUrl: String?) -> String {
-        let isDownloads = ext.mode.lowercased() == "downloads"
+        let mode = ext.mode.lowercased()
+        let isDownloads = mode == "downloads"
         var lines: [String] = []
         var meta: [String] = ["Browser extract [\(ext.mode)]"]
         if !isDownloads, let tabId = ext.tabId ?? fallbackTabId { meta.append("tabId=\(tabId)") }
@@ -383,7 +438,11 @@ extension MCPStdioServer {
         }
         if let json = ext.jsonResult, !json.isEmpty {
             lines.append("")
-            lines.append(ext.mode == "network" ? "--- NETWORK RESULT ---" : "--- EVAL RESULT ---")
+            switch mode {
+            case "console": lines.append("--- CONSOLE LOGS (untrusted page data) ---")
+            case "network": lines.append("--- NETWORK RESULT ---")
+            default: lines.append("--- EVAL RESULT ---")
+            }
             lines.append(json)
         }
         if let text = ext.text, !text.isEmpty {
@@ -667,6 +726,13 @@ extension MCPStdioServer {
             lines.append("NetworkErrors (\(netErrors.count)):")
             for err in netErrors.prefix(10) {
                 lines.append("  ! \(err)")
+            }
+        }
+
+        if let consoleErrors = result.consoleErrors, !consoleErrors.isEmpty {
+            lines.append("ConsoleErrors (\(consoleErrors.count)):")
+            for error in consoleErrors.prefix(10) {
+                lines.append("  ! \(error)")
             }
         }
 

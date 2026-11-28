@@ -1416,3 +1416,99 @@ async function executeFillFormStep(tabId, step, cancelToken = null) {
     blockedWarning: validationErrors.length > 0 ? `Form validation errors: ${validationErrors.join(" | ")}` : null
   };
 }
+
+// Runs in a page context (including the recorder's isolated world). Never read a form control's value.
+function synthesizeDomTarget(el, allowText = true) {
+  if (!el?.getAttribute || !el.isConnected) return null;
+  const tag = el.localName;
+  const attr = (node, name) => node.getAttribute(name) || "";
+  const clean = (value) => String(value || "").trim().replace(/\s+/g, " ").slice(0, 120);
+  const safe = (value) => value && value.length <= 120 && !/@b\d+|data-usemac-id/i.test(value);
+  const stableId = (value) => safe(value) && /^[a-z_][a-z0-9_-]*$/i.test(value)
+    && !/react-select-|\d{6,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/i.test(value);
+  const quote = (value) => '"' + value.replace(/["\\\x00-\x1f\x7f]/g, (ch) => "\\" + ch.charCodeAt(0).toString(16) + " ") + '"';
+  const editable = (node) => ["input", "textarea", "select", "option"].includes(node.localName) || node.isContentEditable;
+  const titleOf = (node) => clean(attr(node, "aria-label") ||
+    (allowText && !editable(node) ? node.innerText || node.textContent : "") ||
+    attr(node, "placeholder") || attr(node, "title") || attr(node, "alt") || attr(node, "name"));
+
+  const roots = collectRoots(document);
+  const unique = (selector) => {
+    const hits = queryAllInRoots(roots, selector);
+    return hits.length === 1 && hits[0] === el;
+  };
+  const tests = ["data-testid", "data-test", "data-cy"].flatMap((name) => {
+    const value = attr(el, name);
+    return safe(value) ? [`[${name}=${quote(value)}]`] : [];
+  });
+  if (stableId(el.id)) tests.push("#" + el.id);
+  const name = attr(el, "name");
+  const ariaLabel = attr(el, "aria-label");
+  if (safe(name)) tests.push(`[name=${quote(name)}]`);
+  if (safe(ariaLabel)) tests.push(`${tag}[aria-label=${quote(ariaLabel)}]`);
+  let selector = tests.find(unique) || null;
+  let path = "";
+  for (let node = el, depth = 0; !selector && node && depth < 5; node = node.parentElement, depth += 1) {
+    if (!/^[a-z][\w-]*$/i.test(node.localName)) break;
+    const position = Array.from(node.parentNode?.children || []).filter((child) => child.localName === node.localName).indexOf(node) + 1;
+    const part = stableId(node.id) ? "#" + node.id : node.localName;
+    const simple = part + (path ? " > " + path : "");
+    if (unique(simple)) {
+      selector = simple;
+    } else {
+      path = part + (position ? `:nth-of-type(${position})` : "") + (path ? " > " + path : "");
+      if (path !== simple && unique(path)) selector = path;
+    }
+  }
+
+  const role = mapElementRole(el);
+  const title = titleOf(el);
+  const match = { role, title: safe(title) ? title : "", exact: true, index: 0 };
+  const candidates = queryAllInRoots(roots, "a[href], button, input, textarea, select, [role], [contenteditable=true], summary, h1, h2, h3");
+  for (const node of candidates) {
+    if (node === el) break;
+    const style = window.getComputedStyle(node);
+    const rect = node.getBoundingClientRect();
+    if (!style || style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity) === 0 ||
+        rect.width < 2 || rect.height < 2 || node.getClientRects().length === 0) continue;
+    if (matchesElementSpec(node, match, null, { role: mapElementRole(node), title: titleOf(node) })) match.index += 1;
+  }
+  const autocomplete = attr(el, "autocomplete").toLowerCase().split(/\s+/);
+  const isSecureField = el.type === "password"
+    || autocomplete.some((part) => /^(?:cc-(?:number|csc|exp(?:-month|-year)?)|one-time-code|current-password|new-password)$/.test(part))
+    || /password|passwd|otp|totp|2fa|cvv|cvc|ssn|cpf|secret|token|api.?key/i.test(
+      [el.id, name, ariaLabel, attr(el, "placeholder"), attr(el, "title")].join(" ")
+    );
+  const hint = safe(name) ? name : stableId(el.id) ? el.id : tag;
+  return { selector, match, isSecureField, paramHint: editable(el) ? hint : null };
+}
+
+function sanitizeSemanticTarget(target) {
+  if (!target || typeof target !== "object") return null;
+  const safe = (value, limit) => typeof value === "string" && value.length <= limit &&
+    !/@b\d+|data-usemac-id/i.test(value) ? value : null;
+  const role = safe(target.match?.role, 40);
+  const index = target.match?.index;
+  return {
+    selector: safe(target.selector, 800),
+    match: role && Number.isSafeInteger(index) && index >= 0
+      ? { role, title: safe(target.match.title, 120) || "", exact: true, index }
+      : null,
+    isSecureField: target.isSecureField === true,
+    paramHint: safe(target.paramHint, 120)
+  };
+}
+
+async function synthesizeDomTargetInFrame(tabId, session, targetInfo) {
+  const elementId = targetInfo?.elementId;
+  if (!/^@b\d+$/.test(elementId || "") || session?.privateHandoff) return null;
+  const documentId = session.documentId;
+  const frame = Object.hasOwn(targetInfo, "frameMeta") ? targetInfo.frameMeta : session.elementFrameMap.get(elementId) || null;
+  const expression = `(() => {
+    ${QUERY_DEEP_HELPER_JS}
+    return (${synthesizeDomTarget.toString()})(${findElementExprJs({ elementId })});
+  })()`;
+  const res = await evalInFrame(tabId, frame, expression).catch(() => null);
+  if (session.documentId !== documentId || session.privateHandoff) return null;
+  return sanitizeSemanticTarget(res?.result?.value);
+}

@@ -27,7 +27,7 @@ public final class AXIndexer: @unchecked Sendable {
     }
 
     /// Stable ids within a window. Allocation is shared across windows so an id names only one owner.
-    private struct IdRegistry {
+    struct IdRegistry {
         var idByElement: [AXUIElement: String] = [:]
         var fallbackId: String?
     }
@@ -187,7 +187,7 @@ public final class AXIndexer: @unchecked Sendable {
     let lock = NSLock()
     private let resolveWindowId: (Int32) -> UInt32?
     var cache: [WindowCacheKey: CachedWindowState] = [:]
-    private var registries: [WindowCacheKey: IdRegistry] = [:]
+    var registries: [WindowCacheKey: IdRegistry] = [:]
     private var nextElementIndex = 1
     var observers: [Int32: AXObserver] = [:]
     var changeCounters: [Int32: UInt64] = [:]

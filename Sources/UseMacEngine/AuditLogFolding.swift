@@ -23,7 +23,7 @@ public enum AuditEntryKind: String, CaseIterable, Hashable, Sendable {
             return
         }
         switch known {
-        case .act, .browserAct, .browserOpen, .appMenu, .skillRun:
+        case .act, .browserAct, .browserOpen, .appMenu, .skillRun, .humanHandoff:
             self = .action
         case .browserExtract:
             // `AuditRedactor.evalSummary` starts every eval entry this way; the other modes only read the page.

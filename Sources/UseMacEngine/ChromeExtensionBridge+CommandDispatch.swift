@@ -20,6 +20,9 @@ extension ChromeExtensionBridge {
     }
 
     func resolveSessionLocked(profileQuery: String?) -> ExtensionSession? {
+        if let boundId = UseMacEngineService.activeHandoffBrowserSessionId {
+            return sessions[boundId].flatMap { $0.isReady ? $0 : nil }
+        }
         let ordered = readySessionsLocked()
         guard !ordered.isEmpty else { return nil }
 
@@ -55,6 +58,11 @@ extension ChromeExtensionBridge {
         cancelTabId: Int? = nil,
         cancelByRequestId: Bool = false,
         targetSessionId: String? = nil,
+        requiredCapability: String? = nil,
+        checksReservation: Bool = false,
+        consoleExtract: Bool = false,
+        recorderCommand: String? = nil,
+        recorderId: String? = nil,
         buildCommand: (String) -> Command
     ) async -> BridgeResponse {
         let requestId = UUID().uuidString
@@ -71,7 +79,7 @@ extension ChromeExtensionBridge {
             lock.lock()
             let effectiveTimeout = timeoutSeconds ?? _baseCommandTimeoutSeconds
             let target: ExtensionSession?
-            if let targetSessionId {
+            if let targetSessionId = targetSessionId ?? UseMacEngineService.activeHandoffBrowserSessionId {
                 target = sessions[targetSessionId].flatMap { $0.isReady ? $0 : nil }
             } else {
                 target = resolveSessionLocked(profileQuery: profileQuery)
@@ -106,6 +114,22 @@ extension ChromeExtensionBridge {
                 return
             }
 
+            if let error = UseMacEngineService.activeHandoffExecution?.failure {
+                lock.unlock()
+                continuation.resume(returning: BridgeResponse(ok: false, error: error))
+                return
+            }
+            if let requiredCapability, !session.capabilities.contains(requiredCapability) {
+                lock.unlock()
+                continuation.resume(returning: Self.unsupportedCapability(requiredCapability, version: session.extensionVersion))
+                return
+            }
+            let operationId = UseMacEngineService.activeHandoffOperationId
+            if checksReservation, let refusal = reservationRefusalLocked(session: session, tabId: cancelTabId, excluding: operationId) {
+                lock.unlock()
+                continuation.resume(returning: refusal)
+                return
+            }
             let connection = session.connection
             let sessionId = session.id
             let sleepNs = UInt64(max(0.01, effectiveTimeout) * 1_000_000_000.0)
@@ -124,11 +148,19 @@ extension ChromeExtensionBridge {
             pendingRequests[requestId] = PendingRequest(
                 sessionId: sessionId,
                 continuation: continuation,
-                timeoutTask: timeoutTask
+                timeoutTask: timeoutTask,
+                checksReservation: checksReservation,
+                operationId: operationId,
+                tabId: cancelTabId,
+                consoleExtract: consoleExtract,
+                sendsCancel: sendCancelOnTimeout,
+                recorderCommand: recorderCommand,
+                recorderId: recorderId
             )
-            lock.unlock()
-
+            // Queue the command before releasing the pending-request lock, so a racing cancellation cannot
+            // reach the socket before the request it cancels.
             sendTextData(payloadData, on: connection)
+            lock.unlock()
         }
     }
 

@@ -46,7 +46,8 @@ public final class ActionExecutor: @unchecked Sendable {
         onOverlayEvent: (@Sendable (OverlayVisualEvent) -> Void)? = nil,
         onLiveActivity: (@Sendable (LiveActivityItem) -> Void)? = nil,
         preResolvedTarget: AppDescriptor? = nil,
-        siteRuleGuard: (@Sendable (AppDescriptor) async -> String?)? = nil
+        siteRuleGuard: (@Sendable (AppDescriptor) async -> String?)? = nil,
+        targetGuard: (@Sendable (AppDescriptor?) -> RPCErrorPayload?)? = nil
     ) async -> (result: BatchActionResult, resolvedApp: AppDescriptor?) {
         let batchStartNs = DispatchTime.now().uptimeNanoseconds
         let requestTarget: AppQueryMatch
@@ -114,7 +115,8 @@ public final class ActionExecutor: @unchecked Sendable {
         let selfTargetRefusal: Refusal? = batchNamesUseMac
             ? Refusal(mechanism: "self-target", errorCode: "SELF_TARGET_BLOCKED", message: WorkspaceMonitor.selfTargetMessage)
             : nil
-        if let refusal = selfTargetRefusal ?? preflightRefusal(request, targetApp: currentApp) {
+        let targetRefusal = targetGuard?(currentApp).map { Refusal(mechanism: "target", errorCode: $0.code, message: $0.message) }
+        if let refusal = selfTargetRefusal ?? targetRefusal ?? preflightRefusal(request, targetApp: currentApp) {
             stepResults.append(ActionStepResult(
                 index: 0,
                 action: request.steps.first?.action ?? .wait,
@@ -187,6 +189,9 @@ public final class ActionExecutor: @unchecked Sendable {
                     return StepOutcome(success: false, mechanism: "target-rules", message: message, errorCode: TargetRules.errorCode)
                 }
             }
+            if let refusal = targetGuard?(currentApp) {
+                return StepOutcome(success: false, mechanism: "target", message: refusal.message, errorCode: refusal.code)
+            }
             return await executeStep(
                 step,
                 targetApp: currentApp,
@@ -241,6 +246,12 @@ public final class ActionExecutor: @unchecked Sendable {
 
             if let stepAppQuery = step.app, !stepAppQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 currentApp = workspaceMonitor.resolveApp(query: stepAppQuery)
+            }
+            if let refusal = targetGuard?(currentApp) {
+                stepResults.append(ActionStepResult(index: index, action: step.action, success: false,
+                                                     mechanism: "target", latencyMs: 0, message: refusal.message, errorCode: refusal.code))
+                allSucceeded = false
+                break
             }
 
             // Skip redundant measureEffect waits on non-gating intermediate steps in multi-step batches.
@@ -339,6 +350,12 @@ public final class ActionExecutor: @unchecked Sendable {
                 currentApp = resolvedApp
             }
 
+            let semanticTarget = currentApp.flatMap { app in
+                (outcome.node?.id ?? step.elementId).flatMap { id in
+                    axIndexer.semanticTarget(for: id, pid: app.pid)
+                }
+            }
+
             if !outcome.skipped,
                step.action != .wait && step.action != .target && step.action != .hover && step.action != .waitFor && step.action != .assert {
                 axIndexer.invalidate(pid: currentApp?.pid)
@@ -359,7 +376,8 @@ public final class ActionExecutor: @unchecked Sendable {
                 effect: outcome.effect,
                 warning: outcome.warning,
                 resolvedElementId: outcome.node?.id,
-                skipped: outcome.skipped ? true : nil
+                skipped: outcome.skipped ? true : nil,
+                resolvedSemanticTarget: semanticTarget
             )
             stepResults.append(result)
 
@@ -627,7 +645,7 @@ public final class ActionExecutor: @unchecked Sendable {
 
     private func isMutatingStep(_ step: ActionStep) -> Bool {
         switch step.action {
-        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .assert, .scrollUntil:
+        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .waitForHuman, .assert, .scrollUntil:
             return false
         case .openURL, .navigate, .click, .doubleClick, .rightClick, .setValue, .type, .pressKey, .focus, .uploadFile, .axAction, .fillForm, .menuAction, .drag, .saveFile:
             return true
@@ -669,8 +687,11 @@ public final class ActionExecutor: @unchecked Sendable {
 
         case .wait:
             let ms = max(0, step.durationMs ?? 250)
-            try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
+            try? await Task.sleep(for: .milliseconds(ms))
             return StepOutcome(success: true, mechanism: "sleep", message: "Waited \(ms)ms", effect: .unverified)
+
+        case .waitForHuman:
+            return StepOutcome(success: false, mechanism: "dispatch", message: "Human handoff must be handled by the daemon.", errorCode: "DAEMON_REQUIRED")
 
         case .waitFor:
             return await performWaitFor(step: step, targetApp: targetApp)
@@ -738,7 +759,7 @@ public final class ActionExecutor: @unchecked Sendable {
             outcome = await performDrag(step: step, resolved: resolved, targetApp: targetApp, onOverlayEvent: onOverlayEvent)
         case .saveFile:
             outcome = await performNativeSaveFile(step: step, resolved: resolved, targetApp: targetApp, onOverlayEvent: onOverlayEvent)
-        case .target, .wait, .waitFor, .openURL, .navigate, .assert, .scrollUntil, .fillForm, .menuAction:
+        case .target, .wait, .waitFor, .waitForHuman, .openURL, .navigate, .assert, .scrollUntil, .fillForm, .menuAction:
             outcome = StepOutcome(success: false, mechanism: "dispatch", message: "Unreachable step type")
         }
 
@@ -1125,6 +1146,8 @@ public final class ActionExecutor: @unchecked Sendable {
     private func formatStepTitle(step: ActionStep, node: ElementNode?, app: AppDescriptor?) -> String {
         let target = formatElementTarget(step: step, node: node)
         switch step.action {
+        case .waitForHuman:
+            return "Wait for human input"
         case .target:
             return "Targeted \(app?.name ?? step.app ?? "app")"
         case .openURL, .navigate:

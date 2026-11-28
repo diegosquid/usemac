@@ -772,3 +772,90 @@ test("request cancellation and explicit detach cannot strand a paused action", a
   assert.equal((await second).response.error?.code, "CANCELLED");
   assert.equal(page.host, null);
 });
+
+test("private handoff shows the Your turn pill with Done and Cancel, ignores user input, acknowledges but never forwards private frames", async (t) => {
+  let releaseCapture;
+  let holdCapture = false;
+  const { sb, pages } = withSandbox(t, {
+    fallback(_tabId, method, params) {
+      if (holdCapture && method === "Page.captureScreenshot" && params.optimizeForSpeed) {
+        return new Promise((resolve) => { releaseCapture = () => resolve({ data: "before-handoff" }); });
+      }
+    }
+  });
+  await observe(sb, VISIBLE);
+  const page = pages.page(VISIBLE);
+  await waitFor(() => page.shown && sb.eval("!state.tabSessions.get(31).captureInFlight"), "initial preview to settle");
+  holdCapture = true;
+  const inFlight = sb.call("captureAndEmitFrame", VISIBLE);
+  await waitFor(() => Boolean(releaseCapture), "capture to start");
+
+  await sb.deliver({ type: "tab_control", state: "human_handoff", tabId: VISIBLE, title: "Enter the SMS code" });
+  await waitFor(() => page.part("text").textContent === "· Enter the SMS code", "private handoff pill");
+  assert.match(page.part("frame").className, /human_handoff/);
+  assert.equal(page.part("lead").hasAttribute("hidden"), false);
+  assert.equal(page.part("lead").textContent, "Your turn");
+  assert.equal(page.part("done").hasAttribute("hidden"), false);
+  assert.equal(page.part("stop").textContent, "Cancel");
+  assert.equal(page.part("stop").hasAttribute("hidden"), false);
+  assert.equal(page.part("resume").hasAttribute("hidden"), true);
+  assert.equal(page.part("human-step").hasAttribute("hidden"), true);
+  assert.equal(sb.eval("state.tabSessions.get(31).idleTimer"), null);
+  page.document.body.dispatch("keydown", { key: "a" });
+  // Even a valid isolated-world indicator binding cannot enter user-paused mode during a handoff.
+  const ind = indicator(sb, VISIBLE);
+  sb.debuggerEvent(VISIBLE, "Runtime.bindingCalled", {
+    name: "__usemacTabIndicatorStop", executionContextId: ind.contextId,
+    payload: JSON.stringify({ token: ind.token, action: "user_input", eventType: "keydown" })
+  });
+  assert.equal(indicator(sb, VISIBLE).userPaused, false);
+  const frameCount = sb.sent.filter((msg) => msg.type === "frame").length;
+  const captureCount = sb.callsTo("debugger.sendCommand").filter(({ args }) => args[1] === "Page.captureScreenshot").length;
+  sb.debuggerEvent(VISIBLE, "Page.screencastFrame", { data: "private", sessionId: 71 });
+  assert.ok(sb.callsTo("debugger.sendCommand").some(({ args }) => args[1] === "Page.screencastFrameAck" && args[2].sessionId === 71));
+  await sb.call("captureAndEmitFrame", VISIBLE);
+  assert.equal(sb.callsTo("debugger.sendCommand").filter(({ args }) => args[1] === "Page.captureScreenshot").length, captureCount);
+  assert.equal(sb.sent.filter((msg) => msg.type === "frame").length, frameCount);
+
+  await sb.deliver({ type: "tab_control", state: "handoff_ended", tabId: VISIBLE });
+  await waitFor(() => page.text === ACTIVE_TEXT, "active pill");
+  holdCapture = false;
+  releaseCapture();
+  await inFlight;
+  assert.equal(sb.sent.filter((msg) => msg.type === "frame").length, frameCount, "the pre-handoff capture is stale");
+  assert.equal(sb.eval("Boolean(state.tabSessions.get(31).idleTimer)"), true);
+  sb.debuggerEvent(VISIBLE, "Page.screencastFrame", {
+    data: "stale-private", sessionId: 72, metadata: { timestamp: (Date.now() - 1000) / 1000 }
+  });
+  assert.equal(sb.sent.filter((msg) => msg.type === "frame").length, frameCount);
+  sb.debuggerEvent(VISIBLE, "Page.screencastFrame", { data: "public", sessionId: 73 });
+  assert.equal(sb.sent.filter((msg) => msg.type === "frame").at(-1).jpegBase64, "public");
+});
+
+test("in a handoff, Done and Cancel send handoff_decision for trusted clicks only, never the emergency stop", async (t) => {
+  const { sb, pages } = withSandbox(t);
+  await observe(sb, VISIBLE);
+  const page = pages.page(VISIBLE);
+  await waitFor(() => page.shown, "the indicator to show");
+  const decisions = () => sb.sent.filter((msg) => msg.type === "handoff_decision");
+  assert.equal(page.part("done").hasAttribute("hidden"), true, "no Done outside a handoff");
+  page.part("done").dispatch("click");
+  await sleep(30);
+  assert.equal(decisions().length, 0);
+
+  await sb.deliver({ type: "tab_control", state: "human_handoff", tabId: VISIBLE, title: "Sign in" });
+  await waitFor(() => page.part("text").textContent === "· Sign in", "handoff pill");
+  const done = page.part("done");
+  done.dispatch("click", { isTrusted: false });
+  done.dispatch("click", { detail: 0 });
+  await sleep(30);
+  assert.equal(decisions().length, 0, "a script or a keyboard press does not answer the handoff");
+
+  done.dispatch("click");
+  await waitFor(() => decisions().length === 1, "Done");
+  assert.deepEqual(decisions()[0], { type: "handoff_decision", tabId: VISIBLE, decision: "continue" });
+  page.part("stop").dispatch("click");
+  await waitFor(() => decisions().length === 2, "Cancel");
+  assert.deepEqual(decisions()[1], { type: "handoff_decision", tabId: VISIBLE, decision: "cancel" });
+  assert.equal(stopRequests(sb).length, 0, "Cancel in a handoff is not the emergency stop");
+});

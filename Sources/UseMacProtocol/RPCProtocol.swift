@@ -30,6 +30,7 @@ public enum RPCMethod: String, Codable, Sendable, CaseIterable {
     case browserReloadExtension = "browser_reload_extension"
     case reportPrepare = "report_prepare"
     case debugCapture = "debug_capture"
+    case humanHandoff = "human_handoff"
 }
 
 public struct ObserveParams: Codable, Equatable, Sendable {
@@ -107,6 +108,7 @@ public struct RPCRequest: Codable, Sendable {
     public var browserReloadExtension: BrowserReloadExtensionParams?
     public var reportPrepare: ReportPrepareParams?
     public var debugCapture: DebugCaptureParams?
+    public var humanHandoff: HumanHandoffParams?
     /// The caller's agent or client name, independent of whether a task is open.
     public var agent: String?
     /// Optional time (0...30_000 ms, default 0) to wait for another task's window/tab lease to release before returning `TARGET_BUSY`.
@@ -142,7 +144,8 @@ public struct RPCRequest: Codable, Sendable {
         reportPrepare: ReportPrepareParams? = nil,
         debugCapture: DebugCaptureParams? = nil,
         agent: String? = nil,
-        waitForLeaseMs: Int? = nil
+        waitForLeaseMs: Int? = nil,
+        humanHandoff: HumanHandoffParams? = nil
     ) {
         self.id = id
         self.method = method
@@ -174,6 +177,7 @@ public struct RPCRequest: Codable, Sendable {
         self.debugCapture = debugCapture
         self.agent = agent
         self.waitForLeaseMs = waitForLeaseMs
+        self.humanHandoff = humanHandoff
     }
 
     public init(from decoder: Decoder) throws {
@@ -208,6 +212,7 @@ public struct RPCRequest: Codable, Sendable {
         self.debugCapture = try c.decodeIfPresent(DebugCaptureParams.self, forKey: .debugCapture)
         self.agent = try c.decodeIfPresent(String.self, forKey: .agent)
         self.waitForLeaseMs = try c.decodeIfPresent(Int.self, forKey: .waitForLeaseMs)
+        self.humanHandoff = try c.decodeIfPresent(HumanHandoffParams.self, forKey: .humanHandoff)
     }
 
     public static let maxWaitForLeaseMs = 30_000
@@ -273,6 +278,7 @@ public struct RPCResponse: Codable, Sendable {
     public var problemReport: ProblemReportReceipt?
     /// The PNGs `debug_capture` saved.
     public var debugCapture: DebugCaptureResult?
+    public var humanHandoff: HumanHandoffResult?
     public var error: RPCErrorPayload?
 
     public init(
@@ -302,7 +308,8 @@ public struct RPCResponse: Codable, Sendable {
         taskSummary: TaskSummary? = nil,
         error: RPCErrorPayload? = nil,
         problemReport: ProblemReportReceipt? = nil,
-        debugCapture: DebugCaptureResult? = nil
+        debugCapture: DebugCaptureResult? = nil,
+        humanHandoff: HumanHandoffResult? = nil
     ) {
         self.id = id
         self.ok = ok
@@ -331,6 +338,7 @@ public struct RPCResponse: Codable, Sendable {
         self.error = error
         self.problemReport = problemReport
         self.debugCapture = debugCapture
+        self.humanHandoff = humanHandoff
     }
 
     public static func success(
@@ -358,7 +366,8 @@ public struct RPCResponse: Codable, Sendable {
         taskId: String? = nil,
         taskSummary: TaskSummary? = nil,
         problemReport: ProblemReportReceipt? = nil,
-        debugCapture: DebugCaptureResult? = nil
+        debugCapture: DebugCaptureResult? = nil,
+        humanHandoff: HumanHandoffResult? = nil
     ) -> RPCResponse {
         RPCResponse(
             id: id,
@@ -387,7 +396,8 @@ public struct RPCResponse: Codable, Sendable {
             taskSummary: taskSummary,
             error: nil,
             problemReport: problemReport,
-            debugCapture: debugCapture
+            debugCapture: debugCapture,
+            humanHandoff: humanHandoff
         )
     }
 

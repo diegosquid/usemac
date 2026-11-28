@@ -18,7 +18,8 @@ extension UseMacEngineService {
     public func handle(_ request: RPCRequest) async -> RPCResponse {
         // Wrap the entire lifecycle (including piggybacked taskStart/taskComplete) in AuditRequestContext
         // so task summaries that echo typed values or skill params are scrubbed when text recording is off.
-        await AuditRequestContext.$request.withValue(request) {
+        if let handoff = await routeHandoff(request) { return handoff }
+        return await AuditRequestContext.$request.withValue(request) {
             var workingRequest = request
             var startedTaskId: String?
             let taskStartAgent = TaskTabRegistry.cleanAgent(workingRequest.taskStart?.agent)
@@ -54,7 +55,8 @@ extension UseMacEngineService {
             }
 
             // Zero-ceremony piggybacked task_complete on any non-taskComplete request.
-            if workingRequest.method != .taskComplete, let inlineComplete = workingRequest.taskComplete {
+            if response.humanHandoff?.status.isActive != true,
+               workingRequest.method != .taskComplete, let inlineComplete = workingRequest.taskComplete {
                 let completionTaskId = inlineComplete.taskId ?? effectiveTaskId ?? workingRequest.namedTaskId
                 let completion = AuditRequestContext.$request.withValue(workingRequest) {
                     TaskActivityContext.$agentName.withValue(agent) {
@@ -174,7 +176,7 @@ extension UseMacEngineService {
         isKillSwitchTripped() || getGovernancePolicy() == .paused
     }
 
-    private func acquireLeaseOrBusy(_ scope: TaskTabRegistry.Scope) async -> TaskTabRegistry.Busy? {
+    func acquireLeaseOrBusy(_ scope: TaskTabRegistry.Scope) async -> TaskTabRegistry.Busy? {
         let budgetMs = scope.request.effectiveWaitForLeaseMs
         let initial = leaseConflict(scope, queue: budgetMs > 0)
         guard var busy = initial.busy, let wait = initial.wait else { return initial.busy }

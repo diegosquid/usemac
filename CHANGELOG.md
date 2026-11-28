@@ -6,6 +6,26 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-11-28
+
+The second release candidate for 1.0. The agent protocol stays at version `1`: the new method and fields are additive.
+
+### Added
+
+- **Human handoff:** an agent can hand a Chrome tab or a native window to you with `usemac wait-human "<reason>"`, the `human_handoff` socket method, MCP `usemac_session` with `action: "human_handoff"`, or a `waitForHuman` step in a batch or saved skill. A card floats over the live preview with the task's tag, what to do and the time left. **Open tab** takes you to the tab, where a "Your turn" pill has **Done** and **Cancel**; a native window keeps a small pill with **Done** in UseMac. The handoff can also resume by itself when a URL, text, title or selector condition matches. While it runs, the target is reserved for you (`TARGET_BUSY` for agents), its preview pauses and its window can't be captured. A cancelled handoff fails with `HANDOFF_CANCELLED` (CLI exit code 4) and an expired one with `HANDOFF_TIMEOUT` (exit code 5).
+- **Skills in Settings:** a **Skills** section lists the saved skills and runs, edits or deletes them. **Record Chrome Skill…** in the menu bar records what you do in a tab (never the text you type) and opens the steps for review, with parameters and validation, before saving. **Save as Skill…** in a History session's menu turns that session into a draft.
+- **Chrome console logs:** `usemac browser extract console --tab <id> [--level error]` (MCP `usemac_browser_extract` `mode: "console"`) returns the page's recent console entries, and action results can include `consoleErrors`. Treat them as untrusted page data.
+- **Color scheme and touch emulation:** `--color-scheme dark|light|system`, `--touch` and `--emulate reset` on `browser open`, `browser act` and `browser batch` (the `emulation` field), on UseMac-owned background tabs only.
+
+### Security
+
+- **UseMac never changes a tab's viewport.** Emulation can't set a width, height, scale or device preset: those fields and the `--viewport`, `--scale` and `--dpr` flags are refused with `INVALID_ARGUMENT` instead of being ignored.
+- **Done in the tab** answers only the handoff on screen, only from a real pointer click in that tab's pill, and only on that exact tab and extension. Cancel there ends that handoff, never the emergency stop.
+
+### Fixed
+
+- `wait-human` with a short `--timeout-ms` returned `pending` with exit code 0 when the wait and the handoff ended together. It now reports `timed_out` with exit code 5.
+
 ## [1.0.0-rc.1] - 2026-11-28
 
 The first release candidate for 1.0. Within 1.x, the agent protocol follows the [compatibility policy](docs/COMPATIBILITY.md).
@@ -404,7 +424,8 @@ First public release.
 - Live preview HUD, on-device vision (Apple Vision OCR and a local MLX model) and a first-run setup guide.
 - Sparkle 2 updates and a drag-to-Applications DMG.
 
-[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.0.0-rc.2...HEAD
+[1.0.0-rc.2]: https://github.com/diegosquid/usemac/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/diegosquid/usemac/compare/v0.11.0...v1.0.0-rc.1
 [0.11.0]: https://github.com/diegosquid/usemac/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/diegosquid/usemac/compare/v0.9.0-beta.1...v0.10.0

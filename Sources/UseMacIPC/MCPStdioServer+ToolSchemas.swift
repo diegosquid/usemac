@@ -6,7 +6,7 @@ extension MCPStdioServer {
     private static let allStepActions: [JSONValue] = [
         "target", "openURL", "navigate", "click", "doubleClick", "rightClick", "hover",
         "setValue", "type", "pressKey", "scroll", "scrollIntoView", "scrollUntil",
-        "focus", "wait", "waitFor", "axAction", "uploadFile", "assert", "fillForm", "menuAction", "drag", "saveFile"
+        "focus", "wait", "waitFor", "waitForHuman", "axAction", "uploadFile", "assert", "fillForm", "menuAction", "drag", "saveFile"
     ]
 
     private static let elementMatchSchema: JSONValue = [
@@ -40,7 +40,7 @@ extension MCPStdioServer {
             "toMatch": elementMatchSchema,
             "toX": ["type": "number"],
             "toY": ["type": "number"],
-            "overwrite": ["type": "boolean", "description": "Allow saveFile to replace an existing file (native only)."],
+            "overwrite": ["type": "boolean"],
             "text": ["type": "string"],
             "files": ["type": "array", "items": ["type": "string"]],
             "key": ["type": "string"],
@@ -128,8 +128,9 @@ extension MCPStdioServer {
                     "allowStaleSnapshot": ["type": "boolean"],
                     "readOnly": ["type": "boolean"],
                     "waitForLeaseMs": ["type": "integer"],
-                    "dialogAction": ["type": "string", "enum": ["accept", "dismiss"], "description": "Chrome JS dialog action. By default, dismisses confirm and prompt; accepts alert and beforeunload."],
-                    "dialogPromptText": ["type": "string", "description": "Text to send when accepting a Chrome JS prompt."],
+                    "dialogAction": ["type": "string", "enum": ["accept", "dismiss"]],
+                    "dialogPromptText": ["type": "string"],
+                    "emulation": ["type": "object"],
                     "task": ["type": "string"],
                     "completeTask": ["type": "string"]
                 ],
@@ -145,7 +146,7 @@ extension MCPStdioServer {
         ),
         MCPToolDefinition(
             name: "usemac_browser_open",
-            description: "Open URL in background Chrome tab, navigate/activate tabId (url optional with activate), or open unfocused newWindow. Supports inline post-load steps, autoDismissOverlays, task.",
+            description: "Open or navigate a Chrome tab with optional steps; activate an existing tab with no URL.",
             inputSchema: [
                 "type": "object",
                 "properties": [
@@ -156,13 +157,14 @@ extension MCPStdioServer {
                     "activate": ["type": "boolean"],
                     "newWindow": ["type": "boolean"],
                     "stream": ["type": "boolean"],
-                    "steps": ["type": "array", "items": ["type": "object"], "description": "Same steps as usemac_act for Chrome, including drag."],
+                    "steps": ["type": "array", "items": ["type": "object"]],
                     "autoDismissOverlays": ["type": "boolean"],
                     "observationMode": observationModeSchema,
                     "returnDiffOnly": ["type": "boolean"],
                     "waitForLeaseMs": ["type": "integer"],
-                    "dialogAction": ["type": "string", "enum": ["accept", "dismiss"], "description": "JS dialog action during navigation and steps. By default, dismisses confirm and prompt; accepts alert and beforeunload."],
-                    "dialogPromptText": ["type": "string", "description": "Text to send when accepting a JS prompt."],
+                    "dialogAction": ["type": "string", "enum": ["accept", "dismiss"]],
+                    "dialogPromptText": ["type": "string"],
+                    "emulation": ["type": "object"],
                     "task": ["type": "string"]
                 ]
             ],
@@ -176,11 +178,13 @@ extension MCPStdioServer {
         ),
         MCPToolDefinition(
             name: "usemac_browser_extract",
-            description: "Extract Chrome tables, KPIs, text, network JSON (urlFilter), or JS eval (expression); or pass urls for a parallel multi-tab batch. Downloads mode lists downloads per Chrome profile; do not pass urls.",
+            description: "Extract Chrome data or pass urls for a parallel batch. Downloads are profile-wide and do not take urls.",
             inputSchema: [
                 "type": "object",
                 "properties": [
-                    "mode": ["type": "string", "enum": ["auto", "tables", "text", "kpis", "network", "downloads", "eval", "observe"]],
+                    "mode": ["type": "string", "enum": ["auto", "tables", "text", "kpis", "network", "downloads", "eval", "observe", "console"]],
+                    "level": ["type": "string"],
+                    "emulation": ["type": "object"],
                     "tabId": ["type": "integer"],
                     "profile": ["type": "string"],
                     "selector": ["type": "string"],
@@ -308,11 +312,21 @@ extension MCPStdioServer {
         ),
         MCPToolDefinition(
             name: "usemac_session",
-            description: "Session & utility ops: status, task_start, task_complete (keepTabs/keepTabIds), highlight @eN, or report_prepare (bug report reviewed by user in UseMac).",
+            description: "Status, tasks, highlight, user-reviewed reports, or human handoff.",
             inputSchema: [
                 "type": "object",
                 "properties": [
-                    "action": ["type": "string", "enum": ["status", "task_start", "task_complete", "highlight", "report_prepare"]],
+                    "action": ["type": "string", "enum": ["status", "task_start", "task_complete", "highlight", "report_prepare", "human_handoff"]],
+                    "operation": ["type": "string"],
+                    "handoffId": ["type": "string"],
+                    "timeoutMs": ["type": "integer"],
+                    "waitSliceMs": ["type": "integer"],
+                    "expectUrl": ["type": "string"],
+                    "expectText": ["type": "string"],
+                    "expectTitle": ["type": "string"],
+                    "selector": ["type": "string"],
+                    "match": ["type": "object"],
+                    "window": ["type": "string"],
                     "summary": ["type": "string"],
                     "agent": ["type": "string"],
                     "keepTabs": ["type": "boolean"],

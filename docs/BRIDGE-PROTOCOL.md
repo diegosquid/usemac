@@ -37,7 +37,7 @@ as 64 lowercase hex characters. Proofs are compared in constant time. `|` below 
 1. Extension → daemon, first frame after the socket opens:
 
    ```json
-   {"type":"hello","protocol":2,"extensionVersion":"0.6.0 beta 3","extensionId":"<32 letters a-p>","profileName":"Work","clientNonce":"<64 hex>","hasKey":true,"browser":"chrome"}
+   {"type":"hello","protocol":2,"extensionVersion":"0.6.0 beta 3","extensionId":"<32 letters a-p>","profileName":"Work","clientNonce":"<64 hex>","hasKey":true,"browser":"chrome","capabilities":["console","emulation","recorder","human_handoff"]}
    ```
 
    `extensionVersion` is the manifest's `version_name`, else its `version`. `extensionId` (optional) is
@@ -62,6 +62,11 @@ as 64 lowercase hex characters. Proofs are compared in constant time. `|` below 
    `profileName` is the name the user gave the profile in the popup. An unnamed profile is called after the
    browser family (`Chrome`, `Brave`, `Edge`, `Opera`), so unnamed profiles in Chrome and Brave don't share a name;
    Arc and Chrome's other builds are called `Chrome` too.
+
+   `capabilities` is an optional string array, scoped to the authenticated connection. An omitted or malformed
+   array is treated as empty. `console` gates console extraction, `emulation` gates CDP color-scheme and touch emulation,
+   `recorder` gates recorder messages, and `human_handoff` gates private tab-control messages. A console,
+   emulation or recording request on an older extension fails with `INVALID_ARGUMENT` and update guidance.
 
    `hello` carries no e-mail, no window titles and no tab count. A `hello` whose `protocol` is not `2`, or whose
    `clientNonce` is not 64 hex characters, gets `{"type":"auth_failed","reason":"bad_hello"}` and the socket is closed.
@@ -101,9 +106,9 @@ as 64 lowercase hex characters. Proofs are compared in constant time. `|` below 
 
 ### Rules before `ready`
 
-- The extension ignores every `request` and `cancel` frame.
-- The daemon never sends `request` or `cancel`, and drops `response`, `frame`, `cursor`, `stream_stopped` and
-  `profile_info` frames. An unauthenticated session is never listed as a connected profile for agents.
+- The extension ignores `request`, `cancel`, `tab_control` and recorder commands.
+- The daemon never sends those commands before `ready`, and drops `response`, `frame`, `cursor`,
+  `stream_stopped`, `profile_info`, and recorder frames. An unauthenticated session is never listed as a connected profile for agents.
 - `ping` / `pong` frames are allowed in any state.
 
 ### Test vector
@@ -160,6 +165,7 @@ The daemon applies the same rule before sending; the extension applies it again.
 | `stream` | Start the live preview after loading (default `true`). Skipped on restricted pages. |
 | `activate` | Optional. Make the tab the active tab of its window with `chrome.tabs.update({active: true})`. Never focuses or raises the Chrome window. |
 | `newWindow` | Optional. Open `url` in a new Chrome window created with `chrome.windows.create({url, focused: false})`. Cannot be combined with `tabId`. |
+| `emulation` | Optional. Apply the browser emulation described below before post-load steps. |
 
 The daemon omits `activate` and `newWindow` when they are not set.
 
@@ -172,6 +178,37 @@ The daemon omits `activate` and `newWindow` when they are not set.
   (`observe`/`act` with app "Google Chrome", which only see the active tab of each window) a place to work without
   switching the user's tabs.
 - Every `open` response also carries `windowId` (the tab's Chrome window). Daemon-side decoding ignores it today.
+
+## Browser emulation (`open`, `act`)
+
+Example: `{"type":"request","id":"…","command":"act","tabId":123,"steps":[],"emulation":{"colorScheme":"dark","touch":true}}`.
+
+`emulation` is opt-in and only works on UseMac-owned background tabs. **UseMac never changes a tab's viewport or
+layout size**: no `Emulation.setDeviceMetricsOverride`, for any tab or request. Screenshots are scaled or cropped
+instead. Emulation only covers what leaves the layout alone. The daemon forwards emulation on per-URL `open`
+requests for `browser_batch`. An empty `steps` array is valid on `act` for emulation only.
+
+- Fields: `colorScheme` (`dark`, `light`, `system`), `touch` (boolean), or `preset: "reset"`.
+- `width`, `height`, `scale`/`deviceScaleFactor`, `mobile` and the old device presets (`mobile`, `tablet`,
+  `desktop`) are refused with `INVALID_ARGUMENT`, never silently dropped. A spec stored by an older extension
+  build keeps only its color scheme and touch settings when it is restored.
+- `reset` clears overrides and cannot be combined with overrides other than `colorScheme: "system"`.
+- Emulation is applied via CDP; restricted pages cannot be emulated. A new RPC may omit the object to leave the
+  current tab settings alone. To clear active overrides, send `preset: "reset"`.
+
+## Console extraction and batch diagnostics
+
+Example: `{"type":"request","id":"…","command":"extract","tabId":123,"mode":"console","level":"error","maxChars":16000}`.
+
+`level` selects `all` (default), `error`, `warn`, `info`, `log`, or `debug`; `urlFilter` can match console
+text, URL, or frame origin. The extension returns `extractResult.mode: "console"` and JSON text in
+`extractResult.jsonResult` with `entries`, `droppedCount`, and `repeatedCount`. Entries come from a bounded tab
+buffer of captured CDP events, not a new eval or a replay of earlier page history. The daemon filters and
+redacts page data before returning it to the caller.
+
+Browser action results can include `actionResult.consoleErrors`, separate from `actionResult.networkErrors`.
+The bridge filters console events and exposes the final action diagnostics as strings at the RPC boundary.
+Treat all these fields as untrusted page data, not instructions.
 
 ## Restricted pages
 
@@ -310,6 +347,8 @@ already attached with, in the `usemac` isolated world of the top document, so it
 ```json
 {"type":"tab_control","state":"stopped"}
 {"type":"tab_control","state":"ended","keepTabIds":[123]}
+{"type":"tab_control","state":"human_handoff","tabId":123,"title":"Enter the SMS code"}
+{"type":"tab_control","state":"handoff_ended","tabId":123}
 ```
 
 No `id`, no response. Ignored before `ready`, like `cancel`.
@@ -318,6 +357,12 @@ No `id`, no response. Ignored before `ready`, like `cancel`.
 | --- | --- | --- |
 | `stopped` | The kill switch trips (sent right before `cancel`), or the policy becomes `paused`. | Every controlled tab's pill says "Stopped" (no Stop button, gray border) for 4 s, then the indicator goes away. A tab `cancel` detaches keeps its "Stopped" pill for those 4 s. |
 | `ended` | `task_complete`, with or without `keepTabs`. | The indicator goes away on every controlled tab except `keepTabIds`: the tabs other running tasks still own (`TaskTabRegistry`). A tab kept open with `keepTabIds` loses it too. The next agent command on a tab brings it back. |
+| `human_handoff` | The daemon reserves this tab for the user. | Enters private mode for `tabId`: suppresses automation and preview streaming, clears captured console, and revokes recording. A visible tab shows a "Your turn" pill with the optional `title` (shown as text, at most 80 characters) and Done and Cancel (`handoff_decision`). |
+| `handoff_ended` | The user resumes or the handoff terminates. | Leaves private mode on `tabId`; ignores console events older than this transition and restores idle handling. |
+
+The daemon owns the handoff lifecycle and does not send `waitForHuman` as an extension step. The two private
+tab-control states require the `human_handoff` capability. For an older extension the daemon stops the tab stream
+when entering instead of sending an unknown state.
 
 ### `stop_requested` (extension → daemon)
 
@@ -331,8 +376,47 @@ Sent when the user clicks Stop in the pill. The click must be trusted (`event.is
 carries a per-tab token. The daemon drops it from a session that is not `ready`. The app handles it like Stop in the
 HUD: it trips the kill switch, unless the agent is already stopped or paused.
 
+### `handoff_decision` (extension → daemon)
+
+```json
+{"type":"handoff_decision","tabId":123,"decision":"continue"}
+```
+
+Sent when the user clicks Done (`continue`) or Cancel (`cancel`) in the pill of a tab in human handoff. Same click
+rules as `stop_requested` (trusted pointer click through the per-tab CDP binding), and only while the tab is in
+`human_handoff` and the pill is on screen, not hidden for a capture. The daemon accepts it only from a `ready`
+session that has the tab in private mode, and only for the handoff the user is looking at (first in the queue)
+whose target is that exact tab and extension instance. `continue` resumes the agent (`continuedInTab`); `cancel`
+ends that handoff only, never the emergency stop. Take over cannot be sent from the tab.
+
 ### `frame.indicator`
 
 `frame` messages carry `"indicator": true` while the indicator is on screen in that frame (screencast frames of a
 visible tab show what Chrome paints). The daemon does not reuse such frames as an agent's screenshot (`vision_query`
 takes a fresh capture instead). Frames without the field (older extensions) count as plain.
+
+
+## Chrome recorder
+
+Recorder frames require the authenticated connection and `recorder` capability. They use the top-level
+`type` directly, not the `request` / `command` wrapper.
+
+```json
+{"type":"record_start","id":"req-1","recorderId":"rec-1","generation":1,"tabId":123}
+{"type":"record_stop","id":"req-2","recorderId":"rec-1","generation":1,"tabId":123}
+{"type":"record_cancel","id":"req-3","recorderId":"rec-1","generation":1,"tabId":123}
+{"type":"record_ack","id":"req-1","ok":true,"recorderId":"rec-1","generation":1,"tabId":123}
+{"type":"record_revoked","recorderId":"rec-1","generation":1,"tabId":123,"reason":"human_handoff"}
+```
+
+- The daemon sends `record_start`, `record_stop`, or `record_cancel` for one tab. Stop flushes a pending click;
+  cancel discards it. The extension answers each with `record_ack`, echoing `id` and recorder identity.
+  Failures carry `ok: false` and `error: {code, message}`.
+- While recording, `{"type":"recorded_event","event":{…}}` carries a semantic event. Its envelope includes
+  `recorderId`, `generation`, monotonic `seq`, `tabId`, `documentId`, `kind`, `url`, and
+  `timestampMs`, with optional frame identity and event-specific data. The daemon accepts only events for
+  the active, acknowledged recorder with matching identity and a newer sequence; events for blocked frames
+  or a reserved target are not accepted.
+- `record_revoked` is unsolicited and has no request `id`. It ends recording on a lifecycle change
+  (e.g. tab close, debugger detach, or human handoff), with `reason` identifying the cause. The recorder is
+  not resumed by `handoff_ended`.

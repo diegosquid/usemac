@@ -32,12 +32,20 @@ public enum PreviewDeckFocus {
         public var lastStep: Date?
         /// When the card last left the front, or nil when it never was there.
         public var lastShown: Date?
+        public var isWaitingForHuman: Bool = false
 
-        public init(id: String, isCompleted: Bool = false, lastStep: Date? = nil, lastShown: Date? = nil) {
+        public init(
+            id: String,
+            isCompleted: Bool = false,
+            lastStep: Date? = nil,
+            lastShown: Date? = nil,
+            isWaitingForHuman: Bool = false
+        ) {
             self.id = id
             self.isCompleted = isCompleted
             self.lastStep = lastStep
             self.lastShown = lastShown
+            self.isWaitingForHuman = isWaitingForHuman
         }
     }
 
@@ -51,7 +59,7 @@ public enum PreviewDeckFocus {
         now: Date,
         paused: Bool
     ) -> String? {
-        guard !paused, let front, !front.isCompleted,
+        guard !paused, let front, !front.isCompleted, !front.isWaitingForHuman,
               now.timeIntervalSince(frontSince) >= shuffleDwell else { return nil }
         return behind.first(where: { card in
             guard !card.isCompleted, let step = card.lastStep else { return false }
@@ -78,6 +86,7 @@ public enum PreviewDeckFocus {
         public var hasPreview: Bool
         public var isBusy: Bool
         public var isCompleted: Bool
+        public var isWaitingForHuman: Bool = false
 
         public init(
             isBrowser: Bool,
@@ -85,7 +94,8 @@ public enum PreviewDeckFocus {
             appPid: Int32? = nil,
             hasPreview: Bool = false,
             isBusy: Bool = false,
-            isCompleted: Bool = false
+            isCompleted: Bool = false,
+            isWaitingForHuman: Bool = false
         ) {
             self.isBrowser = isBrowser
             self.browserTabId = browserTabId
@@ -93,6 +103,7 @@ public enum PreviewDeckFocus {
             self.hasPreview = hasPreview
             self.isBusy = isBusy
             self.isCompleted = isCompleted
+            self.isWaitingForHuman = isWaitingForHuman
         }
     }
 
@@ -100,6 +111,7 @@ public enum PreviewDeckFocus {
     /// placeholder (a `task_start` that named no tab yet), and with a front card whose task has finished.
     public static func frontYieldsToActivity(_ front: Front?) -> Bool {
         guard let front else { return true }
+        if front.isWaitingForHuman { return false }
         if front.isBrowser && front.browserTabId == nil && !front.hasPreview {
             return true
         }

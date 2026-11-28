@@ -69,7 +69,7 @@ extension ChromeExtensionBridge {
 
     static func isMutatingStep(_ step: ActionStep) -> Bool {
         switch step.action {
-        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .assert, .scrollUntil:
+        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .waitForHuman, .assert, .scrollUntil:
             return false
         case .openURL, .navigate, .click, .doubleClick, .rightClick, .setValue, .type, .pressKey, .focus, .uploadFile, .axAction, .fillForm, .menuAction, .drag, .saveFile:
             return true
@@ -77,10 +77,11 @@ extension ChromeExtensionBridge {
     }
 
     public func open(_ params: BrowserOpenParams) async -> BridgeResponse {
+        if let refusal = invalidWirePayload(steps: params.steps ?? [], emulation: params.emulation, profile: params.profile) { return refusal }
         let url = params.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let openIsMutating = (params.steps?.contains(where: Self.isMutatingStep) == true)
             || params.autoDismissOverlays == true
-            || params.dialogAction != nil
+            || params.dialogAction != nil || params.emulation != nil
         if let blocked = await targetRulesPreflight(
             profile: params.profile,
             tabId: params.tabId,
@@ -113,7 +114,9 @@ extension ChromeExtensionBridge {
             timeoutSeconds: timeoutSec,
             sendCancelOnTimeout: hasInlineSteps,
             cancelTabId: params.tabId,
-            cancelByRequestId: params.tabId == nil
+            cancelByRequestId: params.tabId == nil,
+            requiredCapability: params.emulation == nil ? nil : "emulation",
+            checksReservation: params.tabId != nil || (params.newTab == false && params.newWindow != true)
         ) { requestId in
             OpenWireCommand(
                 id: requestId,
@@ -128,7 +131,8 @@ extension ChromeExtensionBridge {
                 returnDiffOnly: params.returnDiffOnly,
                 observationMode: params.observationMode,
                 dialogAction: params.dialogAction,
-                dialogPromptText: params.dialogPromptText
+                dialogPromptText: params.dialogPromptText,
+                emulation: params.emulation
             )
         }
     }
@@ -157,18 +161,18 @@ extension ChromeExtensionBridge {
         lock.lock()
         defer { lock.unlock() }
         guard let session = resolveSessionLocked(profileQuery: profileQuery) else { return }
-        let key = session.profileName.lowercased()
+        let key = session.id
         if let tabId {
-            if var entry = tabUrlsByProfile[key]?[tabId] {
+            if var entry = tabUrlsBySession[key]?[tabId] {
                 entry.loading = true
-                tabUrlsByProfile[key]?[tabId] = entry
+                tabUrlsBySession[key]?[tabId] = entry
             }
-        } else if var map = tabUrlsByProfile[key] {
+        } else if var map = tabUrlsBySession[key] {
             for (tid, var entry) in map {
                 entry.loading = true
                 map[tid] = entry
             }
-            tabUrlsByProfile[key] = map
+            tabUrlsBySession[key] = map
         }
     }
 
@@ -179,9 +183,9 @@ extension ChromeExtensionBridge {
         lock.lock()
         defer { lock.unlock() }
         guard let session = resolveSessionLocked(profileQuery: profileQuery) else { return nil }
-        let key = session.profileName.lowercased()
-        guard tabUrlPushProfiles.contains(key),
-              let entry = tabUrlsByProfile[key]?[tabId],
+        let key = session.id
+        guard tabUrlPushSessions.contains(key),
+              let entry = tabUrlsBySession[key]?[tabId],
               !entry.loading else {
             return nil
         }
@@ -193,40 +197,28 @@ extension ChromeExtensionBridge {
         lock.lock()
         defer { lock.unlock() }
         guard let session = resolveSessionLocked(profileQuery: profileQuery) else { return [:] }
-        return (tabUrlsByProfile[session.profileName.lowercased()] ?? [:]).mapValues(\.url)
+        return (tabUrlsBySession[session.id] ?? [:]).mapValues(\.url)
     }
 
     /// The freshest cached frame for the tab or profile, never one of a page the user's rules block.
     public func latestFrame(profileQuery: String? = nil, tabId: Int? = nil) -> CachedBrowserFrame? {
         guard let frame = cachedFrame(profileQuery: profileQuery, tabId: tabId),
-              !Self.targetRulesBlockFrame(url: frame.url, browser: frame.browser) else { return nil }
+              !Self.targetRulesBlockFrame(url: frame.url, browser: frame.browser),
+              frame.tabId.map({ isTargetReserved?(frame.extensionInstanceId, $0) != true }) != false else { return nil }
         return frame
     }
 
     private func cachedFrame(profileQuery: String?, tabId: Int?) -> CachedBrowserFrame? {
         lock.lock()
         defer { lock.unlock() }
-        if let tabId {
-            if let profileQuery, !profileQuery.isEmpty {
-                let exactKey = "\(profileQuery.lowercased()):\(tabId)"
-                if let match = cachedFramesByTab[exactKey] {
-                    return match
-                }
+        if let session = resolveSessionLocked(profileQuery: profileQuery) {
+            if let tabId {
+                return cachedFramesByTab["\(session.targetInstanceId):\(tabId)"]
             }
-            if let anyTabMatch = cachedFramesByTab.values.first(where: { $0.tabId == tabId }) {
-                return anyTabMatch
-            }
+            return cachedFramesByTab.values.filter { $0.extensionInstanceId == session.targetInstanceId }
+                .max { $0.capturedAt < $1.capturedAt }
         }
-        if let profileQuery, !profileQuery.isEmpty {
-            let lower = profileQuery.lowercased()
-            let matching = cachedFramesByTab.values
-                .filter { $0.profileName.lowercased().contains(lower) }
-                .sorted { $0.capturedAt > $1.capturedAt }
-            if let freshest = matching.first {
-                return freshest
-            }
-        }
-        return latestCachedFrame
+        return nil
     }
 
     /// Closes the tabs UseMac opened itself (never the user's own tabs), keeping `keepTabIds`, the tab the
@@ -247,8 +239,8 @@ extension ChromeExtensionBridge {
     }
 
     /// Every tab, blocked ones included: only the rules check reads it, to find the tab a command would run on.
-    func unfilteredTabs(profile: String?, timeoutSeconds: TimeInterval) async -> BridgeResponse {
-        await sendCommand(profileQuery: profile, timeoutSeconds: timeoutSeconds) { requestId in
+    func unfilteredTabs(profile: String?, timeoutSeconds: TimeInterval, sessionId: String? = nil) async -> BridgeResponse {
+        await sendCommand(profileQuery: profile, timeoutSeconds: timeoutSeconds, targetSessionId: sessionId) { requestId in
             TabsWireCommand(id: requestId, query: nil)
         }
     }
@@ -257,7 +249,7 @@ extension ChromeExtensionBridge {
         if let blocked = await targetRulesPreflight(profile: params.profile, tabId: params.tabId) {
             return blocked
         }
-        return await sendCommand(profileQuery: params.profile) { requestId in
+        return await sendCommand(profileQuery: params.profile, cancelTabId: params.tabId, checksReservation: true) { requestId in
             ObserveWireCommand(
                 id: requestId,
                 tabId: params.tabId,
@@ -275,13 +267,18 @@ extension ChromeExtensionBridge {
 
     public func extract(_ params: BrowserExtractParams) async -> BridgeResponse {
         let mode = params.normalizedMode
+        if mode == "console", let refusal = capabilityRefusal("console", profileQuery: params.profile) { return refusal }
         let isEval = (mode == "eval")
         let tabId = params.isDownloads ? nil : params.tabId
         if let blocked = await targetRulesPreflight(profile: params.profile, tabId: tabId, checksTab: !params.isDownloads, isMutating: isEval) {
             return blocked
         }
         let timeoutSec: TimeInterval = (params.scanHorizontal == true || params.scanVertical == true) ? 30.0 : 18.0
-        return await sendCommand(profileQuery: params.profile, timeoutSeconds: timeoutSec) { requestId in
+        return await sendCommand(
+            profileQuery: params.profile, timeoutSeconds: timeoutSec, cancelTabId: tabId,
+            requiredCapability: mode == "console" ? "console" : nil,
+            checksReservation: !params.isDownloads, consoleExtract: mode == "console"
+        ) { requestId in
             ExtractWireCommand(
                 id: requestId,
                 tabId: tabId,
@@ -292,7 +289,8 @@ extension ChromeExtensionBridge {
                 scanVertical: params.scanVertical,
                 urlFilter: params.urlFilter,
                 frameIndex: params.frameIndex,
-                maxChars: params.maxChars ?? 16000
+                maxChars: params.maxChars ?? 16000,
+                level: params.level
             )
         }
     }
@@ -301,7 +299,7 @@ extension ChromeExtensionBridge {
         if let blocked = await targetRulesPreflight(profile: params.profile, tabId: params.tabId) {
             return blocked
         }
-        return await sendCommand(profileQuery: params.profile, timeoutSeconds: 20) { requestId in
+        return await sendCommand(profileQuery: params.profile, timeoutSeconds: 20, cancelTabId: params.tabId, checksReservation: true) { requestId in
             ScreenshotWireCommand(
                 id: requestId,
                 tabId: params.tabId,
@@ -317,7 +315,8 @@ extension ChromeExtensionBridge {
     }
 
     public func act(_ params: BrowserActParams) async -> BridgeResponse {
-        let actIsMutating = params.steps.contains(where: Self.isMutatingStep) || params.dialogAction != nil
+        if let refusal = invalidWirePayload(steps: params.steps, emulation: params.emulation, profile: params.profile) { return refusal }
+        let actIsMutating = params.steps.contains(where: Self.isMutatingStep) || params.dialogAction != nil || params.emulation != nil
         // A batch that opens or navigates to a blocked or Read-only site never runs, nor one on a tab that is on one.
         for step in params.steps where step.action == .openURL || step.action == .navigate {
             if let blocked = await targetRulesPreflight(profile: params.profile, tabId: nil, url: step.url ?? step.text, checksTab: false, isMutating: true) {
@@ -336,7 +335,9 @@ extension ChromeExtensionBridge {
             profileQuery: params.profile,
             timeoutSeconds: timeoutSec,
             sendCancelOnTimeout: true,
-            cancelTabId: params.tabId
+            cancelTabId: params.tabId,
+            requiredCapability: params.emulation == nil ? nil : "emulation",
+            checksReservation: true
         ) { requestId in
             ActWireCommand(
                 id: requestId,
@@ -351,7 +352,8 @@ extension ChromeExtensionBridge {
                 includeText: params.includeText,
                 includeTables: params.includeTables,
                 dialogAction: params.dialogAction,
-                dialogPromptText: params.dialogPromptText
+                dialogPromptText: params.dialogPromptText,
+                emulation: params.emulation
             )
         }
     }

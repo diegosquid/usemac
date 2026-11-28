@@ -89,6 +89,7 @@ async function sendHello(socket = state.ws) {
   sendWS({
     type: "hello",
     protocol: PROTOCOL_VERSION,
+    capabilities: ["console", "emulation", "recorder", "human_handoff"],
     extensionVersion: EXTENSION_VERSION,
     extensionId: typeof chrome.runtime.id === "string" ? chrome.runtime.id : undefined,
     extensionInstanceId,
@@ -150,6 +151,7 @@ function scheduleReconnect(overrideDelayMs = null) {
 }
 
 function cancelDisconnectedSessionWork() {
+  revokeRecorder(null, "bridge_disconnected");
   handleCancel(null, null).catch(() => {});
   clearAllTabIndicatorUserPauses(true);
 }
@@ -321,6 +323,7 @@ function connectWS(force = false) {
     }
 
     if (msg.type === "pairing_required") {
+      if (state.authState === "ready") cancelDisconnectedSessionWork();
       state.authState = "unpaired";
       state.pendingClientNonce = null;
       state.handshakeKeyBytes = null;
@@ -366,6 +369,11 @@ function connectWS(force = false) {
 
     if (msg.type === "tab_control") {
       handleTabControlMessage(msg);
+      return;
+    }
+
+    if (["record_start", "record_stop", "record_cancel"].includes(msg.type)) {
+      dispatchRecorderMessage(msg);
       return;
     }
 

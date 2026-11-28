@@ -81,10 +81,14 @@ extension UseMacEngineService {
         }
     }
 
-    func handleBrowserOpen(_ request: RPCRequest, startNs: UInt64) async -> RPCResponse {
+    func handleBrowserOpen(_ request: RPCRequest, startNs: UInt64, recordOwnership: Bool = true) async -> RPCResponse {
         guard var params = request.browserOpen else {
             let latencyMs = elapsedMs(since: startNs)
             return .failure(id: request.id, code: "INVALID_REQUEST", message: "Missing browserOpen payload", latencyMs: latencyMs)
+        }
+
+        if let invalid = BrowserStepValidation.invalidEmulationMessage(params.emulation) {
+            return .failure(id: request.id, code: "INVALID_ARGUMENT", message: invalid, latencyMs: elapsedMs(since: startNs))
         }
 
         // With a tabId and activate, an empty url means "only make this tab active" (no navigation).
@@ -164,7 +168,7 @@ extension UseMacEngineService {
         let openHasSensitive = requestedSteps.contains { isSensitiveStepForPolicy($0) }
         let openHasMutating = requestedSteps.contains { isMutatingStepForPolicy($0) }
             || requestedAutoDismiss
-            || params.dialogAction != nil
+            || params.dialogAction != nil || params.emulation != nil
         if let blockReason = killSwitch.isBlocked(forSensitiveAction: openHasSensitive, isMutatingAction: openHasMutating) {
             return blockedPolicyResponse(
                 request: request,
@@ -176,6 +180,11 @@ extension UseMacEngineService {
             )
         }
 
+        if params.emulation != nil, let unsupported = chromeBridge.capabilityRefusal("emulation", profileQuery: params.profile) {
+            return .failure(id: request.id, code: "INVALID_ARGUMENT", message: unsupported.error?.message ?? "Emulation is unavailable.")
+        }
+
+        let approvalRules = TargetRulesStore.shared.rules
         if openHasMutating || openHasSensitive {
             var validatedOpen = request
             validatedOpen.browserOpen = params
@@ -184,12 +193,16 @@ extension UseMacEngineService {
             }
         }
 
+        if let reason = killSwitch.isBlocked(forSensitiveAction: openHasSensitive, isMutatingAction: openHasMutating) {
+            return blockedPolicyResponse(request: request, startNs: startNs, targetApp: params.profile,
+                                         activityTitle: "Browser open blocked", reason: reason)
+        }
         let targetProfile = params.profile ?? chromeBridge.connectedProfiles().first?.profileName ?? "Browser"
         let targetLabel = "Chrome (\(targetProfile))"
         emitLiveActivity(LiveActivityItem(
             kind: .actionStart,
             appName: targetLabel,
-            title: "Opening \(params.url)",
+            title: "Opening \(AuditRedactor.redactURL(params.url))",
             isInProgress: true,
             browserTabId: nil,
             browserProfile: targetProfile
@@ -198,14 +211,16 @@ extension UseMacEngineService {
         // When site rules or per-site Ask/Read-only policies are active, never dispatch overlay clicks or inline steps
         // inside `open` before the committed redirect destination URL has passed TargetRules on the daemon side.
         let deferMutationsForSiteRules = TargetRulesStore.shared.rules.hasGovernedSiteRules
-            && (requestedAutoDismiss || !requestedSteps.isEmpty)
+            && (requestedAutoDismiss || !requestedSteps.isEmpty || params.emulation != nil)
         var wireOpenParams = params
         if deferMutationsForSiteRules {
             wireOpenParams.steps = nil
             wireOpenParams.autoDismissOverlays = nil
+            wireOpenParams.emulation = nil
         }
 
-        let bridgeResp = await openBrowserTab(wireOpenParams, taskId: request.namedTaskId ?? TaskActivityContext.taskId)
+        let bridgeResp = await openBrowserTab(wireOpenParams, taskId: request.namedTaskId ?? TaskActivityContext.taskId,
+                                              recordOwnership: recordOwnership)
         let resolvedProfile = bridgeResp.profileName ?? params.profile ?? "Browser"
         let resolvedLabel = "Chrome (\(resolvedProfile))"
         if bridgeResp.ok {
@@ -215,6 +230,9 @@ extension UseMacEngineService {
             var finalUrl = bridgeResp.url
             var finalTitle = bridgeResp.title
             var followUpFailure: (code: String, message: String, hint: String?)?
+            if bridgeResp.restricted == true, params.emulation != nil {
+                followUpFailure = ("INVALID_ARGUMENT", "Browser emulation cannot be applied to a restricted page.", nil)
+            }
             let openDialogs = bridgeResp.actionResult?.dialogs
                 ?? (bridgeResp.snapshot?.pageState?.lastDialog.map { [$0] } ?? [])
 
@@ -233,7 +251,7 @@ extension UseMacEngineService {
                 }
                 followUpSteps.append(contentsOf: requestedSteps)
 
-                if !followUpSteps.isEmpty {
+                if !followUpSteps.isEmpty || params.emulation != nil {
                     if let targetTabId = bridgeResp.tabId ?? params.tabId {
                         let followUpParams = BrowserActParams(
                             profile: bridgeResp.profileName ?? params.profile,
@@ -244,11 +262,34 @@ extension UseMacEngineService {
                             returnDiffOnly: params.returnDiffOnly ?? false,
                             observationMode: params.observationMode,
                             dialogAction: params.dialogAction,
-                            dialogPromptText: params.dialogPromptText
+                            dialogPromptText: params.dialogPromptText,
+                            emulation: deferMutationsForSiteRules ? params.emulation : nil
                         )
-                        if deferMutationsForSiteRules,
-                           let landedURL = bridgeResp.url,
-                           TargetRules.site(ofURL: landedURL) != TargetRules.site(ofURL: params.url) {
+                        var needsRedirectApproval = deferMutationsForSiteRules && bridgeResp.url.map {
+                            TargetRules.site(ofURL: $0) != TargetRules.site(ofURL: params.url)
+                        } == true
+                        if deferMutationsForSiteRules, params.emulation != nil {
+                            let landed = await chromeBridge.governedSiteDecision(
+                                profile: followUpParams.profile, tabId: targetTabId, candidateURLs: [], checksTab: true
+                            )
+                            if let failure = landed.failure {
+                                var denied = RPCResponse.failure(id: request.id, code: failure.error?.code ?? "TARGET_BLOCKED",
+                                    message: failure.error?.message ?? "The redirect destination could not be confirmed.")
+                                denied.browserTabId = targetTabId
+                                return denied
+                            }
+                            if landed.policy == .readOnly {
+                                var denied = targetReadOnlyResponse(request: request, startNs: startNs, targetApp: resolvedLabel,
+                                    activityTitle: "Browser emulation blocked", message: TargetRules.readOnlySiteMessage(host: landed.site?.host))
+                                denied.browserTabId = targetTabId
+                                return denied
+                            }
+                            if landed.policy == .ask,
+                               landed.site != TargetRules.site(ofURL: params.url) || approvalRules.effectiveSitePolicy(url: params.url) != .ask {
+                                needsRedirectApproval = true
+                            }
+                        }
+                        if needsRedirectApproval {
                             let redirectedAct = RPCRequest(
                                 id: request.id,
                                 method: .browserAct,
@@ -257,12 +298,35 @@ extension UseMacEngineService {
                                 agent: request.agent
                             )
                             if let refusal = await approvalRefusal(for: redirectedAct, startNs: startNs, browserAct: followUpParams) {
-                                return refusal
+                                var denied = refusal
+                                denied.browserTabId = targetTabId
+                                return denied
                             }
+                        }
+                        let followUpMutates = followUpSteps.contains(where: isMutatingStepForPolicy)
+                            || followUpParams.emulation != nil || followUpParams.dialogAction != nil
+                        if let reason = killSwitch.isBlocked(forSensitiveAction: followUpSteps.contains(where: isSensitiveStepForPolicy),
+                                                             isMutatingAction: followUpMutates) {
+                            var denied = blockedPolicyResponse(request: request, startNs: startNs, targetApp: resolvedLabel,
+                                                               activityTitle: "Browser open steps blocked", reason: reason)
+                            denied.browserTabId = targetTabId
+                            return denied
+                        }
+                        if let abort = Self.activeHandoffExecution?.failure {
+                            return .failure(id: request.id, code: abort.code, message: abort.message)
                         }
                         let actResp = await chromeBridge.act(followUpParams)
                         if actResp.ok {
                             var mergedResult = actResp.actionResult
+                            if Self.activeHandoffOperationId != nil, followUpSteps.count > requestedSteps.count, var result = mergedResult {
+                                let overlaySteps = followUpSteps.count - requestedSteps.count
+                                result.stepResults = result.stepResults.dropFirst(overlaySteps).map { step in
+                                    var shifted = step
+                                    shifted.index -= overlaySteps
+                                    return shifted
+                                }
+                                mergedResult = result
+                            }
                             if !openDialogs.isEmpty, var res = mergedResult {
                                 res.dialogs = openDialogs + (res.dialogs ?? [])
                                 mergedResult = res
@@ -308,18 +372,25 @@ extension UseMacEngineService {
                     browserTabId: bridgeResp.tabId,
                     browserProfile: resolvedProfile
                 ))
-                return .failure(id: request.id, code: failure.code, message: failure.message, latencyMs: latencyMs, hint: failure.hint)
+                var denied = RPCResponse.failure(id: request.id, code: failure.code, message: failure.message, latencyMs: latencyMs, hint: failure.hint)
+                denied.browserTabId = bridgeResp.tabId
+                return denied
             } else {
                 if let stepCount = finalActionResult?.stepResults.count, stepCount > 0 {
                     incrementActionCount(by: stepCount)
                 }
-                appendAudit(
+                let auditId = appendAudit(
                     method: request.method.rawValue,
                     targetApp: resolvedLabel,
                     summary: "Opened \(finalUrl ?? params.url)",
                     latencyMs: latencyMs,
                     success: true
                 )
+                if finalActionResult?.success != false {
+                    recordSessionTrace(auditId: auditId, method: .browserOpen, steps: requestedSteps,
+                                       results: finalActionResult?.stepResults ?? [], profile: resolvedProfile,
+                                       url: finalUrl ?? params.url, openURL: params.url)
+                }
                 emitLiveActivity(LiveActivityItem(
                     kind: .actionComplete,
                     appName: resolvedLabel,
@@ -474,6 +545,10 @@ extension UseMacEngineService {
                 let count = extracted.downloads?.count ?? 0
                 subtitle = "\(count) \(count == 1 ? "download" : "downloads")"
                 auditSummary = "Extracted downloads (\(subtitle))"
+            } else if resultMode == "console" {
+                let count = extracted.rowCount ?? 0
+                subtitle = "\(count) entries"
+                auditSummary = "Extracted console logs (\(subtitle))"
             } else if resultMode == "network" {
                 let count = extracted.rowCount ?? 0
                 subtitle = "\(count) \(count == 1 ? "response" : "responses")"
@@ -601,6 +676,9 @@ extension UseMacEngineService {
             let latencyMs = elapsedMs(since: startNs)
             return .failure(id: request.id, code: "INVALID_REQUEST", message: "Missing browserAct payload", latencyMs: latencyMs)
         }
+        if let invalid = BrowserStepValidation.invalidEmulationMessage(params.emulation) {
+            return .failure(id: request.id, code: "INVALID_ARGUMENT", message: invalid, latencyMs: elapsedMs(since: startNs))
+        }
         if let invalidDialog = BrowserStepValidation.invalidDialogActionMessage(params.dialogAction) {
             let latencyMs = elapsedMs(since: startNs)
             appendAudit(method: request.method.rawValue, targetApp: params.profile ?? "Chrome", summary: invalidDialog, latencyMs: latencyMs, success: false)
@@ -638,7 +716,7 @@ extension UseMacEngineService {
         }
 
         let hasSensitive = params.steps.contains { isSensitiveStepForPolicy($0) }
-        let hasMutating = params.steps.contains { isMutatingStepForPolicy($0) } || params.dialogAction != nil
+        let hasMutating = params.steps.contains { isMutatingStepForPolicy($0) } || params.dialogAction != nil || params.emulation != nil
         var blockReason = killSwitch.isBlocked(forSensitiveAction: hasSensitive, isMutatingAction: hasMutating)
         let readOnlyRequested = blockReason == nil && params.readOnly == true && hasMutating
         if readOnlyRequested {
@@ -682,8 +760,15 @@ extension UseMacEngineService {
             return .failure(id: request.id, code: "UPLOAD_BLOCKED", message: uploadErr, latencyMs: latencyMs)
         }
 
+        if params.emulation != nil, let unsupported = chromeBridge.capabilityRefusal("emulation", profileQuery: params.profile) {
+            return .failure(id: request.id, code: "INVALID_ARGUMENT", message: unsupported.error?.message ?? "Emulation is unavailable.")
+        }
         if let refusal = await approvalRefusal(for: request, startNs: startNs, browserAct: params) {
             return refusal
+        }
+        if let reason = killSwitch.isBlocked(forSensitiveAction: hasSensitive, isMutatingAction: hasMutating) {
+            return blockedPolicyResponse(request: request, startNs: startNs, targetApp: params.profile,
+                                         activityTitle: "Browser action blocked", reason: reason)
         }
         let targetProfile = params.profile ?? chromeBridge.connectedProfiles().first?.profileName ?? "Browser"
         let targetLabel = "Chrome (\(targetProfile))"
@@ -917,13 +1002,17 @@ extension UseMacEngineService {
             let stepCount = enrichedActionResult?.stepResults.count ?? params.steps.count
             let actionSuccess = enrichedActionResult?.success ?? true
             incrementActionCount(by: stepCount)
-            appendAudit(
+            let auditId = appendAudit(
                 method: request.method.rawValue,
                 targetApp: resolvedLabel,
                 summary: "Executed \(stepCount) browser step(s): \(actionSuccess ? "ok" : "failed") · \(AuditRedactor.describeSteps(params.steps))",
                 latencyMs: latencyMs,
                 success: actionSuccess
             )
+            if actionSuccess {
+                recordSessionTrace(auditId: auditId, method: .browserAct, steps: params.steps,
+                                   results: enrichedActionResult?.stepResults ?? [], profile: resolvedProfile, url: bridgeResp.url)
+            }
             let browserFailure = actionSuccess ? nil : ActivityCaption.batchFailure(
                 steps: params.steps,
                 results: enrichedActionResult?.stepResults ?? [],
@@ -977,6 +1066,10 @@ extension UseMacEngineService {
             return .failure(id: request.id, code: "INVALID_REQUEST", message: "browser_batch requires a non-empty urls array.", latencyMs: latencyMs)
         }
 
+        if let invalid = BrowserStepValidation.invalidEmulationMessage(params.emulation) {
+            return .failure(id: request.id, code: "INVALID_ARGUMENT", message: invalid, latencyMs: elapsedMs(since: startNs))
+        }
+
         let batchMode = (params.mode ?? "observe").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let extractMode = (params.extractMode ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if extractMode == "downloads" {
@@ -988,7 +1081,7 @@ extension UseMacEngineService {
             )
         }
         let isEvalMode = (batchMode == "extract" && extractMode == "eval")
-        let isMutatingBatch = isEvalMode || params.autoDismissOverlays == true
+        let isMutatingBatch = isEvalMode || params.autoDismissOverlays == true || params.emulation != nil
 
         if let blockReason = killSwitch.isBlocked(forSensitiveAction: isEvalMode, isMutatingAction: isMutatingBatch) {
             return blockedPolicyResponse(
@@ -1010,12 +1103,16 @@ extension UseMacEngineService {
             )
         }
 
+        if params.emulation != nil, let unsupported = chromeBridge.capabilityRefusal("emulation", profileQuery: params.profile) {
+            return .failure(id: request.id, code: "INVALID_ARGUMENT", message: unsupported.error?.message ?? "Emulation is unavailable.")
+        }
+
         let taskId = request.namedTaskId ?? TaskActivityContext.taskId
         let rules = TargetRulesStore.shared.rules
         let profile = params.profile
         let maxElements = params.maxElements
         let autoDismiss = params.autoDismissOverlays
-        let deferDismissForSiteRules = rules.hasGovernedSiteRules && autoDismiss == true
+        let deferDismissForSiteRules = rules.hasGovernedSiteRules && autoDismiss == true && params.emulation == nil
         let closeAfter = params.closeAfter == true
         let bridge = self.chromeBridge
 
@@ -1061,15 +1158,26 @@ extension UseMacEngineService {
                         ), nil)
                     }
 
-                    let openResp = await self.openBrowserTab(BrowserOpenParams(
+                    let openParams = BrowserOpenParams(
                         url: normalizedUrl,
                         profile: profile,
                         newTab: true,
                         stream: false,
                         taskId: taskId,
                         autoDismissOverlays: deferDismissForSiteRules ? nil : autoDismiss,
-                        observationMode: (batchMode == "extract" && !deferDismissForSiteRules) ? ObservationMode.none : nil
-                    ), taskId: taskId, recordOwnership: !closeAfter)
+                        observationMode: (batchMode == "extract" && !deferDismissForSiteRules && autoDismiss != true) ? ObservationMode.none : nil,
+                        emulation: params.emulation
+                    )
+                    let openResp: ChromeExtensionBridge.BridgeResponse
+                    if params.emulation != nil {
+                        let openRequest = RPCRequest(id: request.id, method: .browserOpen, browserOpen: openParams,
+                                                     taskId: taskId, agent: request.agent)
+                        let result = await self.handleBrowserOpen(openRequest, startNs: itemStart, recordOwnership: !closeAfter)
+                        openResp = .init(ok: result.ok, tabId: result.browserTabId, profileName: profile,
+                                         url: result.browserUrl, title: result.browserTitle, snapshot: result.snapshot, error: result.error)
+                    } else {
+                        openResp = await self.openBrowserTab(openParams, taskId: taskId, recordOwnership: !closeAfter)
+                    }
                     guard openResp.ok, let openedTabId = openResp.tabId else {
                         let code = openResp.error?.code ?? "BROWSER_OPEN_FAILED"
                         let message = openResp.error?.message ?? "Failed to open URL"
@@ -1253,7 +1361,7 @@ extension UseMacEngineService {
         }()
         guard !profiles.isEmpty else { return }
         let delayNs = self.ownedTabCleanupDelayNs
-        Task { [chromeBridge, taskTabs] in
+        Task { [chromeBridge, taskTabs, targetReservations] in
             if delayNs > 0 {
                 try? await Task.sleep(nanoseconds: delayNs)
             }
@@ -1267,7 +1375,11 @@ extension UseMacEngineService {
             for name in profiles {
                 // The previous profile's response could have taken long enough for a new open to start.
                 if closeTabIds == nil && taskTabs.hasPendingBrowserOpen { return }
-                let keep = Set(keepTabIds).union(taskTabs.protectedTabIds()).sorted()
+                let handoffTabs = targetReservations.activeReservations.compactMap { reservation -> Int? in
+                    guard case .browser(_, let tabId) = reservation.primaryKey else { return nil }
+                    return tabId
+                }
+                let keep = Set(keepTabIds).union(taskTabs.protectedTabIds()).union(handoffTabs).sorted()
                 _ = await chromeBridge.closeOwnedTabs(profile: name, keepTabIds: keep, closeTabIds: closeTabIds)
             }
         }

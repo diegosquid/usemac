@@ -3,6 +3,17 @@ import UseMacProtocol
 import Network
 
 extension ChromeExtensionBridge {
+    func invalidWirePayload(steps: [ActionStep], emulation: BrowserEmulationParams?, profile: String?) -> BridgeResponse? {
+        if steps.contains(where: { $0.action == .waitForHuman }) {
+            return BridgeResponse(ok: false, error: .init(code: "DAEMON_REQUIRED", message: "The daemon must run human handoff steps."))
+        }
+        guard let emulation else { return nil }
+        if let invalid = emulation.validationError() {
+            return BridgeResponse(ok: false, error: .init(code: "INVALID_ARGUMENT", message: invalid))
+        }
+        return capabilityRefusal("emulation", profileQuery: profile)
+    }
+
     // MARK: - Extension Reload
 
     public struct ReloadOutcome: Sendable {

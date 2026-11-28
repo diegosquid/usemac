@@ -21,6 +21,7 @@ public enum ActionStepType: String, Codable, Sendable {
     case axAction
     /// Waits until an element matching `match` (or `elementId`) appears, or disappears with `gone: true`.
     case waitFor
+    case waitForHuman
     /// Declarative assertion against page/window text, URL, title or element presence.
     case assert
     /// Repeatedly scrolls until a target element or expected text appears (bounded by `maxScrolls`).
@@ -264,6 +265,7 @@ public struct ActionStepResult: Codable, Equatable, Sendable {
     /// Non-fatal problem the agent should read (e.g. "no visible effect", "AX path failed, used HID").
     public var warning: String?
     /// Element id the step resolved to (useful with `match`).
+    public var resolvedSemanticTarget: ResolvedSemanticTarget?
     public var resolvedElementId: String?
     /// True when an `optional` step did not match or was skipped without failing the batch.
     public var skipped: Bool?
@@ -284,7 +286,8 @@ public struct ActionStepResult: Codable, Equatable, Sendable {
         effect: ActionEffect? = nil,
         warning: String? = nil,
         resolvedElementId: String? = nil,
-        skipped: Bool? = nil
+        skipped: Bool? = nil,
+        resolvedSemanticTarget: ResolvedSemanticTarget? = nil
     ) {
         self.index = index
         self.action = action
@@ -302,6 +305,7 @@ public struct ActionStepResult: Codable, Equatable, Sendable {
         self.warning = warning
         self.resolvedElementId = resolvedElementId
         self.skipped = skipped
+        self.resolvedSemanticTarget = resolvedSemanticTarget
     }
 }
 
@@ -412,6 +416,7 @@ public struct BatchActionResult: Codable, Equatable, Sendable {
     public var agentFeedback: AgentFeedback?
     public var visualVerification: VisionQueryResult?
     public var screenshot: ScreenshotResult?
+    public var consoleErrors: [String]?
     public var networkErrors: [String]?
     public var dirtyRect: ScreenRect?
     public var visualDeltaOCR: String?
@@ -428,7 +433,8 @@ public struct BatchActionResult: Codable, Equatable, Sendable {
         networkErrors: [String]? = nil,
         dirtyRect: ScreenRect? = nil,
         visualDeltaOCR: String? = nil,
-        dialogs: [BrowserDialogInfo]? = nil
+        dialogs: [BrowserDialogInfo]? = nil,
+        consoleErrors: [String]? = nil
     ) {
         self.success = success
         self.totalLatencyMs = totalLatencyMs
@@ -441,5 +447,6 @@ public struct BatchActionResult: Codable, Equatable, Sendable {
         self.dirtyRect = dirtyRect
         self.visualDeltaOCR = visualDeltaOCR
         self.dialogs = dialogs
+        self.consoleErrors = consoleErrors
     }
 }

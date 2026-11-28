@@ -25,6 +25,10 @@ extension ChromeExtensionBridge {
         var extensionId: String?
         var instanceId: String?
         var health: ChromeExtensionHealth?
+        var capabilities: Set<String> = []
+        var privateTabs: Set<Int> = []
+        var loadingTabs: Set<Int> = []
+        var targetInstanceId: String { instanceId ?? id }
         /// Set from hello (`browser`) and the running apps; Google Chrome for extensions that predate the field.
         var browser = NativeBrowserSiteRules.googleChrome
 
@@ -87,6 +91,13 @@ extension ChromeExtensionBridge {
         let sessionId: String
         let continuation: CheckedContinuation<BridgeResponse, Never>
         let timeoutTask: Task<Void, Never>
+        let checksReservation: Bool
+        let operationId: String?
+        let tabId: Int?
+        let consoleExtract: Bool
+        let sendsCancel: Bool
+        let recorderCommand: String?
+        let recorderId: String?
     }
 
     // MARK: - Connection Management
@@ -197,24 +208,24 @@ extension ChromeExtensionBridge {
         let wasStreaming = wasReady && removedSession?.streamingTabId != nil
         let removedTabId = removedSession?.streamingTabId
         let removedProfile = removedSession?.profileName ?? ""
-        if wasReady, !removedProfile.isEmpty {
-            let profileKey = removedProfile.lowercased()
-            let stillHasProfile = readySessionsLocked().contains { $0.profileName.lowercased() == profileKey }
-            if !stillHasProfile {
-                tabUrlsByProfile.removeValue(forKey: profileKey)
-                tabUrlPushProfiles.remove(profileKey)
-            }
+        tabUrlsBySession.removeValue(forKey: sessionId)
+        tabUrlPushSessions.remove(sessionId)
+        if let instanceId = removedSession?.targetInstanceId {
+            cachedFramesByTab = cachedFramesByTab.filter { $0.value.extensionInstanceId != instanceId }
         }
         let snapshot = readySessionsLocked().map(\.status)
         let pairingChanged = prevPending != pendingPairingProfilesLocked()
         let profilesHandler = wasReady ? _onProfilesChanged : nil
         let pairingHandler = pairingChanged ? _onPairingStateChanged : nil
         let stoppedHandler = _onBrowserStreamStopped
+        let targetLost = onHandoffTargetLost
         lock.unlock()
 
         guard let removedSession else { return }
         removedSession.cancelChallengeTimeout()
         removedSession.connection.cancel()
+        for tabId in removedSession.privateTabs { targetLost?(removedSession.targetInstanceId, tabId) }
+        revokeRecording(sessionId: sessionId, tabId: nil, reason: "disconnected")
 
         for req in failedRequests {
             req.timeoutTask.cancel()

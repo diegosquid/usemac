@@ -5,6 +5,7 @@ import UseMacProtocol
 public enum ControlCenterSection: String, CaseIterable, Identifiable {
     case overview = "General"
     case connect = "Connect"
+    case skills = "Skills"
     case audit = "History"
 
     public var id: String { rawValue }
@@ -14,6 +15,7 @@ public enum ControlCenterSection: String, CaseIterable, Identifiable {
         switch self {
         case .overview: return String(localized: "General")
         case .connect: return String(localized: "Connect")
+        case .skills: return String(localized: "Skills")
         case .audit: return String(localized: "History")
         }
     }
@@ -22,6 +24,7 @@ public enum ControlCenterSection: String, CaseIterable, Identifiable {
         switch self {
         case .overview: return "slider.horizontal.3"
         case .connect: return "terminal"
+        case .skills: return "wand.and.stars"
         case .audit: return "clock"
         }
     }
@@ -313,6 +316,8 @@ public struct ControlCenterView: View {
                 }
             case .connect:
                 connectSection
+            case .skills:
+                SkillsSectionView(appState: appState)
             case .audit:
                 AuditLogView(appState: appState)
             }

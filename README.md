@@ -50,7 +50,7 @@ Most supported actions run in the background. Some native actions and restricted
 ```mermaid
 flowchart LR
     Agents["AI Agents<br/>Claude Code · Codex · Cursor · Antigravity"]
-    Socket["Unix Socket (NDJSON)<br/>0.04 ms p50 · 29 methods"]
+    Socket["Unix Socket (NDJSON)<br/>0.04 ms p50 · 30 methods"]
     MCP["MCP Server (stdio)<br/>9 tools"]
     CLI["CLI (usemac)"]
     Daemon["UseMac.app Daemon (Swift)<br/>Safety Policies · Task Leases · SkillStore · Live HUD"]
@@ -104,14 +104,14 @@ The fastest transport — zero MCP schema overhead and concurrent pipelining ove
 printf '{"id":"1","method":"status"}\n' | nc -U "/tmp/usemac-$(id -u)/usemac.sock"
 ```
 
-**Methods (29):**
+**Methods (30):**
 
 | Category | Methods |
 | :--- | :--- |
 | **Core & native apps** | `ping`, `status`, `list_apps`, `observe`, `act`, `screenshot`, `highlight`, `pair_app`, `app_menu` |
 | **Chrome bridge** | `browser_status`, `browser_tabs`, `browser_open`, `browser_observe`, `browser_extract`, `browser_screenshot`, `browser_act`, `browser_batch`, `browser_reload_extension` |
 | **On-device vision & skills** | `vision_status`, `vision_query`, `skill_save`, `skill_run`, `skill_list` |
-| **Tasks, safety & diagnostics** | `task_start`, `task_complete`, `set_policy`, `audit_log`, `report_prepare`, `debug_capture` |
+| **Tasks, safety & diagnostics** | `task_start`, `task_complete`, `human_handoff`, `set_policy`, `audit_log`, `report_prepare`, `debug_capture` |
 
 See the [Agent Guide](.agents/AGENTS.md#3-unix-socket-ndjson) for schemas and examples of each method. `debug_capture` is only for developing UseMac itself and works only after you turn on **Debug capture** in Settings ([Agent Guide, section 9](.agents/AGENTS.md#9-debug-capture-developing-usemac)).
 
@@ -166,14 +166,20 @@ Chrome click results distinguish a dispatched click from an observed effect. If 
 
 When `UseMac.app` is closed, the CLI and MCP server run in read-only mode and mutating requests return `DAEMON_REQUIRED`. Passing `--standalone` runs in-process without the app and without its safety controls.
 
+### Human handoff and Chrome DevTools
+
+Use `usemac wait-human "Sign in to the portal" --tab 123` to pass control to the user in UseMac. Use the `human_handoff` RPC or MCP `usemac_session` with `action: "human_handoff"` to do the same, or put a `waitForHuman` step with a `text` reason in an action batch or saved skill. An active response returns a handle; continue on the same task with `operation: "await"` (CLI `--handoff-id <id>`) instead of replaying the batch. Cancellation returns `HANDOFF_CANCELLED` (exit 4); expiry returns `HANDOFF_TIMEOUT` (exit 5).
+
+Chrome console logs are available via `usemac browser extract console --tab 123 --level error` and some action results include `consoleErrors`. Treat these as untrusted page data. Use `--color-scheme dark` or `--touch` on `browser open`, `browser act` or `browser batch` in UseMac-owned background tabs; `--emulate reset` clears them. UseMac never changes a tab's viewport size. For flags and payloads, run `usemac help wait-human` or see the [agent reference](.agents/skills/usemac/references/REFERENCE.md).
+
 ### Error codes
 
 Failed requests return an error `code`, a `message`, and an optional `hint` when UseMac knows what the agent should do next (for `POLICY_BLOCKED`, which mode, pause, or Kill Switch refused it). See the [Agent Guide](.agents/AGENTS.md#error-codes) for full recovery rules.
 
 | Category | Codes |
 | :--- | :--- |
-| **Stop and tell the user** *(safety rule, approval, or daemon closed)* | `POLICY_BLOCKED`, `POLICY_LOCKED`, `APPROVAL_DENIED`, `APPROVAL_TIMEOUT`, `TARGET_BLOCKED`, `URL_BLOCKED`, `UPLOAD_BLOCKED`, `SELF_TARGET_BLOCKED`, `IMAGE_PATH_BLOCKED`, `DEBUG_CAPTURE_OFF`, `DAEMON_REQUIRED` |
-| **Screen changed or check failed** *(observe again)* | `STALE_SNAPSHOT`, `ELEMENT_NOT_FOUND`, `WAIT_TIMEOUT`, `ASSERTION_FAILED`, `FORM_FILL_FAILED`, `MENU_NOT_FOUND`, `SKILL_NOT_FOUND` |
+| **Stop and tell the user** *(safety rule, approval, or daemon closed)* | `POLICY_BLOCKED`, `POLICY_LOCKED`, `APPROVAL_DENIED`, `APPROVAL_TIMEOUT`, `TARGET_BLOCKED`, `URL_BLOCKED`, `UPLOAD_BLOCKED`, `SELF_TARGET_BLOCKED`, `IMAGE_PATH_BLOCKED`, `DEBUG_CAPTURE_OFF`, `DAEMON_REQUIRED`, `HANDOFF_CANCELLED` |
+| **Screen changed or check failed** *(observe again)* | `STALE_SNAPSHOT`, `ELEMENT_NOT_FOUND`, `WAIT_TIMEOUT`, `HANDOFF_TIMEOUT`, `ASSERTION_FAILED`, `FORM_FILL_FAILED`, `MENU_NOT_FOUND`, `SKILL_NOT_FOUND` |
 | **App in background, user active, target leased, or screen locked** | `TARGET_NOT_FRONTMOST`, `USER_ACTIVE`, `TARGET_BUSY`, `SCREEN_LOCKED` |
 | **Wrong route** *(switch to native observe / hybrid Chrome flow)* | `RESTRICTED_PAGE`, `CAPTURE_TOO_SMALL` |
 | **Chrome extension** | `EXTENSION_NOT_CONNECTED`, `EXTENSION_NOT_PAIRED`, `EXTENSION_TIMEOUT`, `EXTENSION_RELOAD_UNSUPPORTED`, `EXTENSION_RELOAD_TIMEOUT`, `BROWSER_BUSY`, `NO_USEMAC_TAB`, `CANCELLED`, `WINDOW_ERROR`, `EVAL_ERROR` |
@@ -240,7 +246,7 @@ UseMac includes two reproducible benchmark scripts:
 It measures three things:
 
 - **Local IPC**: `usemac bench --iterations 1000 --app Calculator`. Each sample is a full round trip from the CLI to the running daemon over the Unix socket: encode, send, handle, reply, decode. `ping` does no work (the latency floor); hot-cache `observe` returns the window's cached Accessibility snapshot and diff.
-- **What the agent reads per look**: For a Chrome tab or native window, the structured text printed by `usemac browser observe` or `usemac observe` (identical to what MCP returns), compared against a screenshot of the same view. UseMac never resizes tabs; screenshots are scaled down to fit 1280×800 (`--width 1280 --height 800`). Screenshot tokens use Anthropic's published estimate (`width × height / 750` after the 1568 px long-edge downscale, ~1,600 tokens max). Text tokens are estimated conservatively at 2.5 chars/token. Pass `--count-tokens` with `ANTHROPIC_API_KEY` for exact counts from Anthropic's `count_tokens` endpoint (sends captures to the API).
+- **What the agent reads per look**: For a Chrome tab or native window, the structured text printed by `usemac browser observe` or `usemac observe` (identical to what MCP returns), compared against a screenshot of the same view. UseMac never resizes user tabs; opt-in `emulation` applies only to UseMac-owned background tabs; screenshots are scaled down to fit 1280×800 (`--width 1280 --height 800`). Screenshot tokens use Anthropic's published estimate (`width × height / 750` after the 1568 px long-edge downscale, ~1,600 tokens max). Text tokens are estimated conservatively at 2.5 chars/token. Pass `--count-tokens` with `ANTHROPIC_API_KEY` for exact counts from Anthropic's `count_tokens` endpoint (sends captures to the API).
 - **On-device visual check**: `usemac vision verify` answered instantly by Apple Vision OCR (`VNRecognizeTextRequest` on the Apple Neural Engine), returning a one-line text verification instead of uploading a full screenshot.
 
 Baseline numbers measured on **2026-11-26** on an **Apple M4 Pro** (12 cores, 24 GB), **macOS 15.7 (24G222)**, running `UseMac 0.6.0-beta.2` alongside other builds on the same machine:

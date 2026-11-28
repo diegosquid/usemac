@@ -156,6 +156,12 @@ public final class TaskTabRegistry: @unchecked Sendable {
         return tasks[taskId]?.agent
     }
 
+    /// Refreshes a task's idle lease without counting a request or inferring an owner.
+    public func touch(taskId: String?, now: Date = Date()) {
+        guard let taskId else { return }
+        lock.withLock { tasks[taskId]?.lastActivityAt = now }
+    }
+
     /// Distinct names of running agents active within the given interval, most recently active first.
     public func activeAgentNames(activeWithin seconds: TimeInterval, now: Date = Date()) -> [String] {
         lock.lock()
@@ -467,6 +473,15 @@ public final class TaskTabRegistry: @unchecked Sendable {
             })
         }
         return owned.sorted()
+    }
+
+    /// Tabs the task opened and still owns, not tabs it merely leases.
+    public func ownedTabIds(for taskId: String) -> Set<Int> {
+        lock.withLock { tasks[taskId]?.tabIds ?? [] }
+    }
+
+    public func isTabOwnedByAnyTask(_ tabId: Int) -> Bool {
+        lock.withLock { tasks.values.contains { $0.tabIds.contains(tabId) } }
     }
 
     /// True when a running task opened or worked in this tab.

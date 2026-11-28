@@ -128,8 +128,18 @@ public final class AuditLogStore: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.usemac.audit-log", qos: .utility)
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private let generationLock = NSLock()
+    private var generation: UInt64 = 0
+    private var retentionCallback: (@Sendable (Int?, Bool) -> Void)?
     /// The day of the last write, so the first write of a new day also prunes old files. Queue-confined.
     private var lastWrittenDay: String?
+
+    public var deletionGeneration: UInt64 { generationLock.withLock { generation } }
+
+    public var onRetentionOrClear: (@Sendable (_ retentionDays: Int?, _ clearedAll: Bool) -> Void)? {
+        get { generationLock.withLock { retentionCallback } }
+        set { generationLock.withLock { retentionCallback = newValue } }
+    }
 
     public init(
         directory: URL = AuditLogStore.defaultDirectory,
@@ -144,8 +154,12 @@ public final class AuditLogStore: @unchecked Sendable {
 
     /// Queues the entry for writing and returns at once.
     public func append(_ entry: AuditEntry) {
-        queue.async { [self] in
-            write(entry)
+        generationLock.withLock {
+            let enqueuedGeneration = generation
+            queue.async { [self] in
+                guard enqueuedGeneration == deletionGeneration else { return }
+                write(entry)
+            }
         }
     }
 
@@ -166,7 +180,23 @@ public final class AuditLogStore: @unchecked Sendable {
 
     /// Deletes the day files older than the retention setting.
     public func prune(now: Date = Date()) {
-        queue.sync { pruneOnQueue(now: now) }
+        let days = queue.sync { pruneOnQueue(now: now) }
+        onRetentionOrClear?(days, false)
+    }
+
+    public func clearAll() {
+        let removal = DispatchWorkItem { [self] in
+            for file in dayFilesOnQueue() {
+                try? FileManager.default.removeItem(at: file.url)
+            }
+            lastWrittenDay = nil
+        }
+        generationLock.withLock {
+            generation &+= 1
+            queue.async(execute: removal)
+        }
+        removal.wait()
+        onRetentionOrClear?(nil, true)
     }
 
     /// The day files on disk, newest first.
@@ -319,13 +349,15 @@ public final class AuditLogStore: @unchecked Sendable {
         return result
     }
 
-    private func pruneOnQueue(now: Date) {
+    @discardableResult
+    private func pruneOnQueue(now: Date) -> Int {
         let days = max(1, retentionDays())
-        guard let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: now) else { return }
+        guard let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: now) else { return days }
         let cutoffDay = Self.dayString(for: cutoff)
         for file in dayFilesOnQueue() where file.day < cutoffDay {
             try? FileManager.default.removeItem(at: file.url)
         }
+        return days
     }
 }
 

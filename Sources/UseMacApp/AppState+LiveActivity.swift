@@ -167,7 +167,7 @@ extension AppState {
             cardId = nativeCardId
             if item.kind != .taskComplete {
                 hudDeck.removeAll { card in
-                    guard card.taskId == item.taskId else { return false }
+                    guard !card.isWaitingForHuman, card.taskId == item.taskId else { return false }
                     if card.isBrowser {
                         // A generic task_start may have created a placeholder before naming a native target.
                         return card.browserTabId == nil && card.previewImage == nil
@@ -197,7 +197,7 @@ extension AppState {
             }
             if cardId != nativeCardId {
                 hudDeck.removeAll { card in
-                    guard !card.isBrowser, let target = card.appDescriptor, target.pid == app.pid else { return false }
+                    guard !card.isWaitingForHuman, !card.isBrowser, let target = card.appDescriptor, target.pid == app.pid else { return false }
                     return app.windowId == nil || target.windowId == nil || target.windowId == app.windowId
                 }
             }
@@ -406,6 +406,7 @@ extension AppState {
     }
 
     private func markHUDCardCompleted(at index: Int, with item: LiveActivityItem, finishedAt: Date) {
+        guard !hudDeck[index].isWaitingForHuman else { return }
         var card = hudDeck[index]
         card.isBusy = false
         card.isCompleted = item.success && !engine.isKillSwitchTripped()
@@ -444,7 +445,7 @@ extension AppState {
 
     private func scheduleHUDAutoHide(delayNanoseconds: UInt64 = 4_000_000_000) {
         hudAutoHideTask?.cancel()
-        guard isHUDVisible, !isAgentBusy, !isHUDManuallyPinned else { return }
+        guard !isHandoffPreviewPrivate, !chromeRecorderState.isRecording, isHUDVisible, !isAgentBusy, !isHUDManuallyPinned else { return }
         hudAutoHideTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delayNanoseconds)
             guard !Task.isCancelled, let self else { return }

@@ -131,14 +131,16 @@ struct UseMacCLI {
         "UPLOAD_BLOCKED",
         "SELF_TARGET_BLOCKED",
         "TARGET_BLOCKED",
-        "DEBUG_CAPTURE_OFF"
+        "DEBUG_CAPTURE_OFF",
+        "HANDOFF_CANCELLED"
     ]
 
     /// Exit code 5: the screen is not what the caller expected. Observe again, then retry.
     private static let screenChangedCodes: Set<String> = [
         "STALE_SNAPSHOT",
         "ELEMENT_NOT_FOUND",
-        "WAIT_TIMEOUT"
+        "WAIT_TIMEOUT",
+        "HANDOFF_TIMEOUT"
     ]
 
     /// Exit code 6: the step needs the app in front, or the user or another task is busy there (or the screen is
@@ -183,7 +185,7 @@ struct UseMacCLI {
     static let batchValueFlags: Set<String> = ["--app", "--expect-title", "--window", "--mode", "--verify", "--max-elements", "--wait-for-lease"]
     static let batchBoolFlags: Set<String> = ["--foreground", "--foreground-fallback", "--allow-stale", "--diff-crop", "--diff-only"]
 
-    private static func exitCode(forErrorCode code: String) -> Int32 {
+    static func exitCode(forErrorCode code: String) -> Int32 {
         if code == "DAEMON_REQUIRED" { return 3 }
         if policyBlockCodes.contains(code) { return 4 }
         if screenChangedCodes.contains(code) { return 5 }
@@ -206,6 +208,7 @@ struct UseMacCLI {
         "dialogAction",
         "dialogPromptText",
         "diffCrop",
+        "emulation",
         "includeTables",
         "includeText",
         "maxElements",
@@ -267,6 +270,8 @@ struct UseMacCLI {
                 return try await handleMenu(args: rest, options: options)
             case "act":
                 return try await handleAct(args: rest, options: options)
+            case "wait-human":
+                return try await handleWaitHuman(args: rest, options: options)
             case "click":
                 return try await handleClick(args: rest, options: options)
             case "set":
@@ -554,7 +559,26 @@ struct UseMacCLI {
         if request.method == .taskStart, request.taskStart?.agent == nil {
             request.taskStart?.agent = options.agentName
         }
+        let handoffTimeoutMs: Int?
+        if request.method == .humanHandoff {
+            switch request.humanHandoff?.effectiveOperation {
+            case .start, .await:
+                handoffTimeoutMs = HumanHandoffTiming.clampedTimeoutMs(request.humanHandoff?.timeoutMs)
+            default:
+                handoffTimeoutMs = nil
+            }
+        } else if request.method == .skillRun {
+            // Saved steps are only known to the daemon; a skill may use the maximum handoff timeout.
+            handoffTimeoutMs = HumanHandoffTiming.maxTimeoutMs
+        } else {
+            let steps = request.act?.steps ?? request.browserAct?.steps ?? request.browserOpen?.steps ?? []
+            handoffTimeoutMs = steps.first { $0.action == .waitForHuman }
+                .map { HumanHandoffTiming.clampedTimeoutMs($0.timeoutMs) }
+        }
         if options.standalone {
+            if request.method == .humanHandoff || (handoffTimeoutMs != nil && request.method != .skillRun) {
+                throw CLIError.daemonRequired("Human handoff requires the running UseMac app; omit --standalone.")
+            }
             if isActionMethod(request.method) {
                 writeStderr("Warning: running without the UseMac app. The Kill Switch and execution mode do not apply.\n")
             }
@@ -566,7 +590,8 @@ struct UseMacCLI {
         }
 
         // In Ask mode a sensitive step waits for the user's answer before it runs.
-        let waitMs = timeoutMs + ApprovalTiming.clientAllowanceMs(for: request.method) + request.effectiveWaitForLeaseMs
+        let normalWaitMs = timeoutMs + ApprovalTiming.clientAllowanceMs(for: request.method) + request.effectiveWaitForLeaseMs
+        let waitMs = max(normalWaitMs, handoffTimeoutMs.map { $0 + HumanHandoffTiming.mcpSliceSocketMarginMs } ?? 0)
         let client = UnixSocketClient(socketPath: options.socketPath, timeoutMs: waitMs, keepAlive: false)
         defer { client.close() }
         do {
@@ -585,6 +610,9 @@ struct UseMacCLI {
             throw CLIError.daemonRequired("The UseMac daemon is not reachable at \(options.socketPath) (--require-daemon is set).")
         }
 
+        if request.method == .humanHandoff || (handoffTimeoutMs != nil && request.method != .skillRun) {
+            throw CLIError.daemonRequired("Human handoff requires the running UseMac app.")
+        }
         if isActionMethod(request.method) {
             throw CLIError.daemonRequired("The UseMac app is not running, so actions are disabled. Open UseMac, or pass --standalone to run this command without the app's safety controls.")
         }
@@ -931,6 +959,8 @@ struct UseMacCLI {
                                                      Search or invoke native app menu bar items without stealing focus
           act '<json>'|- [--app <name>] [--foreground] [--foreground-fallback] [--mode <m>] [--diff-crop] [--expect-title <text>] [--allow-stale]
                                                      Execute a BatchActionRequest or [ActionStep]
+          wait-human "<reason>" [--app <name> | --tab <id> [--profile <name>]] [--window <title>] [--timeout-ms <ms>]
+                                                     Hand off control to the user; see 'usemac help wait-human'
           click <@eID> [--app <name>]                Click an element by ID
           set <@eID> <text> [--app <name>]           Set the value of an element by ID
           type <text> [--app <name>]                 Type text
@@ -945,9 +975,11 @@ struct UseMacCLI {
           browser open --tab <id> --activate         Make an existing tab the active tab of its window (for native observe/act)
           browser observe [--profile <n>] [--tab <id>] [--filter-role <r>] [--filter-text <t>] [--max-elements <n>] [--screenshot] [--no-text] [--no-tables]
                                                      Inspect DOM (including cross-origin iframes and Shadow DOM), tables, text, and overlays (@b1..@bN)
-          browser extract [auto|tables|text|kpis|network|eval|downloads] [--profile <n>] [--tab <id>] [--selector <css>] [--url-filter <q>] [--expr <js>] [--scan-horizontal] [--scan-vertical] [--max-chars <n>]
+          browser extract [auto|tables|text|kpis|network|eval|downloads|console] [--profile <n>] [--tab <id>] [--selector <css>] [--url-filter <q>] [--expr <js>] [--scan-horizontal] [--scan-vertical] [--max-chars <n>]
                                                      Extract tables/ARIA grids, KPIs, text, network JSON, or JS.
-                                                     Downloads lists files per Chrome profile in downloads (not jsonResult); not supported in browser batch.
+                                                     Downloads is per profile; console accepts --level <all|error|warn|info|log|debug>.
+                                                     Emulation for browser open/act/batch (never resizes the tab):
+                                                     --color-scheme <dark|light|system>, --touch, --emulate reset.
           browser batch <url1> [<url2> ...] [--profile <n>] [--mode observe|extract] [--auto-dismiss] [--close-after]
                                                      Open and observe/extract multiple URLs in parallel Chrome tabs
           browser screenshot [--profile <n>] [--tab <id>] [--selector <css>] [--element <@bID>] [--full-page] [--diff-crop] [--width <px>] [--height <px>] [--quality <n>]
@@ -981,14 +1013,15 @@ struct UseMacCLI {
           1  Command or RPC failure (find: nothing matched)
           2  Invalid usage, unknown flag or key, or invalid JSON
           3  Daemon required (DAEMON_REQUIRED): ask the user to open UseMac
-          4  Blocked by a safety rule or the user (POLICY_BLOCKED, POLICY_LOCKED, APPROVAL_DENIED, APPROVAL_TIMEOUT, URL_BLOCKED, UPLOAD_BLOCKED, SELF_TARGET_BLOCKED, TARGET_BLOCKED, DEBUG_CAPTURE_OFF): stop and tell the user
-          5  The screen is not what you expected (STALE_SNAPSHOT, ELEMENT_NOT_FOUND, WAIT_TIMEOUT): observe again, then retry
+          4  Blocked by a safety rule or the user (POLICY_BLOCKED, POLICY_LOCKED, APPROVAL_DENIED, APPROVAL_TIMEOUT, URL_BLOCKED, UPLOAD_BLOCKED, SELF_TARGET_BLOCKED, TARGET_BLOCKED, DEBUG_CAPTURE_OFF, HANDOFF_CANCELLED): stop and tell the user
+          5  The screen is not what you expected (STALE_SNAPSHOT, ELEMENT_NOT_FOUND, WAIT_TIMEOUT, HANDOFF_TIMEOUT): observe again, then retry
           6  Needs the app (and its window) in front, or the user or another task is busy there, or the screen is locked (TARGET_NOT_FRONTMOST, USER_ACTIVE, TARGET_BUSY, SCREEN_LOCKED): use a background step, or wait and retry
           7  This route cannot reach it (RESTRICTED_PAGE, CAPTURE_TOO_SMALL): switch route (see 'usemac help browser')
 
         JSON output (--json):
           Success prints the result object itself: observe → WindowSnapshot, find → {"app","count","matches"},
           act/click/set/type/key → BatchActionResult, apps → [AppDescriptor], status → DaemonStatus.
+          Handoffs print the full RPC response with humanHandoff (including on cancellation/timeout).
           Errors print {"ok":false,"error":{"code":"…","message":"…","hint":"…"}} to stdout; the exit code is set as above.
           "hint" ("Next:" without --json) says what to do next; for POLICY_BLOCKED it names the execution mode, pause
           or Kill Switch that refused the request, which only the user can change (UseMac → Settings → Safety).

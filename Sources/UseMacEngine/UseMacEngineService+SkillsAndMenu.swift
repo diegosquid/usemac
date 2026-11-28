@@ -77,6 +77,7 @@ extension UseMacEngineService {
         if isInvoke, let refusal = await approvalRefusal(for: request, startNs: startNs) {
             return refusal
         }
+        if let refusal = await handoffReservationRefusal(for: request, startNs: startNs) { return refusal }
         taskTabs.recordApp(app.pid, taskId: TaskActivityContext.taskId ?? request.namedTaskId)
 
         guard currentPermissions(promptAccessibility: false).accessibilityGranted else {
@@ -94,7 +95,8 @@ extension UseMacEngineService {
                 let resolvedPath = invokeRes.result.invokedPath ?? cleanedPath
                 let joined = resolvedPath.joined(separator: " > ")
                 incrementActionCount(by: 1)
-                appendAudit(method: request.method.rawValue, targetApp: app.name, summary: "Invoked menu \(joined)", latencyMs: latencyMs, success: true)
+                let auditId = appendAudit(method: request.method.rawValue, targetApp: app.name, summary: "Invoked menu \(joined)", latencyMs: latencyMs, success: true)
+                recordSessionTrace(auditId: auditId, method: .appMenu, steps: [ActionStep(action: .menuAction, menuPath: resolvedPath)], app: app)
                 emitLiveActivity(LiveActivityItem(
                     kind: .actionComplete,
                     appName: app.name,
@@ -158,6 +160,14 @@ extension UseMacEngineService {
         return .success(id: request.id, latencyMs: latencyMs, skills: SkillListResult(skills: skills))
     }
 
+    public func saveSkillFromUI(_ params: SkillSaveParams) async -> RPCResponse {
+        await handle(RPCRequest(method: .skillSave, skillSave: params))
+    }
+
+    public func deleteSkillFromUI(name: String) async -> RPCResponse {
+        await saveSkillFromUI(SkillSaveParams(name: name, delete: true))
+    }
+
     func handleSkillSave(_ request: RPCRequest, startNs: UInt64) -> RPCResponse {
         guard let params = request.skillSave else {
             let latencyMs = elapsedMs(since: startNs)
@@ -216,7 +226,7 @@ extension UseMacEngineService {
         case failure(RPCResponse)
     }
 
-    func prepareSkillRun(_ request: RPCRequest, startNs: UInt64) -> PreparedSkillOutcome {
+    func prepareSkillRun(_ request: RPCRequest, startNs: UInt64, savedSkill: SkillRecord? = nil) -> PreparedSkillOutcome {
         guard let params = request.skillRun else {
             let latencyMs = elapsedMs(since: startNs)
             return .failure(.failure(id: request.id, code: "INVALID_REQUEST", message: "Missing skillRun payload", latencyMs: latencyMs))
@@ -231,7 +241,7 @@ extension UseMacEngineService {
             ))
         }
 
-        guard let skill = skillStore.get(name: params.name) else {
+        guard let skill = savedSkill ?? skillStore.get(name: params.name) else {
             let latencyMs = elapsedMs(since: startNs)
             let msg = SkillStoreError.notFound(params.name).localizedDescription
             appendAudit(method: request.method.rawValue, targetApp: params.app, summary: msg, latencyMs: latencyMs, success: false)
@@ -262,6 +272,17 @@ extension UseMacEngineService {
             }
             return "native"
         }()
+
+        let validation = SkillValidator.validate(name: skill.name, target: targetKind, steps: interpolatedSteps,
+                                                 urlPattern: skill.urlPattern, app: params.app ?? skill.app, mode: .runtimeExpanded)
+        if !validation.isValid {
+            let details = validation.issues.filter { $0.severity == .error }.map { issue in
+                issue.stepIndex.map { "Step \($0 + 1): \(issue.message)" } ?? issue.message
+            }.joined(separator: " ")
+            let latency = elapsedMs(since: startNs)
+            appendAudit(method: request.method.rawValue, targetApp: params.app, summary: details, latencyMs: latency, success: false)
+            return .failure(.failure(id: request.id, code: "INVALID_REQUEST", message: details, latencyMs: latency))
+        }
 
         let effectiveWait = params.waitForLeaseMs ?? request.waitForLeaseMs
         let delegatedRequest: RPCRequest
@@ -316,6 +337,7 @@ extension UseMacEngineService {
     ) -> RPCResponse {
         let latencyMs = elapsedMs(since: startNs)
         if !execResp.ok {
+            if Self.activeHandoffOperationId != nil { _ = skillStore.recordRun(name: prepared.skill.name, success: false) }
             return execResp
         }
 

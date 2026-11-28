@@ -29,8 +29,12 @@ extension ChromeExtensionBridge {
         case cursor(CursorPayload?)
         case streamStopped(StreamStoppedPayload?)
         case stopRequested(StopRequestedPayload?)
+        case handoffDecision(HandoffDecisionPayload?)
         case tabUrl(TabUrlPayload?)
         case response(ResponsePayload?)
+        case recordAck(RecordAck?)
+        case recordedEvent(RecordedEventEnvelope?)
+        case recordRevoked(RecordRevoked?)
         case unknown
 
         private enum CodingKeys: String, CodingKey {
@@ -57,8 +61,16 @@ extension ChromeExtensionBridge {
                 self = .streamStopped(try? StreamStoppedPayload(from: decoder))
             case "stop_requested":
                 self = .stopRequested(try? StopRequestedPayload(from: decoder))
+            case "handoff_decision":
+                self = .handoffDecision(try? HandoffDecisionPayload(from: decoder))
             case "tab_url":
                 self = .tabUrl(try? TabUrlPayload(from: decoder))
+            case "record_ack":
+                self = .recordAck(try? RecordAck(from: decoder))
+            case "recorded_event":
+                self = .recordedEvent(try? RecordedEventEnvelope(from: decoder))
+            case "record_revoked":
+                self = .recordRevoked(try? RecordRevoked(from: decoder))
             case "response":
                 self = .response(try? ResponsePayload(from: decoder))
             default:
@@ -76,11 +88,12 @@ extension ChromeExtensionBridge {
         let profileName: String?
         let clientNonce: String?
         let hasKey: Bool?
+        let capabilities: [String]?
         /// The browser family the extension sees from inside (`chrome`, `edge`, `brave`, `opera`). Informational.
         let browser: String?
 
         private enum CodingKeys: String, CodingKey {
-            case `protocol`, extensionVersion, extensionId, extensionInstanceId, profileName, clientNonce, hasKey, browser
+            case `protocol`, extensionVersion, extensionId, extensionInstanceId, profileName, clientNonce, hasKey, browser, capabilities
         }
 
         init(from decoder: Decoder) throws {
@@ -93,6 +106,7 @@ extension ChromeExtensionBridge {
             self.profileName = try c.decodeIfPresent(String.self, forKey: .profileName)
             self.clientNonce = try c.decodeIfPresent(String.self, forKey: .clientNonce)
             self.hasKey = try c.decodeIfPresent(Bool.self, forKey: .hasKey)
+            self.capabilities = try? c.decodeIfPresent([String].self, forKey: .capabilities)
             self.browser = try? c.decodeIfPresent(String.self, forKey: .browser)
         }
     }
@@ -328,6 +342,7 @@ extension ChromeExtensionBridge {
         let observationMode: ObservationMode?
         let dialogAction: String?
         let dialogPromptText: String?
+        let emulation: BrowserEmulationParams?
     }
 
     struct ObserveWireCommand: Encodable {
@@ -358,6 +373,7 @@ extension ChromeExtensionBridge {
         let urlFilter: String?
         let frameIndex: Int?
         let maxChars: Int
+        let level: String?
     }
 
     struct ScreenshotWireCommand: Encodable {
@@ -390,6 +406,7 @@ extension ChromeExtensionBridge {
         let includeTables: Bool?
         let dialogAction: String?
         let dialogPromptText: String?
+        let emulation: BrowserEmulationParams?
     }
 
     struct StopStreamWireCommand: Encodable {

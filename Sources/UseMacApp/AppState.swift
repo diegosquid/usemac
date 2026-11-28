@@ -35,6 +35,8 @@ public struct HUDSessionCard: Identifiable {
     public var lastShownDate: Date?
     /// Goes up on each step while the card is behind the front one: its edge flashes in the stack.
     public var backgroundStepCount: Int = 0
+    public var isWaitingForHuman = false
+    public var handoffId: String?
 
     public init(
         id: String,
@@ -171,6 +173,17 @@ public final class AppState: ObservableObject {
     // Local Vision Engine state
     @Published public var visionStatus: VisionStatus
 
+    @Published public internal(set) var activeHumanHandoff: HumanHandoffPrompt?
+    @Published var skills: [SkillRecord] = []
+    @Published var corruptedSkillCount = 0
+    @Published var activeSkillDraft: SkillDraftPresentation?
+    var queuedSkillDrafts: [SkillDraftPresentation] = []
+    @Published var isChromeRecorderPickerPresented = false
+    @Published var chromeRecorderState: ChromeRecorderUIState = .idle
+    @Published var chromeRecorderNotice: String?
+    @Published var isChangingChromeRecorder = false
+    var chromeRecorderGeneration: UInt64 = 0
+
     // Live Activity HUD & PiP Stream state
     @Published public var liveActivities: [LiveActivityItem] = []
     @Published public var hudDeck: [HUDSessionCard] = [] {
@@ -282,6 +295,9 @@ public final class AppState: ObservableObject {
     var dismissedDuringActiveRun: Bool = false
     var lastUserDismissDate: Date?
     var isStreamActive: Bool = false
+    // Reject captures queued before the most recent privacy boundary, even if they arrive after resuming.
+    var previewPrivacyBoundary: TimeInterval = 0
+    var isHandoffPreviewPrivate: Bool { activeHumanHandoff != nil || hudDeck.first?.isWaitingForHuman == true }
     lazy var nativeThumbnailContext = CIContext()
     var lastNativeThumbnail: (cardId: String, time: TimeInterval)?
     var policyBeforePause: GovernancePolicy?
@@ -345,6 +361,14 @@ public final class AppState: ObservableObject {
         )
 
         hookEngineCallbacks()
+        hookSkillCallbacks()
+        Task { [weak self, broker = engine.humanHandoffs] in
+            await broker.setOnPromptChanged { [weak self] prompt in
+                DispatchQueue.main.async { [weak self] in
+                    self?.updateHumanHandoff(prompt)
+                }
+            }
+        }
     }
 
     public var resolvedCliPath: String {

@@ -75,6 +75,7 @@ extension RPCRequest {
         case .browserScreenshot: return browserScreenshot?.tabId
         case .browserAct: return browserAct?.tabId
         case .visionQuery: return visionQuery?.tabId
+        case .humanHandoff: return humanHandoff?.effectiveOperation == .start ? humanHandoff?.tabId : nil
         case .skillRun: return skillRun?.tabId
         case .taskStart: return taskStart?.tabId
         case .taskComplete: return taskComplete?.tabId
@@ -92,6 +93,7 @@ extension RPCRequest {
         case .browserAct: return browserAct?.profile
         case .browserBatch: return browserBatch?.profile
         case .visionQuery: return visionQuery?.profile
+        case .humanHandoff: return humanHandoff?.effectiveOperation == .start ? humanHandoff?.profile : nil
         case .skillRun: return skillRun?.profile
         default: return nil
         }
@@ -111,6 +113,8 @@ extension RPCRequest {
             guard let open = browserOpen else { return false }
             return open.newTab == false && open.newWindow != true
                 && !open.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .humanHandoff:
+            return humanHandoff?.effectiveOperation == .start && humanHandoff?.app == nil && humanHandoff?.window == nil
         case .visionQuery:
             guard let vision = visionQuery else { return false }
             let hasImage = vision.imagePath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -144,6 +148,9 @@ extension RPCRequest {
         case .browserAct:
             copy.browserAct?.tabId = tabId
             if copy.browserAct?.profile == nil { copy.browserAct?.profile = profile }
+        case .humanHandoff:
+            copy.humanHandoff?.tabId = tabId
+            if copy.humanHandoff?.profile == nil { copy.humanHandoff?.profile = profile }
         case .visionQuery:
             copy.visionQuery?.tabId = tabId
             if copy.visionQuery?.profile == nil { copy.visionQuery?.profile = profile }
@@ -157,14 +164,16 @@ extension RPCRequest {
     /// only wait), `browser_open` on an existing tab, `browser_extract` in `eval` mode, mutating `app_menu`, and
     /// `skill_run`. Observe, screenshot, other extracts and vision only read, so they never wait for another task.
     public var actsOnTarget: Bool {
-        let onlyWaits: ([ActionStep]) -> Bool = { steps in steps.allSatisfy { $0.action == .wait || $0.action == .waitFor || $0.action == .assert } }
+        let onlyWaits: ([ActionStep]) -> Bool = { steps in steps.allSatisfy { $0.action == .wait || $0.action == .waitFor || $0.action == .waitForHuman || $0.action == .assert } }
         switch method {
         case .act:
-            return act.map { !onlyWaits($0.steps) } ?? false
+            return act.map { !onlyWaits($0.steps) || $0.steps.contains { $0.action == .waitForHuman } } ?? false
         case .browserAct:
-            return browserAct.map { !onlyWaits($0.steps) } ?? false
+            return browserAct.map { !onlyWaits($0.steps) || $0.steps.contains { $0.action == .waitForHuman } || $0.emulation != nil } ?? false
         case .browserOpen:
-            return browserOpen?.tabId != nil
+            return browserOpen?.tabId != nil || browserOpen?.emulation != nil
+        case .humanHandoff:
+            return humanHandoff?.effectiveOperation == .start
         case .browserExtract:
             return browserExtract?.normalizedMode == "eval"
         case .appMenu:

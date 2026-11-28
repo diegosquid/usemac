@@ -203,7 +203,11 @@ public final class ActivityHUDController {
         self.panel.onCardBodyDoubleClicked = { [weak appState] in
             guard let appState else { return }
             if ProcessInfo.processInfo.systemUptime - appState.lastControlTapUptime > 0.25 {
-                appState.activateFrontHUDTarget(dismissAfter: true)
+                if let handoff = appState.activeHumanHandoff {
+                    appState.focusVerifiedHandoffTarget(handoff.target)
+                } else {
+                    appState.activateFrontHUDTarget(dismissAfter: true)
+                }
             }
         }
 
@@ -229,7 +233,8 @@ public final class ActivityHUDController {
             appState.$hudDeck.map(\.isEmpty).removeDuplicates(),
             deckBehindPublisher
         )
-        .dropFirst()
+        .map { _ in () }
+        .merge(with: appState.$chromeRecorderState.map(\.isRecording).removeDuplicates().map { _ in () })
         .receive(on: RunLoop.main)
         .sink { [weak self] _ in
             guard let self else { return }
@@ -386,7 +391,7 @@ public final class ActivityHUDController {
 
     private func currentTargetSize() -> NSSize {
         let behind = appState.isHUDCollapsed ? 0 : Self.cardsBehind(appState.hudDeck.count)
-        return Self.sizeFor(
+        var size = Self.sizeFor(
             collapsed: appState.isHUDCollapsed,
             isLarge: appState.isHUDLarge,
             stackBehindCount: behind,
@@ -395,6 +400,10 @@ public final class ActivityHUDController {
             regularPiPSize: regularPiPSize,
             largePiPSize: largePiPSize
         )
+        if appState.chromeRecorderState.isRecording {
+            size.height += hudRecordingStackHeight
+        }
+        return size
     }
 
     /// Cards drawn behind the front one for a deck of `count` cards.
