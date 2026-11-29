@@ -4,7 +4,6 @@
 // user had open (reached through tabId) are never closed. Kept in session storage so a service-worker
 // restart does not forget them.
 const OWNED_TABS_KEY = "usemacOwnedTabIds";
-const WORK_TABS_KEY = "usemacWorkTabs";
 const workTabUnavailable = Symbol("work tab unavailable");
 let ownedTabIdsUpdates = Promise.resolve();
 
@@ -24,23 +23,6 @@ async function loadOwnedTabIds() {
   }
 }
 
-async function loadWorkTabs() {
-  try {
-    return (await chrome.storage.session.get(WORK_TABS_KEY))?.[WORK_TABS_KEY] || {};
-  } catch (_) {
-    return {};
-  }
-}
-
-async function rememberWorkTab(key, tabId, owned) {
-  const workTabs = await loadWorkTabs();
-  const live = Object.fromEntries(Object.entries(workTabs).filter(([, id]) => owned.has(id)));
-  if (key) live[key] = tabId;
-  try {
-    await chrome.storage.session.set({ [WORK_TABS_KEY]: live });
-  } catch (_) {}
-}
-
 async function assertEmulationTabOwned(tabId) {
   if (!(await loadOwnedTabIds()).has(tabId)) {
     throw {
@@ -56,13 +38,12 @@ async function saveOwnedTabIds(ids) {
   } catch (_) {}
 }
 
-async function markTabOwned(tabId, workTabKey) {
+async function markTabOwned(tabId) {
   if (tabId == null) return;
   return enqueueOwnedTabIdsUpdate(async () => {
     const ids = await loadOwnedTabIds();
     ids.add(tabId);
     await saveOwnedTabIds(ids);
-    if (workTabKey) await rememberWorkTab(workTabKey, tabId, ids);
   });
 }
 
@@ -128,15 +109,16 @@ async function hasPersonalGroup(tab) {
   return group.title !== USEMAC_GROUP_TITLE;
 }
 
-async function canReuseWorkTab(tab, currentRequestId) {
-  if (!tab || tab.pinned || tabHasActiveWork(tab.id, currentRequestId) || state.userCancelledTabs.has(tab.id)
+async function canReuseWorkTab(tab, expectedURL, currentRequestId) {
+  if (!tab || tab.url !== expectedURL || tab.pendingUrl || tab.pinned || tabHasActiveWork(tab.id, currentRequestId) || state.userCancelledTabs.has(tab.id)
       || !(await loadOwnedTabIds()).has(tab.id)) return false;
   try {
     const focused = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
     if (!focused || (focused.focused && tab.active && focused.id === tab.windowId) || await hasPersonalGroup(tab)) return false;
     const downloads = await queryActiveDownloads();
     const latest = await getTabOrNull(tab.id);
-    return Boolean(downloads && latest && !latest.pinned && latest.groupId === tab.groupId
+    return Boolean(downloads && latest && latest.url === expectedURL && !latest.pendingUrl
+      && !latest.pinned && latest.groupId === tab.groupId
       && latest.windowId === tab.windowId && !tabHasActiveWork(tab.id, currentRequestId)
       && !(focused.focused && latest.active && focused.id === latest.windowId)
       && !hasRunningDownloadFrom(latest, downloads));
@@ -243,7 +225,6 @@ async function handleCloseOwnedTabsCommand(req) {
     }
   }
   await saveOwnedTabIds(owned);
-  await rememberWorkTab(null, null, owned);
   return {
     type: "response",
     id: req.id,
@@ -566,16 +547,13 @@ async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = fal
     }
   }
 
-  const workTabKey = !newWindow && req.tabId == null && req.newTab !== false
-    && typeof req.workTabKey === "string" && /^[a-f0-9-]{36}$/i.test(req.workTabKey) ? req.workTabKey : null;
+  const workTab = !skipWorkTabReuse && !newWindow && req.tabId == null && req.newTab !== false
+    && Number.isInteger(req.workTab?.tabId) && typeof req.workTab.url === "string" ? req.workTab : null;
   let tab;
   let createdByUsemac = false;
-  if (workTabKey && !skipWorkTabReuse) {
-    const candidate = (await loadWorkTabs())[workTabKey];
-    if (Number.isInteger(candidate) && !state.tabQueues.has(candidate)) {
-      const existing = await getTabOrNull(candidate);
-      if (await canReuseWorkTab(existing)) tab = existing;
-    }
+  if (workTab && !state.tabQueues.has(workTab.tabId)) {
+    const existing = await getTabOrNull(workTab.tabId);
+    if (await canReuseWorkTab(existing, workTab.url)) tab = existing;
   }
   // New scriptable tabs start blank so Page.enable is listening before the site's first script runs.
   const createUrl = restrictedPageReason(targetUrl) ? targetUrl : "about:blank";
@@ -612,11 +590,11 @@ async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = fal
     }
   }
 
-  if (createdByUsemac) await markTabOwned(tab.id, workTabKey);
-  const reusingWorkTab = Boolean(workTabKey && !createdByUsemac);
+  if (createdByUsemac) await markTabOwned(tab.id);
+  const reusingWorkTab = Boolean(workTab && !createdByUsemac);
   const attempt = enqueueTabCommand(tab.id, async () => {
     if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
-    if (reusingWorkTab && !(await canReuseWorkTab(await getTabOrNull(tab.id)))) {
+    if (reusingWorkTab && !(await canReuseWorkTab(await getTabOrNull(tab.id), workTab.url))) {
       throw workTabUnavailable;
     }
     if (emulation && !createdByUsemac) await assertEmulationTabOwned(tab.id);
@@ -676,7 +654,7 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
       emulationApplied = true;
     }
     if (isCancelled(tab.id, cancelToken) || getOrCreateTabSession(tab.id).privateHandoff) throw CANCELLED_ERROR;
-    if (reusingWorkTab && !(await canReuseWorkTab(await getTabOrNull(tab.id), req.id))) {
+    if (reusingWorkTab && !(await canReuseWorkTab(await getTabOrNull(tab.id), req.workTab.url, req.id))) {
       throw workTabUnavailable;
     }
     if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;

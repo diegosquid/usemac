@@ -435,6 +435,7 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
         guard isStillActive(generation: gen), !Task.isCancelled else { return }
 
         if !CGPreflightScreenCaptureAccess() {
+            syncMetadataTask(mode: .fullDisplay, generation: gen)
             stopCurrentStreamIfNeeded(generation: gen)
             emitStatus(.permissionRequired)
             ensurePermissionPolling(generation: gen)
@@ -832,6 +833,10 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
         }
 
         guard shouldCheck else { return }
+        guard CGPreflightScreenCaptureAccess() else {
+            scheduleReconcile(generation: gen)
+            return
+        }
         guard let shareable = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) else {
             return
         }

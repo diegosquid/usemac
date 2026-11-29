@@ -15,7 +15,7 @@ public final class TaskTabRegistry: @unchecked Sendable {
     public static let idleExpiry: TimeInterval = 30 * 60
 
     struct RunningTask {
-        let workTabKey = UUID().uuidString
+        var workTabs: [String: WorkTab] = [:]
         var inFlightRequests = 0
         var startedAt: Date
         var lastActivityAt: Date
@@ -168,8 +168,20 @@ public final class TaskTabRegistry: @unchecked Sendable {
         return id
     }
 
-    func workTabKey(for taskId: String) -> String? {
-        lock.withLock { tasks[taskId]?.workTabKey }
+    struct WorkTab: Encodable, Sendable {
+        let tabId: Int
+        let url: String
+    }
+
+    func workTab(for taskId: String, profileKey: String) -> WorkTab? {
+        lock.withLock { tasks[taskId]?.workTabs[profileKey] }
+    }
+
+    func recordWorkTab(_ tab: WorkTab, taskId: String, profileKey: String) {
+        lock.withLock {
+            guard tasks[taskId]?.tabIds.contains(tab.tabId) == true else { return }
+            tasks[taskId]?.workTabs[profileKey] = tab
+        }
     }
 
     func beginRequest(taskId: String?) {
@@ -515,6 +527,8 @@ public final class TaskTabRegistry: @unchecked Sendable {
             if tasks[key]?.tabIds.remove(tabId) != nil {
                 tasks[key]?.closedTabIds.append(tabId)
             }
+            let remainingWorkTabs = tasks[key]?.workTabs.filter { $0.value.tabId != tabId } ?? [:]
+            tasks[key]?.workTabs = remainingWorkTabs
             tasks[key]?.tabProfiles.removeValue(forKey: tabId)
             tasks[key]?.leasedTabIds.remove(tabId)
             tasks[key]?.recentTabs.removeAll { $0.tabId == tabId }

@@ -13,6 +13,7 @@ All notable changes to UseMac are documented here. The format follows
 - Agents can reuse a temporary Chrome work tab within a task instead of opening a tab for each URL.
 - UseMac cleans up task-owned tabs after a tracked MCP connection closes or a task expires, when their browser profile can verify ownership. It preserves personal tabs, tabs the user took over, and tabs with work or downloads in progress.
 - Tabs explicitly kept at completion stay out of later cleanup.
+- Background screenshot and preview checks stop before touching ScreenCaptureKit when this copy of UseMac lacks Screen Recording permission.
 
 ## [1.1.0] - 2026-11-28
 

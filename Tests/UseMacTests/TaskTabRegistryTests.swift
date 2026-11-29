@@ -113,9 +113,9 @@ final class TaskTabRegistryTests: XCTestCase {
     func testExpiredCleanupIsScopedToOwnedTabsAndWaitsForInFlightRequests() {
         let registry = TaskTabRegistry()
         let task = registry.start(taskId: "work", now: t0)
-        let oldKey = registry.workTabKey(for: task)
         registry.recordOpenedTab(31, taskId: task, profile: "instance-a", now: t0)
         registry.recordOpenedTab(32, taskId: task, profile: "instance-b", now: t0)
+        registry.recordWorkTab(.init(tabId: 31, url: "https://example.test/"), taskId: task, profileKey: "instance-a")
         registry.beginRequest(taskId: task)
         let late = t0.addingTimeInterval(TaskTabRegistry.idleExpiry + 1)
         XCTAssertTrue(registry.pendingTabCleanupByProfile(now: late).isEmpty)
@@ -128,7 +128,7 @@ final class TaskTabRegistryTests: XCTestCase {
         XCTAssertNil(registry.pendingTabCleanupByProfile(now: expired)["instance-a"])
         XCTAssertEqual(registry.pendingTabCleanupByProfile(now: expired)["instance-b"]?.closeTabIds, [32])
         XCTAssertEqual(registry.start(taskId: task, now: expired), task)
-        XCTAssertNotEqual(registry.workTabKey(for: task), oldKey)
+        XCTAssertNil(registry.workTab(for: task, profileKey: "instance-a"))
     }
 
     func testExpiringATaskClearsOnlyItsWindowPins() {

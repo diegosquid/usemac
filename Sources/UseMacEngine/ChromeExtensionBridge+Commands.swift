@@ -106,10 +106,10 @@ extension ChromeExtensionBridge {
     }
 
     public func open(_ params: BrowserOpenParams) async -> BridgeResponse {
-        await open(params, workTabKey: nil)
+        await open(params, workTab: nil, targetSessionId: nil)
     }
 
-    func open(_ params: BrowserOpenParams, workTabKey: String?) async -> BridgeResponse {
+    func open(_ params: BrowserOpenParams, workTab: TaskTabRegistry.WorkTab?, targetSessionId: String?) async -> BridgeResponse {
         if let refusal = invalidWirePayload(steps: params.steps ?? [], emulation: params.emulation, profile: params.profile) { return refusal }
         let url = params.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let openIsMutating = (params.steps?.contains(where: Self.isMutatingStep) == true)
@@ -148,8 +148,9 @@ extension ChromeExtensionBridge {
             sendCancelOnTimeout: hasInlineSteps,
             cancelTabId: params.tabId,
             cancelByRequestId: params.tabId == nil,
+            targetSessionId: targetSessionId,
             requiredCapability: params.emulation == nil ? nil : "emulation",
-            checksReservation: workTabKey != nil || params.tabId != nil || (params.newTab == false && params.newWindow != true),
+            checksReservation: workTab != nil || params.tabId != nil || (params.newTab == false && params.newWindow != true),
             tracksPreview: !url.isEmpty
         ) { requestId in
             OpenWireCommand(
@@ -157,7 +158,7 @@ extension ChromeExtensionBridge {
                 url: params.url,
                 tabId: params.tabId,
                 newTab: params.newTab ?? (params.tabId == nil),
-                workTabKey: workTabKey,
+                workTab: workTab,
                 stream: params.stream ?? true,
                 activate: params.activate,
                 newWindow: params.newWindow,

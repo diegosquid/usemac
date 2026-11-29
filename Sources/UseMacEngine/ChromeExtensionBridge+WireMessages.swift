@@ -345,7 +345,7 @@ extension ChromeExtensionBridge {
         let url: String
         let tabId: Int?
         let newTab: Bool
-        let workTabKey: String?
+        let workTab: TaskTabRegistry.WorkTab?
         let stream: Bool
         /// Omitted when nil. With `tabId` and an empty `url`, the extension only activates the tab.
         let activate: Bool?

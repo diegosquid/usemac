@@ -294,7 +294,9 @@ final class TaskScopeTests: XCTestCase {
                 } else {
                     switch command {
                     case "open":
-                        resp["tabId"] = tabId ?? wire.openTab()
+                        let workTab = obj["workTab"] as? [String: Any]
+                        resp["tabId"] = tabId ?? (workTab?["tabId"] as? Int) ?? wire.openTab()
+                        if workTab != nil { resp["createdTab"] = false }
                         resp["url"] = obj["url"] as? String ?? ""
                         resp["title"] = "Page"
                     case "extract":
@@ -448,7 +450,11 @@ final class TaskScopeTests: XCTestCase {
             )
             let first = await engine.handle(work)
             let delivered = try XCTUnwrap(first.browserTabId)
-            XCTAssertNotNil(wire.requests("open").last?["workTabKey"] as? String)
+            XCTAssertNil(wire.requests("open").last?["workTab"])
+            let reused = await engine.handle(work)
+            XCTAssertEqual(reused.browserTabId, delivered)
+            let workTab = try XCTUnwrap(wire.requests("open").last?["workTab"] as? [String: Any])
+            XCTAssertEqual(workTab["tabId"] as? Int, delivered)
             let other = try await openTab(engine, task: task)
             _ = await engine.handle(RPCRequest(
                 method: .taskComplete,
