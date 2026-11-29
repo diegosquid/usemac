@@ -146,7 +146,7 @@ extension MCPStdioServer {
         ),
         MCPToolDefinition(
             name: "usemac_browser_open",
-            description: "Open or navigate a Chrome tab with optional steps; activate an existing tab with no URL.",
+            description: "Open or navigate a Chrome tab with optional steps. Use reuseTaskTab: true with a running task for sequential navigation, or pass tabId to navigate in place. Ask for new tabs only when needed. Activate an existing tab with no URL.",
             inputSchema: [
                 "type": "object",
                 "properties": [
@@ -154,6 +154,7 @@ extension MCPStdioServer {
                     "tabId": ["type": "integer"],
                     "profile": ["type": "string"],
                     "newTab": ["type": "boolean"],
+                    "reuseTaskTab": ["type": "boolean"],
                     "activate": ["type": "boolean"],
                     "newWindow": ["type": "boolean"],
                     "stream": ["type": "boolean"],
@@ -165,7 +166,8 @@ extension MCPStdioServer {
                     "dialogAction": ["type": "string", "enum": ["accept", "dismiss"]],
                     "dialogPromptText": ["type": "string"],
                     "emulation": ["type": "object"],
-                    "task": ["type": "string"]
+                    "task": ["type": "string"],
+                    "completeTask": ["type": "string"]
                 ]
             ],
             annotations: MCPToolAnnotations(

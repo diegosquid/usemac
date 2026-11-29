@@ -174,9 +174,9 @@ extension UseMacCLI {
         let parsed = try parseAppAndExtras(
             args: args,
             valueFlags: emulationValueFlags.union(["--profile", "--tab", "--steps", "--mode", "--wait-for-lease", "--dialog-action", "--dialog-prompt"]),
-            boolFlags: emulationBoolFlags.union(["--same-tab", "--new-tab", "--no-stream", "--activate", "--new-window", "--auto-dismiss", "--diff-only"])
+            boolFlags: emulationBoolFlags.union(["--same-tab", "--new-tab", "--reuse-task-tab", "--no-stream", "--activate", "--new-window", "--auto-dismiss", "--diff-only"])
         )
-        let usage = "Usage: usemac browser open <url> [--profile <name>] [--tab <id>] [--same-tab|--new-tab] [--activate] [--new-window] [--no-stream] [--auto-dismiss] [--steps '<json>'] [--mode <m>] [--task <taskId>], or: usemac browser open --tab <id> --activate"
+        let usage = "Usage: usemac browser open <url> [--profile <name>] [--tab <id>] [--same-tab|--new-tab|--reuse-task-tab] [--activate] [--new-window] [--no-stream] [--auto-dismiss] [--steps '<json>'] [--mode <m>] [--task <taskId>], or: usemac browser open --tab <id> --activate"
         let tabId = try parseOptionalInt(parsed.values, flag: "--tab")
         let activate = parsed.flags.contains("--activate")
         let newWindow = parsed.flags.contains("--new-window")
@@ -206,11 +206,12 @@ extension UseMacCLI {
                 throw CLIError.invalidJSON(formatDecodingError(error))
             }
         }
-        let openNewTab: Bool = {
+        let reuseTaskTab = parsed.flags.contains("--reuse-task-tab")
+        let openNewTab: Bool? = {
             if url.isEmpty { return false }
             if parsed.flags.contains("--same-tab") { return false }
             if parsed.flags.contains("--new-tab") { return true }
-            return tabId == nil
+            return reuseTaskTab ? nil : tabId == nil
         }()
         let returnDiffOnly = parsed.flags.contains("--diff-only")
         let params = BrowserOpenParams(
@@ -218,6 +219,7 @@ extension UseMacCLI {
             profile: parsed.values["--profile"],
             tabId: tabId,
             newTab: openNewTab,
+            reuseTaskTab: reuseTaskTab ? true : nil,
             stream: !parsed.flags.contains("--no-stream"),
             activate: activate ? true : nil,
             newWindow: newWindow ? true : nil,

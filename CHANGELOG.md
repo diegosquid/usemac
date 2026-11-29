@@ -6,6 +6,14 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-11-29
+
+### Fixed
+
+- Agents can reuse a temporary Chrome work tab within a task instead of opening a tab for each URL.
+- UseMac cleans up task-owned tabs after a tracked MCP connection closes or a task expires, when their browser profile can verify ownership. It preserves personal tabs, tabs the user took over, and tabs with work or downloads in progress.
+- Tabs explicitly kept at completion stay out of later cleanup.
+
 ## [1.1.0] - 2026-11-28
 
 ### Changed
@@ -445,7 +453,8 @@ First public release.
 - Live preview HUD, on-device vision (Apple Vision OCR and a local MLX model) and a first-run setup guide.
 - Sparkle 2 updates and a drag-to-Applications DMG.
 
-[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/diegosquid/usemac/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/diegosquid/usemac/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/diegosquid/usemac/compare/v0.11.0...v1.0.0
 [1.0.0-rc.2]: https://github.com/diegosquid/usemac/compare/v1.0.0-rc.1...v1.0.0-rc.2

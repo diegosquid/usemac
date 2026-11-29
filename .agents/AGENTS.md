@@ -253,6 +253,8 @@ Every audit entry carries the `taskId` it belonged to, so you can check what you
 
 Entries come newest first (`timestampMs`, `method`, `targetApp`, `summary`, `success`, `taskId`). `sinceMs` keeps only newer entries. Summaries never copy what was typed: `type`/`setValue` text and `eval` sources appear as their length (`type (14 chars)`), and URLs lose their credentials and secret-looking query values.
 
+For sequential browsing, use `browserOpen.reuseTaskTab: true` with a running task (CLI `--reuse-task-tab`) to reuse a temporary work tab, or pass the `tabId` you already have. Ask for `newTab: true` only when the work needs a separate page. Pass `closeAfter: true` for a read-only `browser_batch`.
+
 About 2 s after `task_complete`, UseMac closes the Chrome tabs your task opened so the user's tab strip does not fill up. It never closes tabs the user already had open (even if you used them through `tabId`), the tab the user is looking at, or tabs with a running download. Keep a tab when the user should see it or work is pending: `"keepTabIds":[42]` (CLI `usemac done --keep-tab 42`), or `"keepTabs":true` to keep them all (CLI `--keep-tabs`).
 
 ### Minimal persistent client (Python)

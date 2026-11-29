@@ -164,5 +164,5 @@ test("the packaged worker loads the recorder and advertises protocol 2 capabilit
   await sandbox.call("sendHello");
   const hello = sandbox.sent.find((message) => message.type === "hello");
   assert.equal(hello.protocol, 2);
-  assert.deepEqual(hello.capabilities, ["console", "emulation", "recorder", "human_handoff", "tab_activity"]);
+  assert.deepEqual(hello.capabilities, ["console", "emulation", "recorder", "human_handoff", "tab_activity", "scoped_tab_cleanup"]);
 });

@@ -293,7 +293,7 @@ extension UseMacCLI {
         case "browser open":
             return CommandHelp(
                 usage: [
-                    "usemac browser open <url> [--profile <name>] [--tab <id>] [--same-tab|--new-tab] [--activate] [--new-window] [--no-stream] [--task <taskId>]",
+                    "usemac browser open <url> [--profile <name>] [--tab <id>] [--same-tab|--new-tab|--reuse-task-tab] [--activate] [--new-window] [--no-stream] [--task <taskId>]",
                     "usemac browser open --tab <id> --activate"
                 ],
                 summary: "Open a URL in a new background tab, navigate an existing tab, make a tab active, or open the URL in a new unfocused window.",
@@ -301,6 +301,7 @@ extension UseMacCLI {
                     ("--profile <name>", "Chrome profile from 'browser status' (only needed with several profiles)"),
                     ("--tab <id>", "Navigate this tab instead of opening a new one"),
                     ("--same-tab | --new-tab", "Force navigating in place or opening a new tab"),
+                    ("--reuse-task-tab", "Reuse a temporary work tab within a running task, opening one if needed"),
                     ("--activate", "Make the tab the active tab of its window (Chrome stays in the background). With --tab and no URL, only activates that tab."),
                     ("--new-window", "Open the URL in a new, unfocused Chrome window owned by UseMac (cannot be combined with --tab)"),
                     ("--no-stream", "Do not stream live preview frames to the UseMac HUD"),

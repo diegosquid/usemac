@@ -328,6 +328,7 @@ extension ChromeExtensionBridge {
         let keepTabIds: [Int]
         /// Close only these (the finished task's own tabs). Omitted: every owned tab not kept, as before.
         let closeTabIds: [Int]?
+        let releaseTabIds: [Int]?
     }
 
     struct TabsWireCommand: Encodable {
@@ -344,6 +345,7 @@ extension ChromeExtensionBridge {
         let url: String
         let tabId: Int?
         let newTab: Bool
+        let workTabKey: String?
         let stream: Bool
         /// Omitted when nil. With `tabId` and an empty `url`, the extension only activates the tab.
         let activate: Bool?

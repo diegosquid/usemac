@@ -83,6 +83,14 @@ public final class MCPStdioServer: Sendable {
                 }
             }
         }
+        for taskId in taskScope.trackedTaskIds() {
+            let cancellation = RPCRequest(
+                method: .taskComplete,
+                taskComplete: TaskCompleteParams(summary: "Agent connection closed", taskId: taskId),
+                taskId: taskId
+            )
+            _ = try? client.send(cancellation, timeoutMs: 1_000)
+        }
     }
 
     private func writeAllToStdout(_ data: Data) -> Bool {
@@ -716,11 +724,14 @@ public final class MCPStdioServer: Sendable {
                 if newWindow == true, tabId != nil {
                     throw ArgumentValidationError(message: "Invalid arguments for usemac_browser_open: 'newWindow' opens the URL in a new window and cannot be combined with 'tabId'")
                 }
+                let reuseTaskTab = try optionalBool(arguments, key: "reuseTaskTab")
+                let newTab = try optionalBool(arguments, key: "newTab")
                 let params = BrowserOpenParams(
                     url: url,
                     profile: try optionalString(arguments, key: "profile"),
                     tabId: tabId,
-                    newTab: try optionalBool(arguments, key: "newTab") ?? (tabId == nil ? true : false),
+                    newTab: newTab ?? (reuseTaskTab == true ? nil : tabId == nil),
+                    reuseTaskTab: reuseTaskTab,
                     stream: try optionalBool(arguments, key: "stream"),
                     activate: activate,
                     newWindow: newWindow,

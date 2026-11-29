@@ -4,6 +4,8 @@
 // user had open (reached through tabId) are never closed. Kept in session storage so a service-worker
 // restart does not forget them.
 const OWNED_TABS_KEY = "usemacOwnedTabIds";
+const WORK_TABS_KEY = "usemacWorkTabs";
+const workTabUnavailable = Symbol("work tab unavailable");
 let ownedTabIdsUpdates = Promise.resolve();
 
 // A restore, an open, and a task cleanup can arrive on different command queues.
@@ -22,6 +24,23 @@ async function loadOwnedTabIds() {
   }
 }
 
+async function loadWorkTabs() {
+  try {
+    return (await chrome.storage.session.get(WORK_TABS_KEY))?.[WORK_TABS_KEY] || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+async function rememberWorkTab(key, tabId, owned) {
+  const workTabs = await loadWorkTabs();
+  const live = Object.fromEntries(Object.entries(workTabs).filter(([, id]) => owned.has(id)));
+  if (key) live[key] = tabId;
+  try {
+    await chrome.storage.session.set({ [WORK_TABS_KEY]: live });
+  } catch (_) {}
+}
+
 async function assertEmulationTabOwned(tabId) {
   if (!(await loadOwnedTabIds()).has(tabId)) {
     throw {
@@ -37,12 +56,13 @@ async function saveOwnedTabIds(ids) {
   } catch (_) {}
 }
 
-async function markTabOwned(tabId) {
+async function markTabOwned(tabId, workTabKey) {
   if (tabId == null) return;
   return enqueueOwnedTabIdsUpdate(async () => {
     const ids = await loadOwnedTabIds();
     ids.add(tabId);
     await saveOwnedTabIds(ids);
+    if (workTabKey) await rememberWorkTab(workTabKey, tabId, ids);
   });
 }
 
@@ -96,12 +116,42 @@ function hasRunningDownloadFrom(tab, activeDownloads) {
     (state.downloadTabById.get(download.id) === tab.id || downloadMatchesOrigin(download, origin)));
 }
 
+function tabHasActiveWork(tabId, currentRequestId) {
+  const session = state.tabSessions.get(tabId);
+  return Boolean((session?.activity && session.activity.requestId !== currentRequestId) || session?.privateHandoff || session?.tabIndicator?.userPaused
+    || state.recorder?.tabId === tabId);
+}
+
+async function hasPersonalGroup(tab) {
+  if (tab.groupId == null || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) return false;
+  const group = await chrome.tabGroups.get(tab.groupId);
+  return group.title !== USEMAC_GROUP_TITLE;
+}
+
+async function canReuseWorkTab(tab, currentRequestId) {
+  if (!tab || tab.pinned || tabHasActiveWork(tab.id, currentRequestId) || state.userCancelledTabs.has(tab.id)
+      || !(await loadOwnedTabIds()).has(tab.id)) return false;
+  try {
+    const focused = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+    if (!focused || (focused.focused && tab.active && focused.id === tab.windowId) || await hasPersonalGroup(tab)) return false;
+    const downloads = await queryActiveDownloads();
+    const latest = await getTabOrNull(tab.id);
+    return Boolean(downloads && latest && !latest.pinned && latest.groupId === tab.groupId
+      && latest.windowId === tab.windowId && !tabHasActiveWork(tab.id, currentRequestId)
+      && !(focused.focused && latest.active && focused.id === latest.windowId)
+      && !hasRunningDownloadFrom(latest, downloads));
+  } catch (_) {
+    return false;
+  }
+}
+
 // Closes the tabs UseMac opened, except: tabs listed in keepTabIds, the tab the user is looking at (active in
 // the focused window) and tabs with a download still in progress. Returns what was closed and what was kept.
 async function handleCloseOwnedTabsCommand(req) {
   const keep = new Set(Array.isArray(req.keepTabIds) ? req.keepTabIds.map(Number) : []);
   // closeTabIds: the finished task's own tabs. Only those close, so a tab another agent's task opened stays open.
   const only = Array.isArray(req.closeTabIds) ? new Set(req.closeTabIds.map(Number)) : null;
+  const release = new Set(Array.isArray(req.releaseTabIds) ? req.releaseTabIds.map(Number) : []);
   const owned = await loadOwnedTabIds();
   const closed = [];
   const kept = [];
@@ -111,8 +161,17 @@ async function handleCloseOwnedTabsCommand(req) {
     if (focused?.focused) focusedWindowId = focused.id;
   } catch (_) {}
   const activeDownloads = await queryActiveDownloads();
+  const keepResult = (tab, reason) => {
+    if (only && ["the user pinned it", "the user stopped control", "the user is looking at it", "the user moved it into their group"].includes(reason)) {
+      owned.delete(tab.id);
+    }
+    kept.push({ tabId: tab.id, title: tab.title || "", reason });
+  };
   const keepReason = (tab, windowId = focusedWindowId) => {
     if (keep.has(tab.id)) return "asked to keep";
+    if (tab.pinned) return "the user pinned it";
+    if (state.userCancelledTabs.has(tab.id)) return "the user stopped control";
+    if (state.tabQueues.has(tab.id) || tabHasActiveWork(tab.id)) return "the tab is in use";
     if (tab.active && tab.windowId === windowId) return "the user is looking at it";
     if (!activeDownloads) return "download status unavailable";
     const observed = new Map(activeDownloads.map((download) => [download.id, download]));
@@ -128,9 +187,15 @@ async function handleCloseOwnedTabsCommand(req) {
       continue;
     }
     if (only && !only.has(tabId)) continue;
+    if (release.has(tabId)) {
+      // Explicitly delivered tabs are no longer candidates for a later cleanup or reuse.
+      owned.delete(tabId);
+      kept.push({ tabId, title: tab.title || "", reason: "asked to keep" });
+      continue;
+    }
     let reason = keepReason(tab);
     if (reason) {
-      kept.push({ tabId, title: tab.title || "", reason });
+      keepResult(tab, reason);
       continue;
     }
     try {
@@ -140,26 +205,34 @@ async function handleCloseOwnedTabsCommand(req) {
         if (reason) return;
         if (current.groupId != null && current.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) {
           const group = await chrome.tabGroups.get(current.groupId);
-          if (group.title === USEMAC_GROUP_TITLE) {
-            // Closing the last tab of a WINDOW archives its group in Chrome's Saved Tab Groups.
-            // Those closed groups are invisible to tabGroups.query, so folding open groups never
-            // removes them. Ungroup our closing tab first: an empty group is then deleted, not saved.
-            // Never ungroup a tab the user moved into a group of their own.
-            await chrome.tabs.ungroup([tabId]);
+          if (group.title !== USEMAC_GROUP_TITLE) {
+            reason = "the user moved it into their group";
+            return;
           }
+          // Ungroup before closing so Chrome does not archive the empty UseMac group.
+          await chrome.tabs.ungroup([tabId]);
         }
         // Downloads/user activation may arrive during the async group operations. Check again and
         // don't yield between this final decision and remove. The group lock also excludes regrouping.
         const finalTab = await chrome.tabs.get(tabId);
+        if (await hasPersonalGroup(finalTab)) {
+          reason = "the user moved it into their group";
+          return;
+        }
         let focused;
         try {
           focused = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
         } catch (_) {}
-        reason = focused ? keepReason(finalTab, focused.focused ? focused.id : null) : "window focus unavailable";
+        const latest = await chrome.tabs.get(tabId);
+        if (latest.groupId !== finalTab.groupId) {
+          reason = "the tab group changed";
+          return;
+        }
+        reason = focused ? keepReason(latest, focused.focused ? focused.id : null) : "window focus unavailable";
         if (!reason) await chrome.tabs.remove(tabId);
       });
       if (reason) {
-        kept.push({ tabId, title: tab.title || "", reason });
+        keepResult(tab, reason);
         continue;
       }
       owned.delete(tabId);
@@ -170,6 +243,7 @@ async function handleCloseOwnedTabsCommand(req) {
     }
   }
   await saveOwnedTabIds(owned);
+  await rememberWorkTab(null, null, owned);
   return {
     type: "response",
     id: req.id,
@@ -456,7 +530,7 @@ async function withDialogCapture(session, policy, run) {
   }
 }
 
-async function handleOpenCommand(req, cancelToken = null) {
+async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = false) {
   const dialogPolicy = requestDialogPolicy(req);
   const targetUrl = typeof req.url === "string" ? req.url.trim() : "";
   const activate = req.activate === true;
@@ -492,19 +566,28 @@ async function handleOpenCommand(req, cancelToken = null) {
     }
   }
 
+  const workTabKey = !newWindow && req.tabId == null && req.newTab !== false
+    && typeof req.workTabKey === "string" && /^[a-f0-9-]{36}$/i.test(req.workTabKey) ? req.workTabKey : null;
   let tab;
   let createdByUsemac = false;
+  if (workTabKey && !skipWorkTabReuse) {
+    const candidate = (await loadWorkTabs())[workTabKey];
+    if (Number.isInteger(candidate) && !state.tabQueues.has(candidate)) {
+      const existing = await getTabOrNull(candidate);
+      if (await canReuseWorkTab(existing)) tab = existing;
+    }
+  }
   // New scriptable tabs start blank so Page.enable is listening before the site's first script runs.
   const createUrl = restrictedPageReason(targetUrl) ? targetUrl : "about:blank";
   if (isCancelled(req.tabId ?? null, cancelToken)) throw CANCELLED_ERROR;
-  if (newWindow) {
+  if (!tab && newWindow) {
     const createdWin = await createUsemacWindow(createUrl);
     tab = createdWin?.tabs?.[0];
     if (!tab) {
       throw { code: "WINDOW_ERROR", message: "Failed to create a UseMac Chrome window." };
     }
     createdByUsemac = true;
-  } else {
+  } else if (!tab) {
     const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
     if (isCancelled(req.tabId ?? null, cancelToken)) throw CANCELLED_ERROR;
     if (windows.length === 0) {
@@ -529,8 +612,13 @@ async function handleOpenCommand(req, cancelToken = null) {
     }
   }
 
-  return enqueueTabCommand(tab.id, async () => {
+  if (createdByUsemac) await markTabOwned(tab.id, workTabKey);
+  const reusingWorkTab = Boolean(workTabKey && !createdByUsemac);
+  const attempt = enqueueTabCommand(tab.id, async () => {
     if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
+    if (reusingWorkTab && !(await canReuseWorkTab(await getTabOrNull(tab.id)))) {
+      throw workTabUnavailable;
+    }
     if (emulation && !createdByUsemac) await assertEmulationTabOwned(tab.id);
     if (state.tabSessions.get(tab.id)?.privateHandoff) throw CANCELLED_ERROR;
     state.userCancelledTabs.delete(tab.id);
@@ -540,25 +628,31 @@ async function handleOpenCommand(req, cancelToken = null) {
     const session = startTabActivity(tab.id, req.id);
     try {
       const run = () => navigateAndObserveOpenTab(req, tab, targetUrl, {
-        openSteps, needsNavigation, armDialogs, createdByUsemac, cancelToken
+        openSteps, needsNavigation, armDialogs, createdByUsemac, reusingWorkTab, cancelToken
       });
       return await (armDialogs ? withDialogCapture(session, dialogPolicy, run) : run());
     } finally {
       endTabActivity(session, req.id);
     }
   });
+  try {
+    return await attempt;
+  } catch (error) {
+    if (reusingWorkTab && error === workTabUnavailable) {
+      // No navigation or page step has run. Keep the previous tab and replace its work-tab slot.
+      return handleOpenCommand(req, cancelToken, true);
+    }
+    throw { code: error?.code, message: error?.message || String(error), ...(createdByUsemac ? { tabId: tab.id, createdTab: true } : {}) };
+  }
 }
 
 async function navigateAndObserveOpenTab(req, tab, targetUrl, {
-  openSteps, needsNavigation, armDialogs, createdByUsemac, cancelToken
+  openSteps, needsNavigation, armDialogs, createdByUsemac, reusingWorkTab, cancelToken
 }) {
   const openSession = getOrCreateTabSession(tab.id);
   const consoleSeqStart = openSession.consoleSeq;
   const openStart = performance.now();
   let emulationApplied = false;
-  if (createdByUsemac) {
-    await markTabOwned(tab.id);
-  }
   if (needsNavigation) {
     if (req.tabId != null) await waitIfTabUserPaused(tab.id, cancelToken);
     if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
@@ -582,6 +676,10 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
       emulationApplied = true;
     }
     if (isCancelled(tab.id, cancelToken) || getOrCreateTabSession(tab.id).privateHandoff) throw CANCELLED_ERROR;
+    if (reusingWorkTab && !(await canReuseWorkTab(await getTabOrNull(tab.id), req.id))) {
+      throw workTabUnavailable;
+    }
+    if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
     if (createdByUsemac && current.url === "about:blank" && state.tabSessions.get(tab.id)?.attached) {
       // The blank document is only there to arm dialog capture. Do not leave it in the tab's history.
       const result = await sendCDP(tab.id, "Runtime.evaluate", {
@@ -1281,7 +1379,8 @@ async function handleDaemonRequest(req, preResolvedTab = null, cancelToken = nul
       type: "response",
       id: req.id,
       ok: false,
-      tabId: req.tabId ?? preResolvedTab?.id ?? state.lastTabId ?? null,
+      tabId: err?.tabId ?? req.tabId ?? preResolvedTab?.id ?? state.lastTabId ?? null,
+      createdTab: err?.createdTab,
       profileName: state.profileName,
       url: null,
       title: null,

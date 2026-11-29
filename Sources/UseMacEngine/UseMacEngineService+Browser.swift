@@ -219,6 +219,7 @@ extension UseMacEngineService {
             wireOpenParams.emulation = nil
         }
 
+        wireOpenParams.taskId = request.namedTaskId
         let bridgeResp = await openBrowserTab(wireOpenParams, taskId: request.namedTaskId ?? TaskActivityContext.taskId,
                                               recordOwnership: recordOwnership)
         let resolvedProfile = bridgeResp.profileName ?? params.profile ?? "Browser"
@@ -1342,7 +1343,14 @@ extension UseMacEngineService {
         let createdFallback = params.tabId == nil && (params.newTab != false || params.newWindow == true)
         taskTabs.beginBrowserOpen()
         defer { taskTabs.endBrowserOpen() }
-        let response = await chromeBridge.open(params)
+        let workTabKey: String? = {
+            guard params.reuseTaskTab == true, params.tabId == nil, params.newTab == nil,
+                  params.newWindow != true, params.emulation == nil, let explicitTaskId = params.taskId,
+                  !TargetRulesStore.shared.rules.hasGovernedSiteRules,
+                  targetReservations.activeReservations.isEmpty else { return nil }
+            return taskTabs.workTabKey(for: explicitTaskId)
+        }()
+        let response = await chromeBridge.open(params, workTabKey: workTabKey)
         let didCreateTab = response.createdTab ?? (response.ok && createdFallback)
         if recordOwnership, didCreateTab, let tabId = response.tabId {
             taskTabs.recordOpenedTab(tabId, taskId: taskId, profile: response.ownershipKey ?? response.profileName ?? params.profile)

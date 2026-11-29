@@ -395,3 +395,52 @@ test("close_owned_tabs uses the Page download association even without a matchin
   sb.downloads.create({ id: 1, url, state: "in_progress" });
   await assertDownloadKeepsTab(sb);
 });
+
+test("sequential opens reuse only the temporary tab keyed to the same task", async (t) => {
+  const sb = withSandbox(t, { tabs: [{ id: 801, active: true, windowId: 1, url: PAGE }] });
+  const a = { workTabKey: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" };
+  const b = { workTabKey: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" };
+  const first = await openTab(sb, a);
+  assert.equal(await openTab(sb, { ...a, url: PAGE + "?next=1" }), first);
+  const second = await openTab(sb, b);
+  assert.notEqual(second, first);
+  assert.equal(await openTab(sb, a), first);
+  assert.notEqual(await openTab(sb), first, "an ordinary open still creates a new tab");
+  await sb.chrome.tabs.remove(first);
+  assert.notEqual(await openTab(sb, a), first, "a closed work tab is replaced");
+  assert.equal(sb.tabs.get(801).url, PAGE, "the user's existing tab is untouched");
+});
+
+test("reuse skips pinned, foreground, and downloading tabs", async (t) => {
+  const sb = withSandbox(t, { tabs: [{ id: 811, active: true, windowId: 1, url: PAGE }] });
+  const work = { workTabKey: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" };
+  const pinned = await openTab(sb, work);
+  sb.tabs.get(pinned).pinned = true;
+  const visible = await openTab(sb, { ...work, activate: true });
+  assert.notEqual(visible, pinned);
+  const downloading = await openTab(sb, work);
+  assert.notEqual(downloading, visible);
+  sb.downloads.create({ id: 23, url: PAGE + "/file", state: "in_progress" });
+  const next = await openTab(sb, work);
+  assert.notEqual(next, downloading);
+  assert.equal(sb.tabs.get(pinned).url, PAGE);
+  assert.equal(sb.tabs.get(visible).url, PAGE);
+  assert.equal(sb.tabs.get(downloading).url, PAGE);
+});
+
+test("scoped cleanup delivers requested tabs and preserves tabs the user has taken over", async (t) => {
+  const sb = withSandbox(t);
+  const delivered = await openTab(sb);
+  const pinned = await openTab(sb);
+  sb.tabs.get(pinned).pinned = true;
+  const temporary = await openTab(sb);
+  const result = await sb.request({
+    type: "request", id: nextId(), command: "close_owned_tabs",
+    closeTabIds: [delivered, pinned, temporary], releaseTabIds: [delivered]
+  });
+  assert.deepEqual(result.response.closedTabs.map(({ tabId }) => tabId), [temporary]);
+  assert.deepEqual(result.response.keptTabs.map(({ tabId }) => tabId), [delivered, pinned]);
+  sb.tabs.get(pinned).pinned = false;
+  const next = await sb.request({ type: "request", id: nextId(), command: "close_owned_tabs" });
+  assert.deepEqual(next.response.closedTabs, []);
+});
