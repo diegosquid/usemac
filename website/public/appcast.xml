@@ -6,6 +6,30 @@
     <description>Official automatic updates for UseMac (macOS 15+ Apple Silicon).</description>
     <language>en</language>
     <item>
+      <title>Version 1.1.1</title>
+      <sparkle:version>72</sparkle:version>
+      <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 29 Nov 2026 12:56:16 GMT</pubDate>
+      <description><![CDATA[
+        <h3>What's New in UseMac 1.1.1</h3>
+        <ul>
+          <li><strong>Fewer tabs.</strong> Agents can reuse one temporary Chrome tab for sequential browsing in a task.</li>
+          <li><strong>Better cleanup.</strong> UseMac can clean up temporary tabs when a task expires or its MCP connection closes. Tabs kept for you, in use, or downloading stay open.</li>
+          <li><strong>Fewer macOS permission prompts.</strong> Background capture checks permission before asking ScreenCaptureKit for a window.</li>
+        </ul>
+        <p>After updating, reload the UseMac Browser Bridge from Settings → Chrome Extension.</p>
+        <p>See the <a href="https://github.com/diegosquid/usemac/blob/main/CHANGELOG.md">full changelog</a>.</p>
+      ]]></description>
+      <enclosure
+        url="https://usemac.app/downloads/usemac-1.1.1-arm64.dmg"
+        sparkle:edSignature="wwXDPbVUW3DmhteQ9Acy0lAIPfCa0529q6PkSD+9fHYeaPp/ByUkvuwAwLllhlOpqt6HjZUcYdx1o45P/epjDg=="
+        length="14077527"
+        type="application/octet-stream"
+        sparkle:os="macos"
+      />
+    </item>
+    <item>
       <title>Version 1.1.0</title>
       <sparkle:version>71</sparkle:version>
       <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
