@@ -1532,7 +1532,9 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
                   case .browser(_, let tabId) = reservation.primaryKey else { return nil }
             return tabId
         }
-        if completion.ownTabIds?.isEmpty != true || completion.taskId != nil {
+        let legacyCompletion = completion.taskId == nil
+            && (taskId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if completion.taskId != nil || legacyCompletion {
             chromeBridge.sendTabControlEnded(keepTabIds: Array(completion.protectedTabIds) + keptHandoffs)
         }
         emitLiveActivity(LiveActivityItem(
@@ -1551,12 +1553,12 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             taskId: completion.taskId
         ))
         let explicitKeep = Set(params.keepTabIds ?? [])
-        if let ownTabs = completion.ownTabIds {
+        if completion.taskId != nil, let ownTabs = completion.ownTabIds {
             if !ownTabs.isEmpty {
                 scheduleCompletedTaskTabCleanup(completion, keep: params.keepTabs == true ? ownTabs : explicitKeep,
                                                 fallbackProfile: params.profile ?? fallbackProfile)
             }
-        } else if params.keepTabs != true {
+        } else if legacyCompletion, params.keepTabs != true {
             scheduleOwnedTabCleanup(profile: params.profile ?? fallbackProfile, keepTabIds: Array(explicitKeep))
         }
         return completion
