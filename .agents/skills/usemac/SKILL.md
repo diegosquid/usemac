@@ -29,7 +29,7 @@ Pass `taskId` on multi-turn calls: omitted `tabId`s stay in your tab, leases iso
 
 ## 2. Execution Loop
 
-1. **`browser_open`:** Use inline `steps`, `autoDismissOverlays` and optional `dialogAction`. It returns the settled snapshot; skip redundant `browser_observe`.
+1. **`browser_open`:** Reuse `tabId` or set `reuseTaskTab: true` with a task. Use inline `steps` and skip redundant `browser_observe`.
 2. **Batch resilient steps in one `act`/`browser_act` call:**
    - Target with `match: {role, title, value, text, exact, index}` (`@eN`/`@bN` stay stable; `match` resolves live).
    - `optional: true` skips absent modals (`skipped: true`) without failing the batch.

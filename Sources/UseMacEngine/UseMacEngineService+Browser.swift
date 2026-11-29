@@ -219,6 +219,7 @@ extension UseMacEngineService {
             wireOpenParams.emulation = nil
         }
 
+        wireOpenParams.taskId = request.namedTaskId
         let bridgeResp = await openBrowserTab(wireOpenParams, taskId: request.namedTaskId ?? TaskActivityContext.taskId,
                                               recordOwnership: recordOwnership)
         let resolvedProfile = bridgeResp.profileName ?? params.profile ?? "Browser"
@@ -1342,10 +1343,23 @@ extension UseMacEngineService {
         let createdFallback = params.tabId == nil && (params.newTab != false || params.newWindow == true)
         taskTabs.beginBrowserOpen()
         defer { taskTabs.endBrowserOpen() }
-        let response = await chromeBridge.open(params)
+        let reuseTask = params.reuseTaskTab == true && params.tabId == nil && params.newTab == nil
+            && params.newWindow != true && params.emulation == nil ? params.taskId : nil
+        let reuseTarget: (sessionId: String, tab: TaskTabRegistry.WorkTab)? = reuseTask.flatMap { id in
+            guard let session = chromeBridge.handoffSession(profileQuery: params.profile),
+                  let tab = taskTabs.workTab(for: id, profileKey: session.instanceId),
+                  TargetRulesStore.shared.rules.effectiveSitePolicy(url: tab.url) == .allow,
+                  targetReservations.activeReservations.isEmpty else { return nil }
+            return (session.id, tab)
+        }
+        let response = await chromeBridge.open(params, workTab: reuseTarget?.tab, targetSessionId: reuseTarget?.sessionId)
         let didCreateTab = response.createdTab ?? (response.ok && createdFallback)
         if recordOwnership, didCreateTab, let tabId = response.tabId {
             taskTabs.recordOpenedTab(tabId, taskId: taskId, profile: response.ownershipKey ?? response.profileName ?? params.profile)
+        }
+        if recordOwnership, response.ok, let reuseTask, let tabId = response.tabId,
+           let profileKey = response.ownershipKey, let url = response.url, !url.isEmpty {
+            taskTabs.recordWorkTab(.init(tabId: tabId, url: url), taskId: reuseTask, profileKey: profileKey)
         }
         return response
     }

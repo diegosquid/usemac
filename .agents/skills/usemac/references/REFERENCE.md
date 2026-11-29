@@ -67,6 +67,7 @@ CLI JSON (`"$USEMAC" --json browser extract downloads`) returns the result objec
 
 - Pass `"taskStart": {"summary": "...", "agent": "..."}` on your first request to start a task without a separate RPC turn; pass `"taskComplete": {"taskId": "...", "summary": "..."}` on your final request to finish cleanly.
 - Carry `taskId` at the top level of every intermediate request: tab-scoped browser calls without `tabId` route to your task's own last tab, `task_complete` closes only your task's tabs, and windows/tabs your task acts in are leased until completion (or 30 idle minutes). Another task's action on a leased target fails immediately with `TARGET_BUSY` unless `waitForLeaseMs` (`0`–`30000`, CLI `--wait-for-lease <ms>`) is set to wait in a FIFO queue; reads never block, and Kill Switch or Paused cancels any lease wait immediately with `POLICY_BLOCKED`.
+- For sequential navigation, use `tabId` or `reuseTaskTab: true` with a running task (CLI `--reuse-task-tab`). Reuse is scoped to a verified work tab for that task and browser profile. If the tab is unavailable, UseMac opens a replacement. Use `closeAfter: true` for read-only batches and `keepTabIds` for pages the user needs.
 
 ### Ask Mode & Per-App / Per-Site Policies
 

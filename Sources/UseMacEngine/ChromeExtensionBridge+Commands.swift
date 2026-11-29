@@ -106,6 +106,10 @@ extension ChromeExtensionBridge {
     }
 
     public func open(_ params: BrowserOpenParams) async -> BridgeResponse {
+        await open(params, workTab: nil, targetSessionId: nil)
+    }
+
+    func open(_ params: BrowserOpenParams, workTab: TaskTabRegistry.WorkTab?, targetSessionId: String?) async -> BridgeResponse {
         if let refusal = invalidWirePayload(steps: params.steps ?? [], emulation: params.emulation, profile: params.profile) { return refusal }
         let url = params.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let openIsMutating = (params.steps?.contains(where: Self.isMutatingStep) == true)
@@ -144,8 +148,9 @@ extension ChromeExtensionBridge {
             sendCancelOnTimeout: hasInlineSteps,
             cancelTabId: params.tabId,
             cancelByRequestId: params.tabId == nil,
+            targetSessionId: targetSessionId,
             requiredCapability: params.emulation == nil ? nil : "emulation",
-            checksReservation: params.tabId != nil || (params.newTab == false && params.newWindow != true),
+            checksReservation: workTab != nil || params.tabId != nil || (params.newTab == false && params.newWindow != true),
             tracksPreview: !url.isEmpty
         ) { requestId in
             OpenWireCommand(
@@ -153,6 +158,7 @@ extension ChromeExtensionBridge {
                 url: params.url,
                 tabId: params.tabId,
                 newTab: params.newTab ?? (params.tabId == nil),
+                workTab: workTab,
                 stream: params.stream ?? true,
                 activate: params.activate,
                 newWindow: params.newWindow,
@@ -256,7 +262,36 @@ extension ChromeExtensionBridge {
     /// older ones ignore it and go by `keepTabIds`.
     public func closeOwnedTabs(profile: String?, keepTabIds: [Int], closeTabIds: [Int]? = nil) async -> BridgeResponse {
         await sendCommand(profileQuery: profile) { requestId in
-            CloseOwnedTabsWireCommand(id: requestId, keepTabIds: keepTabIds, closeTabIds: closeTabIds)
+            CloseOwnedTabsWireCommand(id: requestId, keepTabIds: keepTabIds, closeTabIds: closeTabIds, releaseTabIds: nil)
+        }
+    }
+
+    func canQueueTaskTabCleanup(profileKey: String) -> Bool {
+        lock.withLock {
+            if let session = readySessionsLocked().first(where: { $0.ownershipKey == profileKey }) {
+                return session.instanceId != nil && session.capabilities.contains("scoped_tab_cleanup")
+            }
+            // Current extensions persist a random, 32-digit hexadecimal profile identity.
+            return profileKey.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil
+        }
+    }
+
+    func scopedTabCleanupSession(profileKey: String) -> String? {
+        lock.withLock {
+            readySessionsLocked().first {
+                $0.instanceId == profileKey && $0.capabilities.contains("scoped_tab_cleanup")
+            }?.id
+        }
+    }
+
+    func cleanUpTaskTabs(
+        sessionId: String, tabIds: [Int], protectedTabIds: [Int], releaseTabIds: [Int]
+    ) async -> BridgeResponse {
+        await sendCommand(profileQuery: nil, targetSessionId: sessionId, requiredCapability: "scoped_tab_cleanup") { requestId in
+            CloseOwnedTabsWireCommand(
+                id: requestId, keepTabIds: protectedTabIds, closeTabIds: tabIds,
+                releaseTabIds: releaseTabIds.isEmpty ? nil : releaseTabIds
+            )
         }
     }
 

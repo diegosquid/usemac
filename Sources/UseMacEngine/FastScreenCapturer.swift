@@ -6,6 +6,7 @@ import ScreenCaptureKit
 
 public final class FastScreenCapturer: @unchecked Sendable {
     public enum CaptureError: Error, LocalizedError {
+        case permissionRequired
         case noDisplayAvailable
         case jpegEncodingFailed
         case noCapturableWindow(appName: String)
@@ -13,6 +14,8 @@ public final class FastScreenCapturer: @unchecked Sendable {
 
         public var errorDescription: String? {
             switch self {
+            case .permissionRequired:
+                return "Screen Recording permission is required. Enable it for this copy of UseMac in System Settings."
             case .noDisplayAvailable:
                 return "No shareable display found for screen capture"
             case .jpegEncodingFailed:
@@ -242,6 +245,7 @@ public final class FastScreenCapturer: @unchecked Sendable {
         if !allowDisplayFallback && targetApp == nil {
             throw CaptureError.noCapturableWindow(appName: requestedAppName ?? "the target app")
         }
+        guard CGPreflightScreenCaptureAccess() else { throw CaptureError.permissionRequired }
         let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let rules = TargetRulesStore.shared.rules
 

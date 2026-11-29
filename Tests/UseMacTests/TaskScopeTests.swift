@@ -257,7 +257,7 @@ final class TaskScopeTests: XCTestCase {
         }
     }
 
-    private func withEngine(_ body: (UseMacEngineService, Wire, URLSessionWebSocketTask) async throws -> Void) async throws {
+    private func withEngine(scopedCleanup: Bool = false, _ body: (UseMacEngineService, Wire, URLSessionWebSocketTask) async throws -> Void) async throws {
         let keyDir = makeTemporaryBridgeKeyDirectory()
         defer { try? FileManager.default.removeItem(at: keyDir) }
         let service = UseMacEngineService(
@@ -270,7 +270,11 @@ final class TaskScopeTests: XCTestCase {
         defer { service.chromeBridge.stop() }
         let port = await waitForListeningPort(of: service.chromeBridge)
         let key = try XCTUnwrap(service.bridgePairingKeyText().flatMap(BridgeKey.init(text:)))
-        let ws = try await connectAuthenticatedMockExtension(port: port, key: key, profileName: "Scope", tabCount: 1)
+        let ws = try await connectAuthenticatedMockExtension(
+            port: port, key: key, profileName: "Scope", tabCount: 1,
+            instanceId: scopedCleanup ? "abcdef0123456789abcdef0123456789" : nil,
+            capabilities: scopedCleanup ? ["scoped_tab_cleanup"] : nil
+        )
         defer { ws.cancel(with: .goingAway, reason: nil) }
         let ready = await waitForBridgeCondition { service.chromeBridge.connectedProfiles().first?.profileName == "Scope" }
         XCTAssertTrue(ready)
@@ -290,7 +294,9 @@ final class TaskScopeTests: XCTestCase {
                 } else {
                     switch command {
                     case "open":
-                        resp["tabId"] = tabId ?? wire.openTab()
+                        let workTab = obj["workTab"] as? [String: Any]
+                        resp["tabId"] = tabId ?? (workTab?["tabId"] as? Int) ?? wire.openTab()
+                        if workTab != nil { resp["createdTab"] = false }
                         resp["url"] = obj["url"] as? String ?? ""
                         resp["title"] = "Page"
                     case "extract":
@@ -431,6 +437,45 @@ final class TaskScopeTests: XCTestCase {
             let cleanup = try XCTUnwrap(wire.requests("close_owned_tabs").first)
             XCTAssertEqual(cleanup["closeTabIds"] as? [Int], [tabA], "the new extension closes only A's tabs")
             XCTAssertEqual(cleanup["keepTabIds"] as? [Int], [tabB], "built when the cleanup runs, for older extensions")
+        }
+    }
+
+    func testScopedCleanupKeepsDeliveredTabsAndReclaimsAbandonedTabs() async throws {
+        try await withEngine(scopedCleanup: true) { engine, wire, _ in
+            let task = try await startTask(engine)
+            let work = RPCRequest(
+                method: .browserOpen,
+                browserOpen: BrowserOpenParams(url: "https://example.test", reuseTaskTab: true),
+                taskId: task
+            )
+            let first = await engine.handle(work)
+            let delivered = try XCTUnwrap(first.browserTabId)
+            XCTAssertNil(wire.requests("open").last?["workTab"])
+            let reused = await engine.handle(work)
+            XCTAssertEqual(reused.browserTabId, delivered)
+            let workTab = try XCTUnwrap(wire.requests("open").last?["workTab"] as? [String: Any])
+            XCTAssertEqual(workTab["tabId"] as? Int, delivered)
+            let other = try await openTab(engine, task: task)
+            _ = await engine.handle(RPCRequest(
+                method: .taskComplete,
+                taskComplete: TaskCompleteParams(keepTabIds: [delivered]),
+                taskId: task
+            ))
+            let sent = await waitForBridgeCondition { !wire.requests("close_owned_tabs").isEmpty }
+            XCTAssertTrue(sent)
+            let cleanup = try XCTUnwrap(wire.requests("close_owned_tabs").first)
+            XCTAssertEqual(cleanup["closeTabIds"] as? [Int], [delivered, other].sorted())
+            XCTAssertEqual(cleanup["releaseTabIds"] as? [Int], [delivered])
+
+            let old = Date(timeIntervalSinceNow: -TaskTabRegistry.idleExpiry - 1)
+            let abandoned = engine.taskTabs.start(now: old)
+            engine.taskTabs.recordOpenedTab(400, taskId: abandoned, profile: "abcdef0123456789abcdef0123456789", now: old)
+            engine.taskTabs.recordOpenedTab(401, taskId: abandoned, profile: "different-profile", now: old)
+            _ = await waitForBridgeCondition {
+                engine.taskTabs.pendingTabCleanupByProfile()["abcdef0123456789abcdef0123456789"]?.releaseTabIds.isEmpty != false
+            }
+            await engine.cleanUpPendingTaskTabs()
+            XCTAssertEqual(wire.requests("close_owned_tabs").last?["closeTabIds"] as? [Int], [400])
         }
     }
 

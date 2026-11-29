@@ -67,6 +67,8 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
     var ocrNodesByPid: [Int32: OCRSnapshotRecord] = [:]
     /// Delay before closing a completed task's owned Chrome tabs (1.8 s in production; overridable in tests).
     internal var ownedTabCleanupDelayNs: UInt64 = 1_800_000_000
+    var isCleaningUpTaskTabs = false
+    private var expiredTabCleanupTask: Task<Void, Never>?
     private static let capturePruneInterval: TimeInterval = 60
     private static let captureRetentionSeconds: TimeInterval = 1800
     private static let capturePruneQueue = DispatchQueue(label: "app.usemac.capture-prune", qos: .utility)
@@ -221,6 +223,16 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         self.chromeBridge.setOwnedTabIdsProvider { [taskTabs] key in
             taskTabs.ownedTabIds(forProfile: key)
         }
+        expiredTabCleanupTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                await self?.cleanUpPendingTaskTabs()
+            }
+        }
+    }
+
+    deinit {
+        expiredTabCleanupTask?.cancel()
     }
 
     /// Runs one request. `handle` (UseMacEngineService+Tasks.swift) ties it to its task first; this sets the
@@ -1520,7 +1532,11 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
                   case .browser(_, let tabId) = reservation.primaryKey else { return nil }
             return tabId
         }
-        chromeBridge.sendTabControlEnded(keepTabIds: Array(completion.protectedTabIds) + keptHandoffs)
+        let legacyCompletion = completion.taskId == nil
+            && (taskId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        if completion.taskId != nil || legacyCompletion {
+            chromeBridge.sendTabControlEnded(keepTabIds: Array(completion.protectedTabIds) + keptHandoffs)
+        }
         emitLiveActivity(LiveActivityItem(
             kind: .taskComplete,
             appName: targetName,
@@ -1536,9 +1552,14 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             taskAppPids: completion.ownAppPids.map { Array($0).sorted() },
             taskId: completion.taskId
         ))
-        if params.keepTabs != true, completion.taskId == nil || completion.ownTabIds?.isEmpty != true {
-            let ownTabs = completion.taskId != nil ? completion.ownTabIds.map { Array($0).sorted() } : nil
-            scheduleOwnedTabCleanup(profile: params.profile ?? fallbackProfile, keepTabIds: params.keepTabIds ?? [], closeTabIds: ownTabs)
+        let explicitKeep = Set(params.keepTabIds ?? [])
+        if completion.taskId != nil, let ownTabs = completion.ownTabIds {
+            if !ownTabs.isEmpty {
+                scheduleCompletedTaskTabCleanup(completion, keep: params.keepTabs == true ? ownTabs : explicitKeep,
+                                                fallbackProfile: params.profile ?? fallbackProfile)
+            }
+        } else if legacyCompletion, params.keepTabs != true {
+            scheduleOwnedTabCleanup(profile: params.profile ?? fallbackProfile, keepTabIds: Array(explicitKeep))
         }
         return completion
     }

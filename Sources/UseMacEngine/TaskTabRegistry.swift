@@ -15,6 +15,8 @@ public final class TaskTabRegistry: @unchecked Sendable {
     public static let idleExpiry: TimeInterval = 30 * 60
 
     struct RunningTask {
+        var workTabs: [String: WorkTab] = [:]
+        var inFlightRequests = 0
         var startedAt: Date
         var lastActivityAt: Date
         /// Tabs the task opened that are still open.
@@ -84,6 +86,7 @@ public final class TaskTabRegistry: @unchecked Sendable {
         public var summary: TaskSummary?
         /// Apps the finished task used. Like `ownTabIds`, nil means no running task and an empty set matches none.
         public var ownAppPids: Set<Int32>?
+        var tabProfiles: [Int: String] = [:]
 
         public init(
             taskId: String?,
@@ -110,7 +113,23 @@ public final class TaskTabRegistry: @unchecked Sendable {
         public var filledTabId: Int?
     }
 
+    private struct CleanupTab: Hashable {
+        let profileKey: String
+        let tabId: Int
+    }
+
     private var tasks: [String: RunningTask] = [:]
+    private struct CleanupEntry {
+        let readyAt: Date
+        let release: Bool
+    }
+
+    struct TabCleanup {
+        var closeTabIds: Set<Int> = []
+        var releaseTabIds: Set<Int> = []
+    }
+
+    private var pendingTabCleanup: [CleanupTab: CleanupEntry] = [:]
     private var pendingBrowserOpens = 0
     private var leaseWaiters: [LeaseWaiter] = []
     private let lock = NSLock()
@@ -147,6 +166,68 @@ public final class TaskTabRegistry: @unchecked Sendable {
             tasks[id]?.agent = agent
         }
         return id
+    }
+
+    struct WorkTab: Encodable, Sendable {
+        let tabId: Int
+        let url: String
+    }
+
+    func workTab(for taskId: String, profileKey: String) -> WorkTab? {
+        lock.withLock { tasks[taskId]?.workTabs[profileKey] }
+    }
+
+    func recordWorkTab(_ tab: WorkTab, taskId: String, profileKey: String) {
+        lock.withLock {
+            guard tasks[taskId]?.tabIds.contains(tab.tabId) == true else { return }
+            tasks[taskId]?.workTabs[profileKey] = tab
+        }
+    }
+
+    func beginRequest(taskId: String?) {
+        guard let taskId else { return }
+        lock.withLock { tasks[taskId]?.inFlightRequests += 1 }
+    }
+
+    func endRequest(taskId: String?, now: Date = Date()) {
+        guard let taskId else { return }
+        lock.withLock {
+            guard let count = tasks[taskId]?.inFlightRequests, count > 0 else { return }
+            tasks[taskId]?.inFlightRequests = count - 1
+            tasks[taskId]?.lastActivityAt = now
+        }
+    }
+
+    func queueTabCleanup(profileKey: String, tabIds: [Int], keep: Set<Int>, readyAt: Date) {
+        lock.withLock {
+            for tabId in tabIds {
+                let key = CleanupTab(profileKey: profileKey, tabId: tabId)
+                pendingTabCleanup[key] = CleanupEntry(readyAt: readyAt, release: keep.contains(tabId))
+            }
+        }
+    }
+
+    func pendingTabCleanupByProfile(now: Date = Date()) -> [String: TabCleanup] {
+        lock.lock()
+        let expiredTaskIds = expire(now: now)
+        defer { unlockAndClearExpiredPins(expiredTaskIds) }
+        pendingTabCleanup = pendingTabCleanup.filter { now.timeIntervalSince($0.value.readyAt) < Self.idleExpiry }
+        let protected = allTabsLocked()
+        return pendingTabCleanup.reduce(into: [:]) { result, entry in
+            let (tab, disposition) = entry
+            guard disposition.readyAt <= now, !protected.contains(tab.tabId) else { return }
+            if disposition.release {
+                result[tab.profileKey, default: TabCleanup()].releaseTabIds.insert(tab.tabId)
+            } else {
+                result[tab.profileKey, default: TabCleanup()].closeTabIds.insert(tab.tabId)
+            }
+        }
+    }
+
+    func forgetPendingCleanup(_ tabIds: Set<Int>, profileKey: String) {
+        lock.withLock {
+            for tabId in tabIds { pendingTabCleanup.removeValue(forKey: CleanupTab(profileKey: profileKey, tabId: tabId)) }
+        }
     }
 
     /// The name shown on the task's preview cards, if it has one.
@@ -425,12 +506,14 @@ public final class TaskTabRegistry: @unchecked Sendable {
                 tabsClosing: closing,
                 durationMs: max(0, Int((now.timeIntervalSince(task.startedAt) * 1000).rounded()))
             )
-            return Completion(
+            var completion = Completion(
                 taskId: finished, protectedTabIds: allTabsLocked(), ownTabIds: task.tabIds,
                 summary: summary, ownAppPids: task.appPids
             )
+            completion.tabProfiles = task.tabProfiles
+            return completion
         }
-        if tasks.isEmpty {
+        if tasks.isEmpty && Self.clean(taskId) == nil {
             return Completion(taskId: nil, protectedTabIds: [], ownTabIds: nil, summary: nil)
         }
         // A task is running but we cannot match the completion: close nothing it owns or mark its cards done.
@@ -444,6 +527,8 @@ public final class TaskTabRegistry: @unchecked Sendable {
             if tasks[key]?.tabIds.remove(tabId) != nil {
                 tasks[key]?.closedTabIds.append(tabId)
             }
+            let remainingWorkTabs = tasks[key]?.workTabs.filter { $0.value.tabId != tabId } ?? [:]
+            tasks[key]?.workTabs = remainingWorkTabs
             tasks[key]?.tabProfiles.removeValue(forKey: tabId)
             tasks[key]?.leasedTabIds.remove(tabId)
             tasks[key]?.recentTabs.removeAll { $0.tabId == tabId }
@@ -544,10 +629,17 @@ public final class TaskTabRegistry: @unchecked Sendable {
 
     private func expire(now: Date) -> [String] {
         let expired = tasks.compactMap { id, task in
-            now.timeIntervalSince(task.lastActivityAt) >= Self.idleExpiry ? id : nil
+            task.inFlightRequests == 0 && now.timeIntervalSince(task.lastActivityAt) >= Self.idleExpiry ? id : nil
         }
         for id in expired {
-            tasks.removeValue(forKey: id)
+            guard let task = tasks.removeValue(forKey: id) else { continue }
+            for tabId in task.tabIds {
+                guard let key = task.tabProfiles[tabId] else { continue }
+                let tab = CleanupTab(profileKey: key, tabId: tabId)
+                if pendingTabCleanup[tab] == nil {
+                    pendingTabCleanup[tab] = CleanupEntry(readyAt: now, release: false)
+                }
+            }
         }
         if !expired.isEmpty { signalLeaseWaiters() }
         return expired

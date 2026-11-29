@@ -81,6 +81,8 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
     public var profile: String?
     public var tabId: Int?
     public var newTab: Bool?
+    /// Reuse the temporary work tab for a running task, or create one when unavailable.
+    public var reuseTaskTab: Bool?
     public var stream: Bool?
     /// Make the tab the active tab of its window (does not bring Chrome to the front). With `tabId` and an
     /// empty `url`, only activates the tab. Native `observe`/`act` on Chrome only see each window's active tab.
@@ -106,6 +108,7 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
         profile: String? = nil,
         tabId: Int? = nil,
         newTab: Bool? = nil,
+        reuseTaskTab: Bool? = nil,
         stream: Bool? = nil,
         activate: Bool? = nil,
         newWindow: Bool? = nil,
@@ -123,6 +126,7 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
         self.profile = profile
         self.tabId = tabId
         self.newTab = newTab
+        self.reuseTaskTab = reuseTaskTab
         self.stream = stream
         self.activate = activate
         self.newWindow = newWindow

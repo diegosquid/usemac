@@ -89,7 +89,7 @@ async function sendHello(socket = state.ws) {
   sendWS({
     type: "hello",
     protocol: PROTOCOL_VERSION,
-    capabilities: ["console", "emulation", "recorder", "human_handoff", "tab_activity"],
+    capabilities: ["console", "emulation", "recorder", "human_handoff", "tab_activity", "scoped_tab_cleanup"],
     extensionVersion: EXTENSION_VERSION,
     extensionId: typeof chrome.runtime.id === "string" ? chrome.runtime.id : undefined,
     extensionInstanceId,

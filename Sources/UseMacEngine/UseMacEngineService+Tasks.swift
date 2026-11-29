@@ -40,6 +40,8 @@ extension UseMacEngineService {
 
             let scope = taskTabs.scope(workingRequest)
             let effectiveTaskId = scope.taskId ?? startedTaskId
+            taskTabs.beginRequest(taskId: effectiveTaskId)
+            defer { taskTabs.endRequest(taskId: effectiveTaskId) }
             let agent = taskStartAgent ?? taskTabs.agent(of: effectiveTaskId) ?? requestAgent
 
             var response = await AuditRequestContext.$request.withValue(workingRequest) {

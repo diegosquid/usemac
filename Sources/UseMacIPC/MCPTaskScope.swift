@@ -33,6 +33,10 @@ final class MCPTaskScope: @unchecked Sendable {
         return id
     }
 
+    func trackedTaskIds() -> [String] {
+        lock.withLock { openTasks.keys.sorted() }
+    }
+
     /// Stamps the client name on every request and its task on requests that don't name or open one.
     func stamp(_ request: inout RPCRequest, explicitTaskId: String?, now: Date = Date()) {
         if request.agent == nil { request.agent = clientName }
