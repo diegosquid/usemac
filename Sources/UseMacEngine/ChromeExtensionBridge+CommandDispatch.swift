@@ -63,6 +63,7 @@ extension ChromeExtensionBridge {
         consoleExtract: Bool = false,
         recorderCommand: String? = nil,
         recorderId: String? = nil,
+        tracksPreview: Bool = false,
         buildCommand: (String) -> Command
     ) async -> BridgeResponse {
         let requestId = UUID().uuidString
@@ -152,10 +153,13 @@ extension ChromeExtensionBridge {
                 checksReservation: checksReservation,
                 operationId: operationId,
                 tabId: cancelTabId,
+                taskId: TaskActivityContext.taskId,
+                agentName: TaskActivityContext.agentName,
                 consoleExtract: consoleExtract,
                 sendsCancel: sendCancelOnTimeout,
                 recorderCommand: recorderCommand,
-                recorderId: recorderId
+                recorderId: recorderId,
+                tracksPreview: tracksPreview
             )
             // Queue the command before releasing the pending-request lock, so a racing cancellation cannot
             // reach the socket before the request it cancels.
@@ -174,6 +178,7 @@ extension ChromeExtensionBridge {
     ) {
         lock.lock()
         let entry = pendingRequests.removeValue(forKey: requestId)
+        let previewHandler = entry == nil ? nil : endPreviewRequestLocked(requestId, sessionId: sessionId)
         let cancelConnection: NWConnection?
         if entry != nil && sendCancel, let session = sessions[sessionId], session.isReady {
             cancelConnection = session.connection
@@ -183,6 +188,7 @@ extension ChromeExtensionBridge {
         lock.unlock()
 
         guard let entry else { return }
+        previewHandler?()
         if let cancelConnection {
             sendEncodable(
                 CancelWireMessage(tabId: cancelTabId, requestId: cancelByRequestId ? requestId : nil),
@@ -209,8 +215,10 @@ extension ChromeExtensionBridge {
             lock.unlock()
             return
         }
+        let previewHandler = endPreviewRequestLocked(id, sessionId: sessionId)
         lock.unlock()
 
+        previewHandler?()
         entry.timeoutTask.cancel()
         entry.continuation.resume(returning: response)
     }

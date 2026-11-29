@@ -31,8 +31,18 @@ extension ChromeExtensionBridge {
     }
 
     public func stopStream(profileQuery: String? = nil, tabId: Int? = nil) {
+        stopStream(profileQuery: profileQuery, tabId: tabId, targetSessionId: nil)
+    }
+
+    func stopStream(profileQuery: String? = nil, tabId: Int?, targetSessionId: String?) {
         lock.lock()
-        guard let session = resolveSessionLocked(profileQuery: profileQuery) else {
+        let target: ExtensionSession?
+        if let targetSessionId {
+            target = sessions[targetSessionId]
+        } else {
+            target = resolveSessionLocked(profileQuery: profileQuery)
+        }
+        guard let session = target, session.isReady else {
             lock.unlock()
             return
         }
@@ -50,8 +60,13 @@ extension ChromeExtensionBridge {
         let snapshot = readySessionsLocked().map(\.status)
         let profilesHandler = _onProfilesChanged
         let stoppedHandler = _onBrowserStreamStopped
+        let hadPreview = tabId.map { session.previewActivities.removeValue(forKey: $0) != nil }
+            ?? !session.previewActivities.isEmpty
+        if tabId == nil { session.previewActivities.removeAll() }
+        let previewHandler = hadPreview ? _onBrowserPreviewChanged : nil
         lock.unlock()
 
+        previewHandler?()
         sendEncodable(StopStreamWireCommand(id: UUID().uuidString, tabId: tabId), on: connection)
         if changed {
             profilesHandler?(snapshot)
@@ -65,6 +80,20 @@ extension ChromeExtensionBridge {
             FocusTabWireCommand(id: requestId, tabId: tabId)
         }
         return resp.ok
+    }
+
+    public func focusPreviewTab(_ operation: BrowserPreviewOperation) async -> String? {
+        let bundleId: String? = lock.withLock {
+            guard let session = sessions[operation.connectionId], session.isReady,
+                  previewOperationLocked(session: session, tabId: operation.tabId, requestId: operation.requestId) == operation
+            else { return nil }
+            return session.browser.bundleId
+        }
+        guard let bundleId else { return nil }
+        let response = await sendCommand(profileQuery: nil, targetSessionId: operation.connectionId) {
+            FocusTabWireCommand(id: $0, tabId: operation.tabId)
+        }
+        return response.ok ? bundleId : nil
     }
 
     static func isMutatingStep(_ step: ActionStep) -> Bool {
@@ -116,7 +145,8 @@ extension ChromeExtensionBridge {
             cancelTabId: params.tabId,
             cancelByRequestId: params.tabId == nil,
             requiredCapability: params.emulation == nil ? nil : "emulation",
-            checksReservation: params.tabId != nil || (params.newTab == false && params.newWindow != true)
+            checksReservation: params.tabId != nil || (params.newTab == false && params.newWindow != true),
+            tracksPreview: !url.isEmpty
         ) { requestId in
             OpenWireCommand(
                 id: requestId,
@@ -249,7 +279,7 @@ extension ChromeExtensionBridge {
         if let blocked = await targetRulesPreflight(profile: params.profile, tabId: params.tabId) {
             return blocked
         }
-        return await sendCommand(profileQuery: params.profile, cancelTabId: params.tabId, checksReservation: true) { requestId in
+        return await sendCommand(profileQuery: params.profile, cancelTabId: params.tabId, checksReservation: true, tracksPreview: true) { requestId in
             ObserveWireCommand(
                 id: requestId,
                 tabId: params.tabId,
@@ -277,7 +307,7 @@ extension ChromeExtensionBridge {
         return await sendCommand(
             profileQuery: params.profile, timeoutSeconds: timeoutSec, cancelTabId: tabId,
             requiredCapability: mode == "console" ? "console" : nil,
-            checksReservation: !params.isDownloads, consoleExtract: mode == "console"
+            checksReservation: !params.isDownloads, consoleExtract: mode == "console", tracksPreview: !params.isDownloads
         ) { requestId in
             ExtractWireCommand(
                 id: requestId,
@@ -299,7 +329,7 @@ extension ChromeExtensionBridge {
         if let blocked = await targetRulesPreflight(profile: params.profile, tabId: params.tabId) {
             return blocked
         }
-        return await sendCommand(profileQuery: params.profile, timeoutSeconds: 20, cancelTabId: params.tabId, checksReservation: true) { requestId in
+        return await sendCommand(profileQuery: params.profile, timeoutSeconds: 20, cancelTabId: params.tabId, checksReservation: true, tracksPreview: true) { requestId in
             ScreenshotWireCommand(
                 id: requestId,
                 tabId: params.tabId,
@@ -337,7 +367,8 @@ extension ChromeExtensionBridge {
             sendCancelOnTimeout: true,
             cancelTabId: params.tabId,
             requiredCapability: params.emulation == nil ? nil : "emulation",
-            checksReservation: true
+            checksReservation: true,
+            tracksPreview: true
         ) { requestId in
             ActWireCommand(
                 id: requestId,

@@ -11,6 +11,7 @@ const { createFakePages, FakeDocument, PILL_RECT } = require("./support/fake-pag
 const VISIBLE = 31;
 const HIDDEN = 32;
 const JPEG = "/9j/4AAQSkZJRgABAQ==";
+const IDLE_TEXT = "Waiting for the next action";
 const ACTIVE_TEXT = "UseMac is controlling this tab";
 const USER_PAUSED_TEXT = "You're using this tab, agent paused";
 
@@ -87,7 +88,7 @@ test("a controlled tab the user sees gets the border and the pill, in a closed s
   assert.match(style, /pointer-events: none !important/);
   assert.equal(host.getAttribute("popover"), "manual");
   assert.equal(host.popoverOpen, true, "in the top layer");
-  assert.equal(page.text, ACTIVE_TEXT);
+  assert.equal(page.text, IDLE_TEXT);
   const stop = page.part("stop");
   assert.equal(stop.textContent, "Stop");
   assert.equal(stop.hasAttribute("hidden"), false);
@@ -144,7 +145,7 @@ test("a navigation draws it again into the new document", async (t) => {
   pages.navigate(VISIBLE);
   assert.notEqual(page.document, firstDocument);
   await waitFor(() => page.shown, "the indicator in the new document");
-  assert.equal(page.text, ACTIVE_TEXT);
+  assert.equal(page.text, IDLE_TEXT);
   const worlds = sb.callsTo("debugger.sendCommand").filter((c) => c.args[0] === VISIBLE && c.args[1] === "Page.createIsolatedWorld");
   assert.equal(worlds.length, 2, "one isolated world per document");
 });
@@ -212,25 +213,27 @@ test("Pause shows Stopped, then the indicator goes away and comes back with the 
 
   await waitFor(() => page.host === null, "the indicator to go away", 1500);
   await observe(sb, VISIBLE);
-  await waitFor(() => page.shown && page.text === ACTIVE_TEXT, "the indicator for the resumed agent");
+  await waitFor(() => page.shown && page.text === IDLE_TEXT, "the indicator after the command");
 });
 
-test("the pill shows the current step and drops it shortly after the last one", async (t) => {
-  const { sb, pages } = withSandbox(t, { timing: { stepLingerMs: 300 } });
+test("cursor events leave the pill on its current operation status", async (t) => {
+  const { sb, pages } = withSandbox(t);
   await observe(sb, VISIBLE);
   const page = pages.page(VISIBLE);
-  await waitFor(() => page.shown, "the indicator to show");
-
+  await waitFor(() => page.shown && page.text === IDLE_TEXT, "the idle indicator");
+  const waitForStep = holdActWaitStep(sb);
+  const pending = command(sb, {
+    command: "act", tabId: VISIBLE, returnObservation: false, steps: [{ action: "wait", ms: 1 }]
+  });
+  await waitForStep();
+  await waitFor(() => page.text === ACTIVE_TEXT, "the active indicator");
   sb.call("emitCursor", VISIBLE, 100, 300, "click", "Clicking Save");
-  await waitFor(() => page.text === `${ACTIVE_TEXT} · Clicking Save`, "the step in the pill");
-  await waitFor(() => page.text === ACTIVE_TEXT, "the step to clear", 1500);
-
-  // A real act step labels the pill too.
-  await command(sb, { command: "act", tabId: VISIBLE, returnObservation: false, steps: [{ action: "click", x: 100, y: 300 }] });
-  assert.ok(
-    page.calls.some((c) => c?.op === "render" && c.step === "Clicking"),
-    `a render with the step (got ${JSON.stringify(page.calls.map((c) => c?.step))})`
-  );
+  await sleep(20);
+  assert.equal(page.text, ACTIVE_TEXT);
+  assert.ok(sb.sent.some((message) => message.type === "cursor" && message.phase === "click"));
+  sb.eval("releaseActWaitStep()");
+  await pending;
+  await waitFor(() => page.text === IDLE_TEXT, "the operation to end");
 });
 
 test("Stop reports stop_requested for a trusted click only", async (t) => {
@@ -283,9 +286,8 @@ test("agent screenshots never show it: it is hidden while observe, act and scree
   await observe(sb, VISIBLE, { includeScreenshot: true });
   await command(sb, { command: "act", tabId: VISIBLE, returnObservation: false, includeScreenshot: true, steps: [{ action: "wait", ms: 10 }] });
 
-  // The act's own preview frame (captureAndEmitFrame) is for the user and may show it; the three agent captures may not.
   const agentCaptures = page.calls.filter((c) => c?.op === "capture" && c.hidden === true).length;
-  assert.equal(agentCaptures, 3, "each agent capture hid the indicator first");
+  assert.ok(agentCaptures >= 3, "each agent capture hid the indicator first");
   assert.ok(shownAtCapture.filter((shown) => shown === false).length >= 3, JSON.stringify(shownAtCapture));
   await waitFor(() => page.shown, "the indicator to come back after the captures");
 });
@@ -301,6 +303,33 @@ test("frames that show the indicator are flagged, so the app's vision does not r
   const frames = sb.sent.filter((f) => f.type === "frame");
   assert.equal(frames.filter((f) => f.tabId === VISIBLE).at(-1).indicator, true);
   assert.equal("indicator" in frames.filter((f) => f.tabId === HIDDEN).at(-1), false);
+});
+
+test("the live preview captures clean pixels and ignores repaints from restoring the browser indicator", async (t) => {
+  const { sb, pages } = withSandbox(t, {
+    fallback(tabId, method, _params, fakePages) {
+      if (method === "Page.captureScreenshot") return { data: fakePages.page(tabId).shown ? "painted" : "clean" };
+    }
+  });
+  await observe(sb, VISIBLE);
+  const page = pages.page(VISIBLE);
+  await waitFor(() => page.shown && sb.eval("!state.tabSessions.get(31).captureInFlight"), "the indicator to show");
+  const requestId = "preview-test";
+  await sb.call("startTabActivity", VISIBLE, requestId);
+  const preview = () => sb.sent.filter((frame) => frame.type === "frame" && frame.requestId === requestId);
+  await waitFor(() => preview().length === 1 && page.shown, "a clean start frame and restored indicator");
+  assert.equal(preview()[0].jpegBase64, "clean");
+  assert.equal(preview()[0].indicator, false);
+
+  const cast = (sessionId, timestamp) => sb.debuggerEvent(VISIBLE, "Page.screencastFrame", {
+    data: "painted", sessionId, metadata: { timestamp: timestamp / 1000 }
+  });
+  cast(1, Date.now());
+  assert.equal(sb.eval("state.tabSessions.get(31).previewDebounceTimer"), null, "our own repaint schedules nothing");
+  await waitFor(() => sb.eval("Date.now() > state.tabSessions.get(31).ignorePreviewRepaintsUntil"), "the repaint window to end");
+  cast(2, Date.now());
+  await waitFor(() => preview().length === 2 && page.shown, "a clean refresh from a page repaint");
+  assert.ok(preview().every((frame) => frame.jpegBase64 === "clean" && frame.indicator === false));
 });
 
 test("the agent's own pointer passes through the pill to the page", async (t) => {
@@ -362,7 +391,7 @@ test("without renewals the page script hides itself (lease)", async (t) => {
   await waitFor(() => page.host === null, "the page script to remove it", 2500);
 });
 
-test("trusted input outside the pill pauses the agent and shows Resume next to Stop", async (t) => {
+test("idle input arms the guard and Resume appears only when the next action is blocked", async (t) => {
   const { sb, pages } = withSandbox(t);
   await observe(sb, VISIBLE);
   const page = pages.page(VISIBLE);
@@ -374,6 +403,14 @@ test("trusted input outside the pill pauses the agent and shows Resume next to S
   assert.equal(indicator(sb, VISIBLE).userPaused, false);
 
   page.document.body.dispatch("keydown");
+  assert.equal(indicator(sb, VISIBLE).userPaused, true);
+  assert.equal(page.text, IDLE_TEXT);
+  assert.equal(resume.hasAttribute("hidden"), true);
+  const firstMessage = sb.sent.length;
+  const pending = command(sb, {
+    command: "act", tabId: VISIBLE, returnObservation: false,
+    steps: [{ action: "click", x: 100, y: 300 }]
+  });
   await waitFor(() => page.text === USER_PAUSED_TEXT, "user paused pill");
   assert.match(page.part("frame").className, /user_paused/);
   assert.equal(resume.textContent, "Resume");
@@ -384,8 +421,12 @@ test("trusted input outside the pill pauses the agent and shows Resume next to S
   assert.equal(indicator(sb, VISIBLE).userPaused, true);
 
   resume.dispatch("click");
-  await waitFor(() => page.text === ACTIVE_TEXT, "active pill");
+  await pending;
+  await waitFor(() => page.text === IDLE_TEXT, "the pill after resuming");
   assert.equal(resume.hasAttribute("hidden"), true);
+  const activity = sb.sent.slice(firstMessage).filter(({ type }) => type === "tab_activity");
+  assert.deepEqual(Array.from(activity, ({ state }) => state), ["started", "blocked", "resumed", "ended"]);
+  assert.equal(new Set(activity.map(({ requestId }) => requestId)).size, 1);
   await sb.deliver({ type: "tab_control", state: "ended" });
   await waitFor(() => page.host === null, "pill removal");
   for (const type of ["pointerdown", "mousedown", "keydown", "input"]) {
@@ -455,7 +496,8 @@ test("trusted DOM events from CDP input and its grace window do not pause the ag
   assert.equal(indicator(sb, VISIBLE).userPaused, false, "a delayed binding event was also suppressed");
   await waitFor(() => Date.now() >= suppressKeyboardUntil, "input grace to expire");
   page.document.body.dispatch("input");
-  await waitFor(() => page.text === USER_PAUSED_TEXT, "user input works after grace");
+  assert.equal(indicator(sb, VISIBLE).userPaused, true, "input guard still works after grace");
+  assert.equal(page.part("resume").hasAttribute("hidden"), true, "idle safety must not show a blocked operation");
 });
 
 test("WebSocket teardown cancels paused batches before a late Resume", async (t) => {
@@ -476,14 +518,13 @@ test("WebSocket teardown cancels paused batches before a late Resume", async (t)
       const page = pages.page(VISIBLE);
       await waitFor(() => page.shown, "the indicator to show");
       page.document.body.dispatch("keydown");
-      await waitFor(() => page.text === USER_PAUSED_TEXT, "the paused indicator");
       const { token, contextId } = indicator(sb, VISIBLE);
       const start = () => sb.deliver({
         type: "request", command: "act", id: nextId(), tabId: VISIBLE, returnObservation: false,
         steps: [{ action: "click", x: 100, y: 300 }]
       });
       await start();
-      await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1, "act blocked");
+      await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && page.text === USER_PAUSED_TEXT, "act blocked");
       const waitingBatch = sb.eval(`state.tabQueues.get(${VISIBLE})`);
       await start();
       await waitFor(() => waitingBatch !== sb.eval(`state.tabQueues.get(${VISIBLE})`), "second batch queued");
@@ -528,14 +569,15 @@ test("hover over the pill does not suppress a human key or pointer event", async
   });
   receiveHover = () => page.document.body.dispatch("keydown");
   assert.equal((await hover()).actionResult.success, true);
-  await waitFor(() => page.text === USER_PAUSED_TEXT, "human key during hover pauses");
+  assert.equal(indicator(sb, VISIBLE).userPaused, true, "human key during hover arms the guard");
+  assert.equal(page.part("resume").hasAttribute("hidden"), true);
 
   sb.call("resumeTabIndicatorUserPause", VISIBLE);
-  await waitFor(() => page.text === ACTIVE_TEXT || page.text.startsWith(ACTIVE_TEXT + " ·"), "agent resumed");
   receiveHover = null;
   await hover();
   page.document.body.dispatch("pointerdown");
-  await waitFor(() => page.text === USER_PAUSED_TEXT, "human pointer after hover pauses");
+  assert.equal(indicator(sb, VISIBLE).userPaused, true, "human pointer after hover arms the guard");
+  assert.equal(page.part("resume").hasAttribute("hidden"), true);
 });
 
 test("fillForm pauses between fields after a human pointer event", async (t) => {
@@ -613,14 +655,13 @@ test("trusted input in same-origin iframes pauses the agent and listeners are re
   child.body.dispatch("keydown", { isTrusted: false });
   assert.equal(indicator(sb, VISIBLE).userPaused, false);
   child.body.dispatch("keydown");
-  await waitFor(() => page.text === USER_PAUSED_TEXT, "input in the iframe pauses the agent");
-  page.part("resume").dispatch("click");
-  await waitFor(() => page.text === ACTIVE_TEXT, "agent resumed");
+  assert.equal(indicator(sb, VISIBLE).userPaused, true, "input in the iframe arms the guard");
+  sb.call("resumeTabIndicatorUserPause", VISIBLE);
   const replacement = new FakeDocument();
   iframe.contentDocument = replacement;
   iframe.dispatch("load");
   replacement.body.dispatch("pointerdown");
-  await waitFor(() => page.text === USER_PAUSED_TEXT, "input in the new iframe document pauses the agent");
+  assert.equal(indicator(sb, VISIBLE).userPaused, true, "input in the new iframe document arms the guard");
 
   await sb.deliver({ type: "tab_control", state: "ended" });
   await waitFor(() => page.host === null, "the indicator to be removed");
@@ -637,10 +678,9 @@ test("browser_open waits for Resume before navigating an existing paused tab", a
   const page = pages.page(VISIBLE);
   await waitFor(() => page.shown, "the indicator to show");
   page.document.body.dispatch("keydown");
-  await waitFor(() => page.text === USER_PAUSED_TEXT, "the paused indicator");
   const url = "https://example.com/next";
   const pending = command(sb, { command: "open", tabId: VISIBLE, url, stream: false });
-  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1, "navigation blocked");
+  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && page.text === USER_PAUSED_TEXT, "navigation blocked");
   assert.equal(sb.callsTo("tabs.update").length, 0);
   page.part("resume").dispatch("click");
   const response = await pending;
@@ -689,12 +729,11 @@ test("Stop cancels a waiting browser_act without executing its blocked step", as
   const page = pages.page(VISIBLE);
   await waitFor(() => page.shown, "the indicator to show");
   page.document.body.dispatch("mousedown");
-  await waitFor(() => page.text === USER_PAUSED_TEXT, "user paused pill");
   const pending = sb.request({
     command: "act", id: nextId(), tabId: VISIBLE, returnObservation: false,
     steps: [{ action: "click", x: 100, y: 300 }]
   });
-  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1, "act blocked");
+  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && page.text === USER_PAUSED_TEXT, "act blocked");
   page.part("stop").dispatch("click");
   assert.deepEqual(stopRequests(sb), [{ type: "stop_requested", tabId: VISIBLE }]);
   const { response } = await pending;
@@ -739,7 +778,8 @@ test("ending control after user input also blocks the next step of a batch still
   });
   await waitForFirstStep();
   page.document.body.dispatch("keydown");
-  await waitFor(() => page.text === USER_PAUSED_TEXT, "user paused pill");
+  assert.equal(indicator(sb, VISIBLE).userPaused, true);
+  assert.equal(page.part("resume").hasAttribute("hidden"), true);
   assert.equal(indicator(sb, VISIBLE).userPausedWaiters.length, 0, "the current step is still running");
   await sb.deliver({ type: "tab_control", state: "ended" });
   sb.eval("releaseActWaitStep()");
@@ -818,7 +858,7 @@ test("private handoff shows the Your turn pill with Done and Cancel, ignores use
   assert.equal(sb.sent.filter((msg) => msg.type === "frame").length, frameCount);
 
   await sb.deliver({ type: "tab_control", state: "handoff_ended", tabId: VISIBLE });
-  await waitFor(() => page.text === ACTIVE_TEXT, "active pill");
+  await waitFor(() => page.text === IDLE_TEXT, "idle pill");
   holdCapture = false;
   releaseCapture();
   await inFlight;

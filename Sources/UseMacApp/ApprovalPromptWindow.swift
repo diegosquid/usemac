@@ -13,25 +13,7 @@ final class HUDPromptDock {
     private var active: Set<String> = []
     private var cancellables: Set<AnyCancellable> = []
     private let gap: CGFloat = 8
-    private var widthSinks: [String: (CGFloat) -> Void] = [:]
-    static let width: CGFloat = 316
-    /// Transparent margin around the floating human-action card, so its drawn shadow isn't clipped.
-    static let floatingShadowInset: CGFloat = 22
-    /// How much of the deck stays visible beside the floating card, so it reads as a layer on top of the deck.
-    static let deckPeek: CGFloat = 26
-
-    /// The floating card is a little wider than the deck it covers (the panel adds the shadow margin).
-    static func floatingWidth(forDeckWidth deckWidth: CGFloat?) -> CGFloat {
-        max(width, (deckWidth ?? 0) + 28) + 2 * floatingShadowInset
-    }
-
-    /// Lets a panel's view follow the width the dock gives it.
-    /// The sink returns true when the width changed; SwiftUI then measures the new height on the next pass.
-    func setWidthSink(id: String, _ sink: @escaping (CGFloat) -> Bool) {
-        widthSinks[id] = { [weak self] width in
-            if sink(width) { DispatchQueue.main.async { self?.layout() } }
-        }
-    }
+    static let width: CGFloat = 368
 
     init(appState: AppState, hud: ActivityHUDController) {
         self.appState = appState
@@ -67,51 +49,38 @@ final class HUDPromptDock {
     }
 
     private func layout() {
-        let hudFrame = appState.isHUDVisible && hud.isVisible && !appState.isHUDCollapsed ? hud.panelFrame : nil
-        var floating: (String, ApprovalPromptPanel, CGRect)?
-        if let hudFrame, active.contains("human_handoff"), let panel = panels["human_handoff"] {
-            floating = ("human_handoff", panel, floatingFrame(for: panel, over: hudFrame))
+        let visiblePanels = ["human_handoff", "approval"].compactMap { id in
+            active.contains(id) ? panels[id].map { (id, $0) } : nil
         }
-        let stack = ["human_handoff", "approval"].compactMap { id in
-            active.contains(id) && id != floating?.0 ? panels[id].map { (id, $0) } : nil
-        }
-        if stack.isEmpty && floating == nil { return }
+        guard !visiblePanels.isEmpty else { return }
 
-        let screen = hudFrame.flatMap { frame in
-            NSScreen.screens.first { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+        let previewFrame = hud.panelFrame
+        let screen = NSScreen.screens.first {
+            $0.frame.contains(CGPoint(x: previewFrame.midX, y: previewFrame.midY))
         } ?? NSScreen.main ?? NSScreen.screens.first
-        guard let visible = screen?.visibleFrame.insetBy(dx: 4, dy: 4) else { return }
+        guard let visible = screen?.visibleFrame.insetBy(dx: 14, dy: 14) else { return }
         let corner = appState.hudCorner
         let trailing = corner == .topTrailing || corner == .bottomTrailing
         let bottom = corner == .bottomLeading || corner == .bottomTrailing
-        let heights = stack.map { id, panel in
-            if id == "human_handoff" { widthSinks[id]?(Self.floatingWidth(forDeckWidth: nil)) }
+        let besidePreview = hud.isVisible && !appState.isHUDCollapsed && !active.contains("human_handoff")
+        let heights = visiblePanels.map { _, panel -> CGFloat in
             panel.contentView?.layoutSubtreeIfNeeded()
-            let fitting = ceil(panel.contentView?.fittingSize.height ?? 120)
-            return id == "human_handoff" ? max(44, fitting) : max(120, fitting)
+            return max(44, ceil(panel.contentView?.fittingSize.height ?? 180))
         }
-        let total = heights.reduce(0, +) + CGFloat(max(stack.count - 1, 0)) * gap
-        var layout: [(String, ApprovalPromptPanel, CGRect)] = []
-        // Docked panels sit beside the HUD; the floating card, when there is one, already covers part of it.
-        let anchor = floating.map { $0.2.insetBy(dx: Self.floatingShadowInset, dy: Self.floatingShadowInset) } ?? hudFrame
-        var edge: CGFloat = 0
-        if !stack.isEmpty {
-            let preferredY = bottom
-                ? (anchor.map { $0.maxY + gap } ?? visible.minY + 10)
-                : (anchor.map { $0.minY - gap } ?? visible.maxY - 10) - total
-            // Clamp the whole stack, not each panel: the gap survives display changes.
-            let y = min(max(preferredY, visible.minY), max(visible.minY, visible.maxY - total))
-            edge = bottom ? y : y + total
-            for ((id, panel), height) in zip(stack, heights) {
-                let width = id == "human_handoff" ? Self.floatingWidth(forDeckWidth: nil) : Self.width
-                let x = trailing ? (anchor?.maxX ?? visible.maxX - 10) - width : anchor?.minX ?? visible.minX + 10
-                let frame = CGRect(x: round(min(max(x, visible.minX), visible.maxX - width)),
-                                   y: round(bottom ? edge : edge - height), width: width, height: height)
-                edge += bottom ? height + gap : -(height + gap)
-                layout.append((id, panel, frame))
-            }
+        let total = heights.reduce(0, +) + CGFloat(visiblePanels.count - 1) * gap
+        let preferredY = bottom
+            ? (besidePreview ? previewFrame.maxY + gap : visible.minY)
+            : (besidePreview ? previewFrame.minY - gap : visible.maxY) - total
+        let y = min(max(preferredY, visible.minY), max(visible.minY, visible.maxY - total))
+        let x = trailing ? visible.maxX - Self.width : visible.minX
+        var edge = bottom ? y : y + total
+        let layout = zip(visiblePanels, heights).map { entry, height in
+            let (id, panel) = entry
+            let frame = CGRect(x: round(x), y: round(bottom ? edge : edge - height),
+                               width: Self.width, height: height)
+            edge += bottom ? height + gap : -(height + gap)
+            return (id, panel, frame)
         }
-        if let floating { layout.append(floating) }
 
         // Protect both the old and new areas until every window has moved.
         for (id, panel, frame) in layout {
@@ -125,25 +94,6 @@ final class HUDPromptDock {
         for (id, _, frame) in layout {
             appState.engine.setProtectedPromptFrame(Self.globalTopLeftRect(frame), id: id)
         }
-    }
-
-    /// The human-action card floats over the deck: centered on it, a little wider, leaving a strip of the deck
-    /// visible on the side that faces the middle of the screen.
-    private func floatingFrame(for panel: ApprovalPromptPanel, over deck: CGRect) -> CGRect {
-        let width = Self.floatingWidth(forDeckWidth: deck.width)
-        widthSinks["human_handoff"]?(width)
-        panel.contentView?.layoutSubtreeIfNeeded()
-        let height = max(44 + 2 * Self.floatingShadowInset, ceil(panel.contentView?.fittingSize.height ?? 200))
-        let inset = Self.floatingShadowInset
-        let screen = NSScreen.screens.first { $0.frame.contains(CGPoint(x: deck.midX, y: deck.midY)) } ?? NSScreen.main
-        let visible = (screen?.visibleFrame ?? deck).insetBy(dx: 4 - inset, dy: 4 - inset)
-        let bottomCorner = appState.hudCorner == .bottomLeading || appState.hudCorner == .bottomTrailing
-        // Cocoa coordinates: y grows upward. Near the bottom the card rises from the deck; near the top it hangs.
-        let cardMinY = bottomCorner ? deck.minY + Self.deckPeek : deck.maxY - Self.deckPeek - (height - 2 * inset)
-        var frame = CGRect(x: deck.midX - width / 2, y: cardMinY - inset, width: width, height: height)
-        frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - width)
-        frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - height)
-        return frame.integral
     }
 
     /// Cocoa screen coordinates (bottom-left origin) to global CGEvent coordinates.
@@ -208,8 +158,6 @@ final class HumanHandoffPromptController {
     init(appState: AppState, dock: HUDPromptDock) {
         panel.sharingType = .none
         panel.isPrivateHandoff = true
-        // The card draws its own rounded shadow into a transparent margin.
-        panel.hasShadow = false
         panel.contentView = NSHostingView(rootView: HumanHandoffPromptView(model: model, arming: panel.arming) {
             [weak appState] prompt, decision, click in
             Task { @MainActor in
@@ -222,11 +170,6 @@ final class HumanHandoffPromptController {
                 }
             }
         })
-        dock.setWidthSink(id: "human_handoff") { [weak model] width in
-            guard let model, model.width != width else { return false }
-            model.width = width
-            return true
-        }
         subscription = appState.$activeHumanHandoff.removeDuplicates().sink { [weak self] prompt in
             guard let self else { return }
             self.panel.rearm()
@@ -315,112 +258,151 @@ final class ApprovalPromptPanel: NSPanel {
     }
 }
 
+private struct InterventionPrompt<Details: View, Actions: View>: View {
+    let title: String
+    let context: String
+    let deadline: Date
+    let waitingBehind: Int
+    @ViewBuilder let details: Details
+    @ViewBuilder let actions: Actions
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(2)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    PromptDeadline(deadline: deadline)
+                }
+                if !context.isEmpty {
+                    Text(context)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .help(context)
+                }
+            }
+            details
+            actions
+            HStack(spacing: 5) {
+                Image(systemName: "lock").accessibilityHidden(true)
+                Text("Only you can respond")
+                Spacer(minLength: 0)
+                if waitingBehind > 0 { Text("+\(waitingBehind) waiting") }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(width: HUDPromptDock.width, alignment: .leading)
+        .promptSurface(colorScheme)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct PromptDeadline: View {
+    let deadline: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { timeline in
+            let seconds = max(0, Int(deadline.timeIntervalSince(timeline.date).rounded(.up)))
+            Text(String(format: "%02d:%02d", seconds / 60, seconds % 60))
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .fixedSize()
+                .accessibilityLabel("Time remaining")
+                .accessibilityValue("\(seconds) seconds")
+        }
+    }
+}
+
+private extension View {
+    func promptSurface(_ scheme: ColorScheme) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return background(UseMacTheme.surface(scheme), in: shape)
+            .overlay(shape.strokeBorder(UseMacTheme.strongHairline(scheme)).allowsHitTesting(false))
+    }
+}
+
 private struct ApprovalPromptView: View {
     @ObservedObject var model: ApprovalPromptModel
-    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var arming: PromptClickArming
+    @Environment(\.colorScheme) private var colorScheme
     let onDecide: (String, ApprovalBroker.Decision, ApprovalInputCheck.BoundPhysicalClick) -> Void
 
     var body: some View {
         if let prompt = model.prompt {
-            TimelineView(.periodic(from: .now, by: 0.25)) { context in
-                card(prompt, now: context.date)
+            InterventionPrompt(
+                title: String(localized: "Allow this step?"), context: promptContext(prompt.target, prompt.agentName),
+                deadline: prompt.deadline, waitingBehind: prompt.waitingBehind
+            ) {
+                VStack(alignment: .leading, spacing: 9) {
+                    ViewThatFits(in: .vertical) {
+                        approvalSteps(prompt.steps).fixedSize(horizontal: false, vertical: true)
+                        ScrollView { approvalSteps(prompt.steps) }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: 108, alignment: .leading)
+                    if prompt.canAllowForTask {
+                        let kinds = ListFormatter.localizedString(byJoining: prompt.kinds
+                            .sorted { $0.rawValue < $1.rawValue }.map(grantLabel))
+                        Text("For this task: also allows \(kinds) here until the task ends.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            } actions: {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        button(String(localized: "Deny"), .deny, prompt: prompt)
+                        Spacer(minLength: 0)
+                        if prompt.canAllowForTask { button(String(localized: "Allow for this task"), .allowForTask, prompt: prompt) }
+                        button(String(localized: "Allow once"), .allowOnce, prompt: prompt, primary: true)
+                    }
+                    VStack(alignment: .trailing, spacing: 6) {
+                        if prompt.canAllowForTask { button(String(localized: "Allow for this task"), .allowForTask, prompt: prompt) }
+                        HStack(spacing: 6) {
+                            button(String(localized: "Deny"), .deny, prompt: prompt)
+                            button(String(localized: "Allow once"), .allowOnce, prompt: prompt, primary: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
-            .frame(width: HUDPromptDock.width)
-            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func card(_ prompt: ApprovalPrompt, now: Date) -> some View {
-        let remaining = max(0, Int(prompt.deadline.timeIntervalSince(now).rounded(.up)))
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(UseMacTheme.statusAmber)
-                    .frame(width: 6, height: 6)
-                Text("Allow this step?")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(Color.primary)
-                Spacer(minLength: 6)
-                Text("Denied in \(remaining) s")
-                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(remaining <= 10 ? UseMacTheme.statusAmber : Color.secondary)
+    private func approvalSteps(_ steps: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                Text(step)
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
-            if let agent = prompt.agentName?.trimmingCharacters(in: .whitespacesAndNewlines), !agent.isEmpty {
-                HStack(spacing: 4) {
-                    Image(systemName: "cpu")
-                        .font(.system(size: 9, weight: .semibold))
-                    Text(agent)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .lineLimit(1)
-                }
-                .foregroundStyle(Color.primary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
-                .background(UseMacTheme.codeBackground(colorScheme), in: Capsule())
-                .help(agent)
-            }
-
-            Text(prompt.target)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(Color.secondary)
-                .lineLimit(2)
-                .truncationMode(.middle)
-
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(Array(prompt.steps.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(3)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 7)
-            .background(UseMacTheme.codeBackground(colorScheme), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-
-            HStack(spacing: 6) {
-                button("Deny", decision: .deny, prompt: prompt, primary: false)
-                Spacer(minLength: 0)
-                if prompt.canAllowForTask {
-                    button("Allow for this task", decision: .allowForTask, prompt: prompt, primary: false)
-                }
-                button("Allow once", decision: .allowOnce, prompt: prompt, primary: true)
-            }
-
-            Text(footer(prompt))
-                .font(.system(size: 10.5))
-                .foregroundStyle(Color.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(12)
-        .background(UseMacTheme.shellBackground(colorScheme), in: shape)
-        .overlay(shape.strokeBorder(UseMacTheme.statusAmber.opacity(0.45), lineWidth: 1))
-        .padding(1)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(UseMacTheme.subtleFill(colorScheme), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private func footer(_ prompt: ApprovalPrompt) -> String {
-        var parts: [String] = []
-        if prompt.waitingBehind > 0 {
-            parts.append("\(prompt.waitingBehind) more waiting.")
+    private func grantLabel(_ kind: ApprovalKind) -> String {
+        switch kind {
+        case .shortcut: String(localized: "⌘/⌃ shortcuts")
+        case .upload: String(localized: "uploads")
+        case .script: String(localized: "page scripts")
+        case .targetRule: String(localized: "actions in this target")
         }
-        if prompt.canAllowForTask {
-            let kinds = prompt.kinds.sorted { $0.rawValue < $1.rawValue }.map(\.pluralNoun).joined(separator: " and ")
-            parts.append("For this task: also allows \(kinds) here until the task ends.")
-        }
-        parts.append("Click with your mouse or trackpad; agents can't answer this.")
-        return parts.joined(separator: " ")
     }
 
     private func button(
-        _ title: String,
-        decision: ApprovalBroker.Decision,
-        prompt: ApprovalPrompt,
-        primary: Bool
+        _ title: String, _ decision: ApprovalBroker.Decision, prompt: ApprovalPrompt, primary: Bool = false
     ) -> some View {
         PromptPhysicalButton(title: title, promptId: prompt.id, generation: 0,
                              buttonId: decision.rawValue, arming: arming, primary: primary) { click in
@@ -432,13 +414,8 @@ private struct ApprovalPromptView: View {
 @MainActor
 private final class HumanHandoffPromptModel: ObservableObject {
     @Published var prompt: HumanHandoffPrompt?
-    /// Set by `HUDPromptDock` so the card is a little wider than the deck it floats over.
-    @Published var width: CGFloat = HUDPromptDock.floatingWidth(forDeckWidth: nil)
 }
 
-/// The human-action card. It floats above the HUD deck as its own layer (see `HUDPromptDock`), carries the tag of
-/// the task that asked, and has one way forward: Open tab, which takes the user to the target. After that it
-/// shrinks to a pill with Done, which resumes by itself when the agent set a condition.
 private struct HumanHandoffPromptView: View {
     @ObservedObject var model: HumanHandoffPromptModel
     @ObservedObject var arming: PromptClickArming
@@ -447,159 +424,77 @@ private struct HumanHandoffPromptView: View {
 
     var body: some View {
         if let prompt = model.prompt {
-            TimelineView(.periodic(from: .now, by: 0.25)) { context in
-                Group {
-                    if prompt.userTookOver {
-                        pill(prompt, now: context.date)
-                    } else {
-                        card(prompt, now: context.date)
+            if prompt.userTookOver {
+                HStack(spacing: 8) {
+                    Text("You're on \(subject(prompt))")
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    PromptDeadline(deadline: prompt.deadline)
+                    button(String(localized: "Done"), .continue, prompt: prompt, primary: true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(width: HUDPromptDock.width)
+                .promptSurface(colorScheme)
+            } else {
+                InterventionPrompt(
+                    title: Self.promptTitle(prompt.title), context: promptContext(subject(prompt), prompt.agentName),
+                    deadline: prompt.deadline, waitingBehind: prompt.waitingBehind
+                ) {
+                    if !prompt.reason.isEmpty {
+                        ViewThatFits(in: .vertical) {
+                            reason(prompt.reason)
+                            ScrollView { reason(prompt.reason) }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: 108, alignment: .leading)
+                    }
+                } actions: {
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        button(String(localized: "Cancel"), .cancel, prompt: prompt)
+                        button(prompt.target.kind == .browser ? String(localized: "Open tab") : String(localized: "Open window"),
+                               .takeOver, prompt: prompt, primary: true)
                     }
                 }
-                // The window shadow follows the drawn shape; this margin keeps it from being clipped.
-                .padding(HUDPromptDock.floatingShadowInset)
             }
-            .frame(width: model.width)
+        }
+    }
+
+    private func reason(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13))
+            .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
-        }
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func card(_ prompt: HumanHandoffPrompt, now: Date) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        let tag = HandoffTaskTag(prompt)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(tag.label)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(tag.ink)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(tag.fill, in: Capsule())
-                Spacer(minLength: 8)
-                countdown(prompt, now: now)
-            }
-
-            Text(Self.cardTitle(prompt.title))
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .padding(.top, 12)
-
-            Text(prompt.reason)
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
-                .lineSpacing(2)
-                .lineLimit(4)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 4)
-
-            HStack(spacing: 8) {
-                button(String(localized: "Cancel"), .cancel, prompt: prompt)
-                Spacer(minLength: 0)
-                button(prompt.target.kind == .browser ? String(localized: "Open tab") : String(localized: "Open window"),
-                       .takeOver, prompt: prompt, icon: "arrow.up.right")
-            }
-            .padding(.top, 16)
-
-            HStack(spacing: 5) {
-                Image(systemName: "lock").font(.system(size: 9.5, weight: .medium))
-                Text("Only your click answers")
-                Spacer(minLength: 6)
-                if prompt.waitingBehind > 0 { Text("+\(prompt.waitingBehind) waiting") }
-            }
-            .font(.system(size: 10.5))
-            .foregroundStyle(.tertiary)
-            .padding(.top, 12)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(UseMacTheme.surface(colorScheme), in: shape)
-        .overlay(shape.strokeBorder(UseMacTheme.strongHairline(colorScheme), lineWidth: 0.75))
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.14), radius: 16, y: 8)
+    private func subject(_ prompt: HumanHandoffPrompt) -> String {
+        let target = prompt.target
+        let host = target.browserUrl.flatMap { URL(string: $0)?.host }
+        return host ?? target.appName ?? target.targetDisplayName
     }
 
-    private func pill(_ prompt: HumanHandoffPrompt, now: Date) -> some View {
-        let tag = HandoffTaskTag(prompt)
-        return HStack(spacing: 8) {
-            Circle()
-                .fill(tag.fill)
-                .overlay(Circle().strokeBorder(tag.ink.opacity(0.7), lineWidth: 1.5))
-                .frame(width: 9, height: 9)
-            Text("You're on \(tag.subject)")
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 6)
-            countdown(prompt, now: now)
-            button(String(localized: "Done"), .continue, prompt: prompt, filled: true, compact: true)
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, 6)
-        .padding(.vertical, 6)
-        .background(UseMacTheme.surface(colorScheme), in: Capsule())
-        .overlay(Capsule().strokeBorder(UseMacTheme.strongHairline(colorScheme), lineWidth: 0.75))
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.14), radius: 14, y: 7)
-    }
-
-    /// The engine's default title is English for agents; an agent's own title is shown as it wrote it.
-    static func cardTitle(_ title: String) -> String {
+    private static func promptTitle(_ title: String) -> String {
         if title.isEmpty { return String(localized: "Your turn") }
         if title == "Human input needed" { return String(localized: "Human input needed") }
         return title
     }
 
-    private func countdown(_ prompt: HumanHandoffPrompt, now: Date) -> some View {
-        let remaining = max(0, Int(prompt.deadline.timeIntervalSince(now).rounded(.up)))
-        return Text(String(format: "%d:%02d", remaining / 60, remaining % 60))
-            .font(.system(size: 11.5).monospacedDigit())
-            .foregroundStyle(.secondary)
-    }
-
-    private func button(_ title: String, _ decision: HumanHandoffDecision, prompt: HumanHandoffPrompt,
-                        icon: String? = nil, filled: Bool = false, compact: Bool = false) -> some View {
+    private func button(
+        _ title: String, _ decision: HumanHandoffDecision, prompt: HumanHandoffPrompt, primary: Bool = false
+    ) -> some View {
         PromptPhysicalButton(title: title, promptId: prompt.id, generation: prompt.generation,
-                             buttonId: decision.rawValue, arming: arming, primary: filled,
-                             style: compact ? .pill : .outlined, icon: icon) { click in
+                             buttonId: decision.rawValue, arming: arming, primary: primary) { click in
             onDecide(prompt, decision, click)
         }
     }
 }
 
-/// The task tag on the human-action card: a soft color that stays the same for a task, and a short label.
-private struct HandoffTaskTag {
-    let label: String
-    let subject: String
-    let fill: Color
-    let ink: Color
-
-    private static let palette: [(fill: (Double, Double, Double), ink: (Double, Double, Double))] = [
-        ((0.933, 0.929, 0.996), (0.235, 0.204, 0.537)), // violet
-        ((0.882, 0.961, 0.933), (0.031, 0.314, 0.255)), // teal
-        ((0.980, 0.925, 0.906), (0.443, 0.169, 0.075)), // coral
-        ((0.984, 0.918, 0.941), (0.447, 0.141, 0.243)), // pink
-        ((0.902, 0.945, 0.984), (0.047, 0.267, 0.486)), // blue
-        ((0.980, 0.933, 0.855), (0.388, 0.220, 0.024))  // amber
-    ]
-
-    init(_ prompt: HumanHandoffPrompt) {
-        let target = prompt.target
-        let host = target.browserUrl.flatMap { URL(string: $0)?.host }.map {
-            $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0
-        }
-        subject = host ?? target.appName ?? target.targetDisplayName
-        label = [subject, prompt.agentName].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
-        // Same task, same color: a stable hash (String.hashValue changes per launch).
-        let key = prompt.taskId ?? prompt.id
-        let index = Int(key.unicodeScalars.reduce(UInt32(5381)) { ($0 &* 33) &+ $1.value } % UInt32(Self.palette.count))
-        let entry = Self.palette[index]
-        fill = Color(red: entry.fill.0, green: entry.fill.1, blue: entry.fill.2)
-        ink = Color(red: entry.ink.0, green: entry.ink.1, blue: entry.ink.2)
-    }
-}
-
-private enum PromptButtonStyle {
-    case compact, outlined, pill
+private func promptContext(_ target: String, _ agentName: String?) -> String {
+    [target, agentName ?? ""].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }.joined(separator: " · ")
 }
 
 private struct PromptPhysicalButton: View {
@@ -609,34 +504,25 @@ private struct PromptPhysicalButton: View {
     let buttonId: String
     @ObservedObject var arming: PromptClickArming
     let primary: Bool
-    var style: PromptButtonStyle = .compact
-    var icon: String? = nil
     let onClick: (ApprovalInputCheck.BoundPhysicalClick) -> Void
     @State private var pressed = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let radius: CGFloat = switch style { case .compact: 7; case .outlined: 9; case .pill: 13 }
-        let height: CGFloat = switch style { case .compact: 26; case .outlined: 30; case .pill: 26 }
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        HStack(spacing: 5) {
-            if let icon { Image(systemName: icon).font(.system(size: 10.5, weight: .semibold)) }
-            Text(title)
-        }
-            .font(.system(size: style == .outlined ? 12.5 : 11.5, weight: style == .outlined ? .medium : .semibold))
-            .foregroundStyle(primary ? Color(nsColor: .windowBackgroundColor) : Color.primary)
-            .padding(.horizontal, style == .outlined ? 14 : (style == .pill ? 12 : 9))
-            .frame(height: height)
-            .background(shape.fill(primary ? Color.primary
-                                   : (style == .compact ? UseMacTheme.codeBackground(colorScheme) : Color.clear)))
-            .contentShape(shape)
-            .overlay(shape.strokeBorder(Color.primary.opacity(primary ? 0 : (style == .compact ? 0.09 : 0.16)),
-                                        lineWidth: 0.8))
-            .opacity(ProcessInfo.processInfo.systemUptime < arming.readyAt ? 0.45 : (pressed ? 0.75 : 1))
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        Text(title)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(primary ? UseMacTheme.inkForeground(colorScheme) : .primary)
+            .fixedSize()
+            .padding(.horizontal, 11)
+            .frame(height: 32)
+            .background(primary ? UseMacTheme.inkBackground(colorScheme) : UseMacTheme.surface(colorScheme), in: shape)
+            .overlay(shape.strokeBorder(primary ? .clear : UseMacTheme.strongHairline(colorScheme)))
+            .opacity(ProcessInfo.processInfo.systemUptime < arming.readyAt ? 0.58 : (pressed ? 0.78 : 1))
             .accessibilityHidden(true)
             .overlay(
                 PromptClickTarget(title: title, promptId: promptId, generation: generation, buttonId: buttonId,
-                                    onPressChange: { pressed = $0 }, onClick: onClick)
+                                  onPressChange: { pressed = $0 }, onClick: onClick)
             )
     }
 }

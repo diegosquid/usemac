@@ -181,6 +181,82 @@ final class BridgeTabControlTests: XCTestCase {
         }
     }
 
+    func testPreviewTracksAnExactPendingOperationAndInvalidatesItOnTabRemoval() async throws {
+        let keyDir = makeTemporaryBridgeKeyDirectory()
+        defer { try? FileManager.default.removeItem(at: keyDir) }
+        let bridge = ChromeExtensionBridge(port: 0, pairingStore: BridgePairingStore(directory: keyDir))
+        bridge.start()
+        defer { bridge.stop() }
+
+        let port = await waitForListeningPort(of: bridge)
+        let key = try BridgePairingStore(directory: keyDir).loadOrCreateKey()
+        let alpha = try await connectAuthenticatedMockExtension(
+            port: port, key: key, profileName: "Alpha", instanceId: "alpha", capabilities: ["tab_activity"]
+        )
+        let beta = try await connectAuthenticatedMockExtension(
+            port: port, key: key, profileName: "Beta", instanceId: "beta", capabilities: ["tab_activity"]
+        )
+        defer {
+            alpha.cancel(with: .goingAway, reason: nil)
+            beta.cancel(with: .goingAway, reason: nil)
+        }
+        let frames = StopCalls()
+        bridge.onBrowserPreviewFrame = { operation, _ in frames.append((operation.extensionInstanceId, operation.tabId)) }
+
+        let alphaOpen = Task { await bridge.open(BrowserOpenParams(url: "https://example.com/alpha", profile: "Alpha")) }
+        let betaOpen = Task { await bridge.open(BrowserOpenParams(url: "https://example.com/beta", profile: "Beta")) }
+        let alphaCommand = try await receiveBridgeJSON(from: alpha)
+        let betaCommand = try await receiveBridgeJSON(from: beta)
+        let alphaId = try XCTUnwrap(alphaCommand["id"] as? String)
+        let betaId = try XCTUnwrap(betaCommand["id"] as? String)
+        let tabId = 5
+        func activity(_ id: String, _ state: String) -> [String: Any] {
+            ["type": "tab_activity", "tabId": tabId, "requestId": id, "state": state]
+        }
+        func frame(_ id: String?) -> [String: Any] {
+            var payload: [String: Any] = [
+                "type": "frame", "tabId": tabId, "url": "https://example.com/",
+                "jpegBase64": "/9j/4AAQSkZJRgABAQ=="
+            ]
+            payload["requestId"] = id
+            return payload
+        }
+
+        try await sendBridgeJSON(activity(betaId, "started"), on: alpha)
+        try await sendBridgeJSON(frame(betaId), on: alpha)
+        try await sendBridgeJSON(activity(alphaId, "started"), on: alpha)
+        try await sendBridgeJSON(frame(nil), on: alpha)
+        var framedWithIndicator = frame(alphaId)
+        framedWithIndicator["indicator"] = true
+        try await sendBridgeJSON(framedWithIndicator, on: alpha)
+        try await sendBridgeJSON(frame(alphaId), on: alpha)
+        try await sendBridgeJSON(activity(betaId, "started"), on: beta)
+        try await sendBridgeJSON(activity(betaId, "blocked"), on: beta)
+        try await sendBridgeJSON(frame(betaId), on: beta)
+
+        let showedBoth = await waitForBridgeCondition { frames.snapshot().count >= 2 }
+        XCTAssertTrue(showedBoth)
+        XCTAssertEqual(frames.snapshot().map { $0.0 }.sorted(), ["alpha", "beta"])
+        let active = bridge.browserPreviewActivities()
+        let alphaOperation = try XCTUnwrap(active.keys.first { $0.extensionInstanceId == "alpha" })
+        let betaOperation = try XCTUnwrap(active.keys.first { $0.extensionInstanceId == "beta" })
+        XCTAssertEqual(active[alphaOperation]?.isBlockedByUser, false)
+        XCTAssertEqual(active[betaOperation]?.isBlockedByUser, true)
+
+        try await sendBridgeJSON(["type": "tab_url", "tabId": tabId, "removed": true], on: alpha)
+        try await sendBridgeJSON(activity(alphaId, "started"), on: alpha)
+        try await sendBridgeJSON(frame(alphaId), on: alpha)
+        try await sendBridgeJSON(["type": "response", "id": alphaId, "ok": false], on: alpha)
+        _ = await alphaOpen.value
+        XCTAssertNil(bridge.browserPreviewActivity(for: alphaOperation))
+        XCTAssertNotNil(bridge.browserPreviewActivity(for: betaOperation))
+        XCTAssertEqual(frames.snapshot().count, 2)
+
+        try await sendBridgeJSON(["type": "response", "id": betaId, "ok": true], on: beta)
+        _ = await betaOpen.value
+        XCTAssertTrue(bridge.browserPreviewActivities().isEmpty, "a response also retires a request without an ended event")
+    }
+
     func testFramesThatShowTheIndicatorAreNotReusableScreenshots() async throws {
         try await withEngineAndExtension { service, wsTask, _ in
             let jpeg = "/9j/4AAQSkZJRgABAQ=="

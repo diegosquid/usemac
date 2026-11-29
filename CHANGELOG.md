@@ -6,6 +6,18 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-28
+
+### Changed
+
+- The Chrome live preview is a compact, fixed-size window. It fits the whole viewport, shows the agent's pointer and clicks, and reveals controls on hover. Use the preview controls to switch between tabs when more than one operation is active.
+- Approval and human handoff prompts share a simpler layout.
+
+### Fixed
+
+- The Chrome bridge shows a preview only for a verified tab with an active or blocked operation. Previews clear when operations finish or the tab disconnects.
+- The Chrome tab indicator offers **Resume** only when an operation is blocked and waiting for the user.
+
 ## [1.0.0] - 2026-11-28
 
 UseMac 1.0. It includes everything in 1.0.0-rc.1 and 1.0.0-rc.2 below. The agent protocol is version `1`, and within
@@ -433,7 +445,8 @@ First public release.
 - Live preview HUD, on-device vision (Apple Vision OCR and a local MLX model) and a first-run setup guide.
 - Sparkle 2 updates and a drag-to-Applications DMG.
 
-[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/diegosquid/usemac/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/diegosquid/usemac/compare/v0.11.0...v1.0.0
 [1.0.0-rc.2]: https://github.com/diegosquid/usemac/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/diegosquid/usemac/compare/v0.11.0...v1.0.0-rc.1

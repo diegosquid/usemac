@@ -37,7 +37,7 @@ Booleans on `act` and `browser_act` default to `stopOnError: true`, `returnObser
 | `skill_save` | Persist (or delete with `delete: true`) a reusable, parameterized `{{param}}` macro (`name`, `description`, `target`, `app`, `urlPattern`, `params`, `steps`). |
 | `skill_run` | Deterministically replay a saved skill (`name`, `params`, `app`, `profile`, `tabId`, `stopOnError`, `returnObservation`, `returnDiffOnly`, `observationMode`) through the full governed `act`/`browser_act` pipeline. |
 | `skill_list` | List saved skills filtered by `query`, `target`, `app`, or `url`. |
-| `task_start` | Start a tracked task session and hold the live preview open; returns `taskId` (`summary`, `agent`, `app`, `tabId`, `profile`). Can also be piggybacked via `taskStart` on any request. |
+| `task_start` | Start a tracked task session; returns `taskId` (`summary`, `agent`, `app`, `tabId`, `profile`). Can also be piggybacked via `taskStart` on any request. |
 | `task_complete` | Finish a task, close its live preview cards, auto-close eligible tabs it opened (~2 s later unless `keepTabs`/`keepTabIds`), and return `taskSummary`. Can also be piggybacked via `taskComplete` on any request. |
 | `human_handoff` | Start, await, inspect or cancel a handoff in the UseMac HUD. See the handoff instructions below. |
 | `report_prepare` | Prepare a redacted problem report for the user to review in UseMac before anything is sent (`summary`, optional `title`, `taskId`). |

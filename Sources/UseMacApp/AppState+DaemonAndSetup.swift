@@ -35,7 +35,7 @@ extension AppState {
         isServerRunning = false
         updateHumanHandoff(nil)
         for task in [hudAutoHideTask, completionCleanupTask, taskIdleSettleTask,
-                     deckShuffle.tickTask, deckShuffle.dipTask, deckHygiene.sweepTask] {
+                     deckHygiene.sweepTask] {
             task?.cancel()
         }
         clearChromeRecorder()

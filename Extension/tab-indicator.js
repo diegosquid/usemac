@@ -1,4 +1,4 @@
-// The tab indicator: a blue border and a pill ("UseMac is controlling this tab", the current step, Stop) on a tab
+// The tab indicator: a blue border and a pill ("UseMac is controlling this tab", Stop) on a tab
 // an agent is controlling, while the user can see that tab. Loaded by background.js with importScripts; the
 // functions below use its globals (state, sendWS, isTabVisibleToUser) when they run, never at load time.
 //
@@ -18,7 +18,6 @@ const TAB_INDICATOR_BINDING = "__usemacTabIndicatorStop";
 const TAB_INDICATOR_TIMING = {
   leaseMs: 12000, // the page hides the indicator unless the extension renews it within this time
   heartbeatMs: 4000, // renewal interval while an indicator is on screen
-  stepLingerMs: 2500, // a step label stays this long after the agent's last step
   stoppedLingerMs: 4000, // how long "Stopped" stays before the indicator goes away
   pointerGraceMs: 1000, // the pill ignores pointers this long after the agent's pointer was over it
   agentInputGraceMs: 80, // CDP input can arrive as trusted DOM events even after the command returns
@@ -40,10 +39,10 @@ let tabIndicatorHeartbeat = null;
 
 // --- Page script ----------------------------------------------------------------------------------------------------
 // Runs in the "usemac" isolated world of the top document through Runtime.callFunctionOn. It must stay
-// self-contained: it is sent as source text. Returns { mounted, shown, pill: {x, y, width, height} | null }.
+// self-contained: it is sent as source text.
 function usemacTabIndicatorPage(cmd) {
   const KEY = "__usemacTabIndicator";
-  const VERSION = 4;
+  const VERSION = 7;
   let ctl = globalThis[KEY];
   if (!ctl || ctl.version !== VERSION) {
     if (ctl && typeof ctl.destroy === "function") {
@@ -142,6 +141,7 @@ function usemacTabIndicatorPage(cmd) {
     let wanted = false;
     let shown = false;
     let captureHidden = false;
+    let captureTimer = null;
     let inert = false;
     let mode = "active";
     let step = "";
@@ -159,6 +159,7 @@ function usemacTabIndicatorPage(cmd) {
       const style = doc.createElement("style");
       style.textContent = CSS;
       frameEl = doc.createElement("div");
+      if (captureHidden) frameEl.style.setProperty("opacity", "0");
       for (const side of ["top", "right", "bottom", "left"]) {
         const edge = doc.createElement("div");
         edge.className = "edge " + side;
@@ -216,7 +217,7 @@ function usemacTabIndicatorPage(cmd) {
       event.preventDefault();
       // A real pointer click only: not a script (isTrusted), not a keyboard or accessibility press (detail 0).
       if (!event.isTrusted || !(event.detail >= 1)) return;
-      if (inert || captureHidden || !shown) return;
+      if (inert || !shown) return;
       if (mode === "human_handoff") {
         // Done resumes the agent; Cancel ends only this handoff (not the emergency stop).
         if (event.target === doneEl) reportAction("handoff_done");
@@ -231,7 +232,7 @@ function usemacTabIndicatorPage(cmd) {
     }
 
     function onUserInput(event) {
-      if (!event.isTrusted || !shown || mode !== "active" || captureHidden || doc.visibilityState === "hidden") return;
+      if (!event.isTrusted || !shown || (mode !== "active" && mode !== "idle") || doc.visibilityState === "hidden") return;
       if (event.target === host || pillEl.contains(event.target) || event.composedPath?.().includes(host)) return;
       reportAction("user_input", event.type);
     }
@@ -313,17 +314,17 @@ function usemacTabIndicatorPage(cmd) {
     // Writes only what changed: the host's style attribute is visible to the page's mutation observers.
     function paint() {
       if (!host) return;
-      const visible = shown && !captureHidden;
-      const hostCss = HOST_CSS + (visible ? " display: block !important;" : " display: none !important;");
+      const hostCss = HOST_CSS + (shown ? " display: block !important;" : " display: none !important;");
       if (host.getAttribute("style") !== hostCss) host.setAttribute("style", hostCss);
-      if (visible && host.isConnected && typeof host.showPopover === "function") {
+      if (shown && host.isConnected && typeof host.showPopover === "function") {
         try {
           if (!host.matches(":popover-open")) host.showPopover();
         } catch (_) {}
       }
       const frameClass = "frame " + mode + (inert ? " inert" : "");
       if (frameEl.className !== frameClass) frameEl.className = frameClass;
-      let text = step ? "UseMac is controlling this tab · " + step : "UseMac is controlling this tab";
+      let text = "UseMac is controlling this tab";
+      if (mode === "idle") text = "Waiting for the next action";
       if (mode === "stopped") text = "Stopped";
       if (mode === "recording") text = "Recording skill";
       if (mode === "user_paused") text = "You're using this tab, agent paused";
@@ -378,13 +379,21 @@ function usemacTabIndicatorPage(cmd) {
 
     function report() {
       const mounted = Boolean(host && host.isConnected);
-      const visible = mounted && shown && !captureHidden;
+      const visible = mounted && shown;
       let pill = null;
       if (visible) {
         const r = pillEl.getBoundingClientRect();
         pill = { x: r.left, y: r.top, width: r.width, height: r.height };
       }
-      return { mounted, shown: visible, pill };
+      return { mounted, shown: visible, captureHidden, pill };
+    }
+
+    function setCaptureHidden(hidden, preview = false) {
+      clearTimeout(captureTimer);
+      captureHidden = hidden;
+      // Keep the hit targets and popover mounted while only its pixels are suppressed.
+      if (frameEl) frameEl.style.setProperty("opacity", hidden ? "0" : "1");
+      if (hidden && preview) captureTimer = setTimeout(() => setCaptureHidden(false), 500);
     }
 
     function apply(command) {
@@ -392,7 +401,7 @@ function usemacTabIndicatorPage(cmd) {
         case "render":
           token = String(command.token || "");
           binding = String(command.binding || "");
-          mode = ["stopped", "user_paused", "human_handoff", "recording"].includes(command.mode) ? command.mode : "active";
+          mode = ["idle", "stopped", "user_paused", "human_handoff", "recording"].includes(command.mode) ? command.mode : "active";
           step = String(command.step || "").slice(0, 80);
           shown = Boolean(command.show);
           if (command.inert !== undefined) inert = Boolean(command.inert);
@@ -405,11 +414,12 @@ function usemacTabIndicatorPage(cmd) {
             leaseTimer = null;
           }
           break;
-        case "capture":
-          captureHidden = Boolean(command.hidden);
-          paint();
+        case "capture": {
+          const wasCaptureHidden = captureHidden;
+          setCaptureHidden(Boolean(command.hidden), command.preview);
           if (captureHidden) return settle().then(report);
-          break;
+          return { ...report(), wasCaptureHidden };
+        }
         case "inert":
           inert = Boolean(command.inert);
           if (host) paint();
@@ -430,7 +440,7 @@ function usemacTabIndicatorPage(cmd) {
 const TAB_INDICATOR_PAGE_SOURCE = usemacTabIndicatorPage.toString();
 // Tiny dispatcher used once TAB_INDICATOR_PAGE_SOURCE has bootstrapped __usemacTabIndicator in a contextId.
 const TAB_INDICATOR_FAST_CALL_SOURCE =
-  "function(cmd){const c=globalThis.__usemacTabIndicator;return c&&c.version===4?c.apply(cmd||{}):{__usemacUnbootstrapped:true};}";
+  "function(cmd){const c=globalThis.__usemacTabIndicator;return c&&c.version===7?c.apply(cmd||{}):{__usemacUnbootstrapped:true};}";
 
 // --- Extension side -------------------------------------------------------------------------------------------------
 
@@ -449,8 +459,6 @@ function tabIndicatorState(session) {
       suppressPointerUntil: 0,
       agentKeyboardDepth: 0,
       suppressKeyboardUntil: 0,
-      step: null,
-      stepTimer: null,
       stoppedTimer: null,
       inert: false,
       inertTimer: null,
@@ -464,7 +472,8 @@ function tabIndicatorState(session) {
       pill: null,
       token: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""),
       renderQueued: false,
-      renderChain: Promise.resolve()
+      renderChain: Promise.resolve(),
+      captureChain: Promise.resolve()
     };
   }
   return session.tabIndicator;
@@ -527,6 +536,7 @@ async function waitIfTabUserPaused(tabId, cancelToken) {
       const stopped = await new Promise((resolve) => {
         finish = resolve;
         ind.userPausedWaiters.push(finish);
+        setTabActivityBlocked(tabId, true);
         if (cancelToken) {
           cancelTimer = setInterval(() => {
             if (isCancelled(tabId, cancelToken)) finish(true);
@@ -538,13 +548,14 @@ async function waitIfTabUserPaused(tabId, cancelToken) {
       clearInterval(cancelTimer);
       const index = ind.userPausedWaiters.indexOf(finish);
       if (index !== -1) ind.userPausedWaiters.splice(index, 1);
+      if (ind.userPausedWaiters.length === 0) setTabActivityBlocked(tabId, false);
     }
   }
   if (state.tabSessions.get(tabId)?.privateHandoff || isCancelled(tabId, cancelToken)) throw CANCELLED_ERROR;
 }
 
 function clearTabIndicatorTimers(ind) {
-  for (const key of ["stepTimer", "stoppedTimer", "inertTimer"]) {
+  for (const key of ["stoppedTimer", "inertTimer"]) {
     if (ind[key]) clearTimeout(ind[key]);
     ind[key] = null;
   }
@@ -558,26 +569,6 @@ function markTabControlled(tabId) {
   const ind = tabIndicatorState(session);
   if (ind.controlled || ind.stopped) return;
   ind.controlled = true;
-  scheduleTabIndicatorRender(tabId);
-}
-
-// The label of the step the agent is running ("Clicking Save"), from the cursor events (emitCursor).
-function noteTabIndicatorStep(tabId, label) {
-  if (!label) return;
-  const ind = state.tabSessions.get(tabId)?.tabIndicator;
-  if (!ind?.controlled || ind.stopped) return;
-  const step = String(label).replace(/\s+/g, " ").trim().slice(0, 60);
-  if (!step) return;
-  if (ind.stepTimer) clearTimeout(ind.stepTimer);
-  ind.stepTimer = setTimeout(() => {
-    ind.stepTimer = null;
-    if (ind.step) {
-      ind.step = null;
-      scheduleTabIndicatorRender(tabId);
-    }
-  }, TAB_INDICATOR_TIMING.stepLingerMs);
-  if (ind.step === step) return;
-  ind.step = step;
   scheduleTabIndicatorRender(tabId);
 }
 
@@ -600,7 +591,6 @@ function handleTabControlMessage(msg) {
     ind.handoffTitle = entering && typeof msg.title === "string" ? msg.title.slice(0, 80) : null;
     ind.controlled = true;
     ind.stopped = false;
-    ind.step = null;
     clearTabIndicatorTimers(ind);
     ind.inert = false;
     clearTabIndicatorUserPause(ind, entering);
@@ -621,7 +611,6 @@ function handleTabControlMessage(msg) {
       if (!ind?.controlled) continue;
       ind.stopped = true;
       cancelTabIndicatorUserPause(tabId, ind);
-      ind.step = null;
       if (ind.stoppedTimer) clearTimeout(ind.stoppedTimer);
       ind.stoppedTimer = setTimeout(() => {
         ind.stoppedTimer = null;
@@ -652,7 +641,6 @@ function handleTabControlMessage(msg) {
       ind.controlled = false;
       ind.stopped = false;
       cancelTabIndicatorUserPause(tabId, ind);
-      ind.step = null;
       clearTabIndicatorTimers(ind);
       scheduleTabIndicatorRender(tabId);
     }
@@ -704,8 +692,8 @@ async function renderTabIndicatorNow(tabId, session) {
       op: "render",
       show: visible,
       mode: ind.stopped ? "stopped" : ind.humanHandoff ? "human_handoff"
-        : ind.recording ? "recording" : ind.userPaused ? "user_paused" : "active",
-      step: ind.stopped ? "" : ind.humanHandoff ? ind.handoffTitle || "" : ind.step || "",
+        : ind.recording ? "recording" : session.activity?.blocked ? "user_paused" : session.activity ? "active" : "idle",
+      step: ind.humanHandoff ? ind.handoffTitle || "" : "",
       lease: ind.stopped ? TAB_INDICATOR_TIMING.stoppedLingerMs : TAB_INDICATOR_TIMING.leaseMs,
       binding: TAB_INDICATOR_BINDING,
       token: ind.token,
@@ -801,6 +789,7 @@ async function callTabIndicatorPage(tabId, session, cmd, { create = true } = {})
       return null;
     }
     if (contextId == null) return null;
+    if (cmd.op === "render" && cmd.show) ind.everMounted = true;
     try {
       const useFastCall = ind.bootstrappedContextId === contextId;
       let res = await tabIndicatorCDP(tabId, "Runtime.callFunctionOn", {
@@ -877,22 +866,30 @@ async function tabIndicatorBeforeDetach(tabId, session) {
   updateTabIndicatorHeartbeat();
 }
 
-// Agent screenshots (observe, act and screenshot captures) never show the indicator. The capture waits until the
-// page has painted without it.
-async function withTabIndicatorHidden(tabId, capture) {
+// Serialize captures that share the same overlay. A failed hide cannot be certified for the live preview.
+async function withTabIndicatorHidden(tabId, capture, { requireClean = false } = {}) {
   const session = state.tabSessions.get(tabId);
   const ind = session?.tabIndicator;
-  if (!ind?.mounted && !ind?.shown) return capture();
-  await callTabIndicatorPage(tabId, session, { op: "capture", hidden: true }, { create: false });
-  try {
-    return await capture();
-  } finally {
-    callTabIndicatorPage(tabId, session, { op: "capture", hidden: false }, { create: false })
-      .then((result) => {
-        if (result) applyTabIndicatorReport(ind, result);
-      })
-      .catch(() => {});
-  }
+  if (!ind?.everMounted && !ind?.mounted) return capture();
+  const pending = ind.captureChain.then(async () => {
+    await ind.renderChain;
+    if (state.tabSessions.get(tabId) !== session || !session.attached || session.privateHandoff) throw CANCELLED_ERROR;
+    if (!requireClean && !ind.mounted && ind.contextId == null) return capture();
+    const hidden = await callTabIndicatorPage(tabId, session, {
+      op: "capture", hidden: true, preview: requireClean
+    }, { create: requireClean });
+    let result;
+    let restored;
+    try {
+      if (!requireClean || hidden?.captureHidden) result = await capture();
+    } finally {
+      restored = await callTabIndicatorPage(tabId, session, { op: "capture", hidden: false }, { create: false });
+    }
+    // If the preview timeout already restored the pixels, the screenshot may contain the overlay.
+    return !requireClean || restored?.wasCaptureHidden ? result : null;
+  });
+  ind.captureChain = pending.catch(() => {});
+  return pending;
 }
 
 // sendCDP calls this before the agent's own pointer events. One that lands on (or near) the pill would hit it
@@ -921,10 +918,10 @@ async function tabIndicatorBeforeAgentPointer(tabId, method, params) {
   await callTabIndicatorPage(tabId, session, { op: "inert", inert: true }, { create: false });
 }
 
-// `frame` messages carry `indicator: true` while the indicator is on screen, so the app does not reuse them where
-// the agent would see it (vision).
+// Screencast frames can arrive after an overlay change. Once a tab may have painted the indicator, only an
+// explicit clean capture is suitable for preview or vision.
 function tabIndicatorFrameFlag(tabId) {
-  return state.tabSessions.get(tabId)?.tabIndicator?.shown ? true : undefined;
+  return state.tabSessions.get(tabId)?.tabIndicator?.everMounted ? true : undefined;
 }
 
 function handleTabIndicatorBinding(tabId, session, params) {
@@ -953,14 +950,14 @@ function handleTabIndicatorBinding(tabId, session, params) {
     } else {
       return;
     }
+    // Arm the input guard now. The pill changes only when an operation reaches the gate.
     ind.userPaused = true;
-    scheduleTabIndicatorRender(tabId);
   } else if (ind.inert) {
     return;
   } else if (payload.action === "add_human_step") {
     if (ind.recording) recordHumanStep(tabId);
   } else if (payload.action === "resume") {
-    resumeTabIndicatorUserPause(tabId);
+    if (session.activity?.blocked && ind.userPausedWaiters.length > 0) resumeTabIndicatorUserPause(tabId);
   } else if (payload.action === "stop" || payload.action == null) {
     if (ind.recording) {
       revokeRecorder(tabId, "stopped_by_user");

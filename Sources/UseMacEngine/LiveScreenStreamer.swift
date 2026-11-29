@@ -900,29 +900,27 @@ public final class LiveScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegat
 
 // MARK: - Preview geometry (pure, used by the HUD preview overlay)
 
-/// Maps global screen coordinates (top-left origin, the space AX frames and `sourceBounds` use) into the
-/// live preview. The preview has a fixed size and never asks the page or window to change: the source fills it
-/// centered horizontally and aligned to the top, with overflow cropped equally on the sides or at the bottom.
+/// Maps source coordinates into a preview that fits the whole frame.
 public enum LivePreviewGeometry {
-    /// Rect the whole source occupies in a preview of `previewSize`, in preview points with y down. It is
-    /// centered horizontally, starts at the preview's top edge, and fills the preview on both axes.
+    /// The frame's rectangle in preview points, centered on both axes with y down.
     public static func displayedRect(sourceSize: CGSize, in previewSize: CGSize) -> CGRect {
         guard sourceSize.width > 0, sourceSize.height > 0, previewSize.width > 0, previewSize.height > 0 else {
             return .zero
         }
-        let scale = max(previewSize.width / sourceSize.width, previewSize.height / sourceSize.height)
+        let scale = min(previewSize.width / sourceSize.width, previewSize.height / sourceSize.height)
         let width = sourceSize.width * scale
         let height = sourceSize.height * scale
-        let x = (previewSize.width - width) / 2
-        return CGRect(x: x, y: 0, width: width, height: height)
+        return CGRect(x: (previewSize.width - width) / 2, y: (previewSize.height - height) / 2,
+                      width: width, height: height)
     }
 
-    /// Preview position of a global point, or nil when it falls outside the source by more than `tolerance` (a
-    /// fraction of the source size) or lands in the cropped part (with the same slack, as a fraction of the preview).
+    /// Maps a point in source coordinates to the displayed image. The capture's pixel size can differ from
+    /// the logical coordinates supplied by Chrome or ScreenCaptureKit. Tolerated overshoot snaps to the image edge.
     public static func previewPoint(
         _ point: CGPoint,
         sourceBounds: CGRect,
         previewSize: CGSize,
+        frameSize: CGSize? = nil,
         tolerance: CGFloat = 0
     ) -> CGPoint? {
         guard sourceBounds.width > 0, sourceBounds.height > 0 else { return nil }
@@ -931,38 +929,31 @@ public enum LivePreviewGeometry {
         guard relX >= -tolerance, relX <= 1 + tolerance, relY >= -tolerance, relY <= 1 + tolerance else {
             return nil
         }
-        let shown = displayedRect(sourceSize: sourceBounds.size, in: previewSize)
-        guard shown.width > 0, shown.height > 0 else { return nil }
-        let mapped = CGPoint(x: shown.minX + relX * shown.width, y: shown.minY + relY * shown.height)
-        let slackX = tolerance * previewSize.width
-        let slackY = tolerance * previewSize.height
-        guard mapped.x >= -slackX, mapped.x <= previewSize.width + slackX,
-              mapped.y >= -slackY, mapped.y <= previewSize.height + slackY else {
-            return nil
-        }
-        return mapped
+        let shown = displayedRect(sourceSize: frameSize ?? sourceBounds.size, in: previewSize)
+        guard !shown.isEmpty else { return nil }
+        return CGPoint(x: shown.minX + min(max(relX, 0), 1) * shown.width,
+                       y: shown.minY + min(max(relY, 0), 1) * shown.height)
     }
 
-    /// Preview rect of a global rect, clipped to the source and to the preview, or nil when nothing of it shows.
-    public static func previewRect(_ rect: CGRect, sourceBounds: CGRect, previewSize: CGSize) -> CGRect? {
+    /// Maps a rect clipped to the source; locations beyond the capture never extend into the preview margins.
+    public static func previewRect(
+        _ rect: CGRect, sourceBounds: CGRect, previewSize: CGSize, frameSize: CGSize? = nil
+    ) -> CGRect? {
         guard sourceBounds.width > 0, sourceBounds.height > 0 else { return nil }
         // Zero-size rects (Chrome reports them for clipped elements) still mark a position.
         let target = CGRect(x: rect.minX, y: rect.minY, width: max(rect.width, 1), height: max(rect.height, 1))
         let clipped = target.intersection(sourceBounds)
         guard !clipped.isNull, !clipped.isEmpty else { return nil }
-        let shown = displayedRect(sourceSize: sourceBounds.size, in: previewSize)
-        guard shown.width > 0, shown.height > 0 else { return nil }
+        let shown = displayedRect(sourceSize: frameSize ?? sourceBounds.size, in: previewSize)
+        guard !shown.isEmpty else { return nil }
         let scaleX = shown.width / sourceBounds.width
         let scaleY = shown.height / sourceBounds.height
-        let mapped = CGRect(
+        return CGRect(
             x: shown.minX + (clipped.minX - sourceBounds.minX) * scaleX,
             y: shown.minY + (clipped.minY - sourceBounds.minY) * scaleY,
             width: clipped.width * scaleX,
             height: clipped.height * scaleY
         )
-        let visible = mapped.intersection(CGRect(origin: .zero, size: previewSize))
-        guard !visible.isNull, !visible.isEmpty else { return nil }
-        return visible
     }
 
     /// Whether an overlay that belongs to window `overlayWindowId` of `overlayPid` may be drawn on the frame

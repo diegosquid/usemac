@@ -40,7 +40,7 @@ public enum OverlayVisualEvent: Codable, Equatable, Sendable {
     /// `pid`/`windowId` identify the window the rect belongs to, so the app can draw the highlight on screen
     /// only when that window is actually visible there (otherwise inside the preview).
     case highlightElement(rect: ScreenRect, label: String, role: String?, durationMs: Int, pid: Int32? = nil, windowId: UInt32? = nil)
-    case pulsePoint(x: Double, y: Double, label: String?, pid: Int32? = nil, windowId: UInt32? = nil)
+    case pulsePoint(x: Double, y: Double, label: String?, pid: Int32? = nil, windowId: UInt32? = nil, isClick: Bool? = nil)
     case agentBanner(appName: String, message: String, active: Bool)
     case clear
 }

@@ -59,7 +59,9 @@ extension AppState {
             dismissedDuringActiveRun = isAgentBusy
             lastUserDismissDate = Date()
         }
-        engine.chromeBridge.stopActiveStreams()
+        if userInitiated {
+            dismissedBrowserOperations.formUnion(engine.chromeBridge.browserPreviewActivities().keys)
+        }
         hudDeck.removeAll()
         if !userInitiated || !isAgentBusy {
             clearActivityIndicator()
@@ -68,8 +70,6 @@ extension AppState {
             scheduleTaskIdleSettle(hasExplicitTask: hadExplicitTask)
         }
         refreshActiveAgentNames()
-        // A hidden panel gets no mouse-exited event: don't leave the next deck paused.
-        isHUDHovered = false
         isHUDVisible = false
         isHUDCollapsed = false
         onHideHUD?()
@@ -84,11 +84,9 @@ extension AppState {
             hideHUD(userInitiated: true)
             return
         }
-        let removed: HUDSessionCard = withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
-            hudDeck.removeFirst()
-        }
-        if removed.isBrowser {
-            engine.chromeBridge.stopStream(profileQuery: removed.browserProfile, tabId: removed.browserTabId)
+        let removed = hudDeck.removeFirst()
+        if let operation = removed.browserOperation {
+            dismissedBrowserOperations.insert(operation)
         }
         if hudDeck.isEmpty {
             hideHUD(userInitiated: true)
@@ -110,36 +108,17 @@ extension AppState {
         }
         if let front = hudDeck.first {
             if front.isBrowser {
-                let profile = front.browserProfile
-                let tabId = front.browserTabId
-                let url = front.browserUrl
-                let title = front.title
+                guard let operation = front.browserOperation else { return }
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let browserBundleId = self.engine.chromeBridge.browser(forProfile: profile).bundleId
-                    let focusedByExt = await self.engine.chromeBridge.focusTab(profileQuery: profile, tabId: tabId)
-                    if focusedByExt {
-                        NSRunningApplication.runningApplications(withBundleIdentifier: browserBundleId)
-                            .first?
-                            .activate(options: [])
-                        // Re-focus once Chrome is active so macOS raises the exact window & tab across Spaces.
-                        try? await Task.sleep(nanoseconds: 60_000_000)
-                        _ = await self.engine.chromeBridge.focusTab(profileQuery: profile, tabId: tabId)
-                    } else {
-                        // The script names Google Chrome, so it would launch Chrome for a tab in another browser.
-                        var focusedByScript = false
-                        if browserBundleId == TargetRules.chromeBundleId {
-                            focusedByScript = await Task.detached(priority: .userInitiated) {
-                                Self.focusChromeTabViaAppleScript(tabId: tabId, url: url, title: title)
-                            }.value
-                        }
-                        if !focusedByScript {
-                            NSRunningApplication.runningApplications(withBundleIdentifier: browserBundleId)
-                                .first?
-                                .activate(options: [])
-                        }
+                    guard let self, let bundleId = await self.engine.chromeBridge.focusPreviewTab(operation) else { return }
+                    let browsers = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
+                        .filter { !$0.isTerminated }
+                    if browsers.count == 1, browsers[0].activate() {
+                        // Raise the selected window across Spaces.
+                        try? await Task.sleep(for: .milliseconds(60))
+                        _ = await self.engine.chromeBridge.focusPreviewTab(operation)
                     }
-                    if dismissAfter {
+                    if dismissAfter, self.hudDeck.first?.browserOperation == operation {
                         self.dismissFrontHUDCard()
                     }
                 }
@@ -176,16 +155,16 @@ extension AppState {
         previewPrivacyBoundary = ProcessInfo.processInfo.systemUptime
         videoSink.reset()
         var deck = hudDeck
-        for index in deck.indices where deck[index].isWaitingForHuman {
-            deck[index].isWaitingForHuman = false
-            deck[index].handoffId = nil
-        }
+        deck.removeAll(where: \.isWaitingForHuman)
         guard let prompt else {
             activeHumanHandoff = nil
             hudDeck = deck
             syncFrontCardToUI()
-            scheduleDeckShuffleIfNeeded()
-            scheduleTaskIdleSettle(hasExplicitTask: deck.contains { $0.taskId != nil && !$0.isCompleted })
+            if deck.isEmpty && isHUDVisible && !isHUDManuallyPinned && !status.killSwitchTripped {
+                hideHUD(userInitiated: false)
+            } else {
+                scheduleTaskIdleSettle(hasExplicitTask: deck.contains { $0.taskId != nil && !$0.isCompleted })
+            }
             return
         }
 
@@ -193,18 +172,15 @@ extension AppState {
         let isBrowser = target.kind == .browser
         let profile = target.browserProfile.map(resolvedBrowserProfile)
         let id: String
-        if isBrowser, let profile, let tabId = target.browserTabId {
-            id = Self.browserCardId(profile: profile, tabId: tabId)
-        } else if !isBrowser, let pid = target.pid {
+        if !isBrowser, let pid = target.pid {
             id = RestrictedWindowIndicator.nativeCardId(pid: pid, windowId: target.windowId, taskId: prompt.taskId)
         } else {
             id = "handoff:\(prompt.id)"
         }
-        let existingIndex = deck.firstIndex { card in
-            if card.id == id { return true }
-            guard isBrowser, card.isBrowser, let tabId = target.browserTabId, let profile else { return false }
-            return card.browserTabId == tabId && card.browserProfile?.caseInsensitiveCompare(profile) == .orderedSame
+        if isBrowser, let instanceId = target.extensionInstanceId, let tabId = target.browserTabId {
+            deck.removeAll { $0.browserOperation?.extensionInstanceId == instanceId && $0.browserOperation?.tabId == tabId }
         }
+        let existingIndex = deck.firstIndex { $0.id == id }
         let app = isBrowser ? nil : target.pid.map { pid in
             AppDescriptor(pid: pid, name: target.appName ?? target.targetDisplayName, bundleId: target.bundleId,
                           windowTitle: target.windowTitle, windowId: target.windowId)
@@ -217,11 +193,11 @@ extension AppState {
         card.isWaitingForHuman = true
         card.handoffId = prompt.id
         card.isBusy = false
+        card.isBrowserInputBlocked = false
         card.isCompleted = false
         card.previewImage = nil
         card.caption = nil
         card.cursorPoint = nil
-        card.cursorLabel = nil
         card.lastActivityDate = Date()
         deck.insert(card, at: 0)
 
@@ -231,9 +207,6 @@ extension AppState {
         completionCleanupTask = nil
         taskIdleSettleTask?.cancel()
         taskIdleSettleTask = nil
-        deckShuffle.dipTask?.cancel()
-        deckShuffle.dipTask = nil
-        isDeckFrontDipping = false
         clearOverlay()
         var transaction = Transaction()
         transaction.disablesAnimations = true
@@ -276,115 +249,31 @@ extension AppState {
         }
     }
 
-    private nonisolated static func focusChromeTabViaAppleScript(tabId: Int?, url: String?, title: String?) -> Bool {
-        let script = """
-        on run argv
-            set targetTabId to item 1 of argv
-            set targetUrl to item 2 of argv
-            set targetTitle to item 3 of argv
-            tell application "Google Chrome"
-                if targetTabId is not "" then
-                    set targetIdNum to targetTabId as integer
-                    repeat with w in windows
-                        set tabIndex to 0
-                        repeat with t in tabs of w
-                            set tabIndex to tabIndex + 1
-                            if (id of t as integer) is targetIdNum then
-                                set active tab index of w to tabIndex
-                                if minimized of w then set minimized of w to false
-                                set index of w to 1
-                                activate
-                                return "ok"
-                            end if
-                        end repeat
-                    end repeat
-                end if
-                if targetUrl is not "" then
-                    repeat with w in windows
-                        set tabIndex to 0
-                        repeat with t in tabs of w
-                            set tabIndex to tabIndex + 1
-                            if (URL of t as text) is targetUrl or ((URL of t as text) starts with targetUrl) then
-                                set active tab index of w to tabIndex
-                                if minimized of w then set minimized of w to false
-                                set index of w to 1
-                                activate
-                                return "ok"
-                            end if
-                        end repeat
-                    end repeat
-                end if
-                if targetTitle is not "" then
-                    repeat with w in windows
-                        set tabIndex to 0
-                        repeat with t in tabs of w
-                            set tabIndex to tabIndex + 1
-                            if (title of t as text) contains targetTitle then
-                                set active tab index of w to tabIndex
-                                if minimized of w then set minimized of w to false
-                                set index of w to 1
-                                activate
-                                return "ok"
-                            end if
-                        end repeat
-                    end repeat
-                end if
-            end tell
-            return "not_found"
-        end run
-        """
-
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = [
-            "-e", script,
-            tabId.map(String.init) ?? "",
-            url ?? "",
-            title ?? ""
-        ]
-        let outPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return false }
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let output = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            return output == "ok"
-        } catch {
-            return false
-        }
-    }
-
     func upsertHUDCard(
         id: String,
         isBrowser: Bool,
         browserProfile: String? = nil,
         browserTabId: Int? = nil,
         browserUrl: String? = nil,
+        browserOperation: BrowserPreviewOperation? = nil,
         appDescriptor: AppDescriptor? = nil,
         title: String? = nil,
         previewImage: CGImage? = nil,
         sourceBounds: ScreenRect? = nil,
-        aspectRatio: CGFloat? = nil,
         isBusy: Bool? = nil,
+        isBrowserInputBlocked: Bool? = nil,
         isCompleted: Bool? = nil,
         caption: LiveActivityItem? = nil,
         cursorPoint: CGPoint? = nil,
-        cursorLabel: String? = nil,
         taskId: String? = nil,
         agentName: String? = nil,
-        isStep: Bool = false,
         refreshAgentActivity: Bool = true,
-        replacingPlaceholderAt pendingIdx: Int? = nil,
         promote: Bool
     ) {
         let trimmedAgent = agentName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let agent = trimmedAgent.flatMap { $0.isEmpty ? nil : $0 }
         let activityDate = refreshAgentActivity ? Date() : nil
-        // Agent activity never takes the front from a card that is still working: the deck's shuffle brings the
-        // other cards forward in turn (PreviewDeckFocus.shuffleTarget).
+        // Keep the current target until it yields or the user selects another one.
         let frontYields = PreviewDeckFocus.frontYieldsToActivity(deckFront)
         let canPromote = promote && frontYields
         if let existingIdx = hudDeck.firstIndex(where: { $0.id == id }) {
@@ -392,64 +281,27 @@ extension AppState {
             guard !card.isWaitingForHuman else { return }
             if let browserProfile { card.browserProfile = browserProfile }
             if let browserTabId { card.browserTabId = browserTabId }
+            if let browserOperation { card.browserOperation = browserOperation }
             if let browserUrl, !browserUrl.isEmpty { card.browserUrl = browserUrl }
             if let appDescriptor { card.appDescriptor = appDescriptor }
             if let title, !title.isEmpty { card.title = title }
             if let previewImage { card.previewImage = previewImage }
             if let sourceBounds { card.sourceBounds = sourceBounds }
-            if let aspectRatio { card.aspectRatio = aspectRatio }
             if let isBusy { card.isBusy = isBusy }
+            if let isBrowserInputBlocked { card.isBrowserInputBlocked = isBrowserInputBlocked }
             if let isCompleted { card.isCompleted = isCompleted }
             if let caption { card.caption = caption }
             if let cursorPoint { card.cursorPoint = cursorPoint }
-            if let cursorLabel { card.cursorLabel = cursorLabel }
             if let agent { card.agentName = agent }
             if let activityDate { card.lastActivityDate = activityDate }
-            card.recordDeckActivity(taskId: taskId, isStep: isStep, isFront: existingIdx == 0)
+            if let taskId, !taskId.isEmpty { card.taskId = taskId }
 
             if canPromote && existingIdx > 0 {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
-                    hudDeck.remove(at: existingIdx)
-                    hudDeck.insert(card, at: 0)
-                }
+                hudDeck.remove(at: existingIdx)
+                hudDeck.insert(card, at: 0)
                 syncFrontCardToUI()
             } else {
                 hudDeck[existingIdx] = card
-            }
-        } else if let pendingIdx {
-            let existing = hudDeck[pendingIdx]
-            guard !existing.isWaitingForHuman else { return }
-            var upgraded = HUDSessionCard(
-                id: id,
-                isBrowser: true,
-                browserProfile: browserProfile ?? existing.browserProfile,
-                browserTabId: browserTabId,
-                browserUrl: (browserUrl?.isEmpty == false) ? browserUrl : existing.browserUrl,
-                appDescriptor: appDescriptor ?? existing.appDescriptor,
-                title: (title?.isEmpty == false) ? title! : existing.title,
-                previewImage: previewImage ?? existing.previewImage,
-                sourceBounds: sourceBounds ?? existing.sourceBounds,
-                aspectRatio: aspectRatio ?? existing.aspectRatio,
-                isBusy: isBusy ?? existing.isBusy,
-                isCompleted: isCompleted ?? existing.isCompleted,
-                caption: caption ?? existing.caption,
-                cursorPoint: cursorPoint ?? existing.cursorPoint,
-                cursorLabel: cursorLabel ?? existing.cursorLabel,
-                lastActivityDate: activityDate ?? existing.lastActivityDate,
-                agentName: agent
-            ).carryingDeckState(of: existing)
-            upgraded.recordDeckActivity(taskId: taskId, isStep: isStep, isFront: pendingIdx == 0)
-            if canPromote && pendingIdx > 0 {
-                withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
-                    hudDeck.remove(at: pendingIdx)
-                    hudDeck.insert(upgraded, at: 0)
-                }
-                syncFrontCardToUI()
-            } else {
-                hudDeck[pendingIdx] = upgraded
-                if pendingIdx == 0 {
-                    syncFrontCardToUI()
-                }
             }
         } else {
             var newCard = HUDSessionCard(
@@ -462,27 +314,24 @@ extension AppState {
                 title: (title?.isEmpty == false) ? title! : (browserProfile.map { "Chrome (\($0))" } ?? appDescriptor?.name ?? String(localized: "Agent")),
                 previewImage: previewImage,
                 sourceBounds: sourceBounds,
-                aspectRatio: aspectRatio ?? (268.0 / 172.0),
                 isBusy: isBusy ?? false,
                 isCompleted: isCompleted ?? false,
                 caption: caption,
                 cursorPoint: cursorPoint,
-                cursorLabel: cursorLabel,
                 lastActivityDate: activityDate
                     ?? caption.map { Date(timeIntervalSince1970: Double($0.timestampMs) / 1000) }
                     ?? .distantPast,
                 agentName: agent
             )
-            newCard.recordDeckActivity(taskId: taskId, isStep: isStep, isFront: frontYields)
-            // A new card only takes the front when the front card yields; otherwise it joins the stack behind it.
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.82)) {
-                if frontYields {
-                    hudDeck.insert(newCard, at: 0)
-                } else {
-                    hudDeck.append(newCard)
-                }
-                trimDeckToLimit()
+            newCard.browserOperation = browserOperation
+            newCard.isBrowserInputBlocked = isBrowserInputBlocked ?? false
+            newCard.taskId = taskId.flatMap { $0.isEmpty ? nil : $0 }
+            if frontYields {
+                hudDeck.insert(newCard, at: 0)
+            } else {
+                hudDeck.append(newCard)
             }
+            trimDeckToLimit()
             if frontYields {
                 syncFrontCardToUI()
             }
@@ -533,19 +382,14 @@ extension AppState {
         hasCompletedHUDAction = front.isCompleted && !status.killSwitchTripped
         latestCaptionItem = front.caption
         virtualAgentPoint = front.cursorPoint
-        virtualAgentLabel = front.cursorLabel
 
         if front.isBrowser {
             showingFrozenBrowserFrame = true
-            isBrowserStreamActive = front.isBusy || isBrowserStreamActive
+            isBrowserStreamActive = front.browserOperation != nil
             syncLiveStream()
             if let cgImage = front.previewImage {
-                let w = Int(front.sourceBounds?.width ?? 1280)
-                let h = Int(front.sourceBounds?.height ?? 800)
                 videoSink.pushCGImage(
                     cgImage,
-                    width: max(1, w),
-                    height: max(1, h),
                     sourceBounds: front.sourceBounds,
                     sourceName: front.title
                 )
@@ -568,12 +412,8 @@ extension AppState {
                 videoSink.reset()
             }
             if let cgImage = front.previewImage, !previewShowsCardApp {
-                let w = cgImage.width
-                let h = cgImage.height
                 videoSink.pushCGImage(
                     cgImage,
-                    width: max(1, w),
-                    height: max(1, h),
                     sourceBounds: front.appDescriptor?.windowBounds ?? front.sourceBounds,
                     sourceName: front.title,
                     isBrowser: false,
@@ -655,9 +495,6 @@ extension AppState {
                     self.hideHUD(userInitiated: false)
                 }
             } else {
-                for card in self.hudDeck where isFinished(card) && card.isBrowser {
-                    self.engine.chromeBridge.stopStream(profileQuery: card.browserProfile, tabId: card.browserTabId)
-                }
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                     self.hudDeck = remaining
                 }
@@ -681,6 +518,7 @@ extension AppState {
         guard !isHandoffPreviewPrivate else { return }
         taskIdleSettleTask?.cancel()
         taskIdleSettleTask = nil
+        if hudDeck.contains(where: { $0.browserOperation != nil }) { return }
         captionClearTask?.cancel()
         captionClearTask = nil
         isAgentBusy = false
@@ -695,10 +533,8 @@ extension AppState {
                 hudDeck[idx].isBusy = false
                 hudDeck[idx].caption = nil
                 hudDeck[idx].cursorPoint = nil
-                hudDeck[idx].cursorLabel = nil
             }
             isBrowserStreamActive = false
-            engine.chromeBridge.stopActiveStreams()
         }
         refreshActiveAgentNames()
     }

@@ -429,13 +429,13 @@ extension UseMacCLI {
         case "start":
             return CommandHelp(
                 usage: ["usemac start [--summary \"<text>\"] [--agent <name>] [--app <name>] [--profile <name>] [--tab <id>] [--task <taskId>]"],
-                summary: "Call once at the start of a multi-step task so the floating live preview opens once and stays open between steps. Prints a taskId: pass it as --task to every later command (or export USEMAC_TASK=<taskId>). When several agents work at once, a browser command without --tab then goes to this task's own last tab, not another agent's, and finishing this task only closes the tabs it opened. While the task runs, the windows and tabs it acts in are its own: another task's act there fails with TARGET_BUSY (exit 6) until this one is done. --agent names the agent on its preview cards.",
+                summary: "Start a tracked multi-step task. Browser previews appear while a command is running on a verified tab. Prints a taskId: pass it as --task to every later command (or export USEMAC_TASK=<taskId>). When several agents work at once, a browser command without --tab then goes to this task's own last tab, not another agent's, and finishing this task only closes the tabs it opened. While the task runs, the windows and tabs it acts in are its own: another task's act there fails with TARGET_BUSY (exit 6) until this one is done. --agent names the agent on its preview cards.",
                 examples: ["usemac start --summary \"Reviewing dashboard\" --agent \"Claude Code\""]
             )
         case "stop", "done", "complete":
             return CommandHelp(
                 usage: ["usemac done [--summary \"<text>\"] [--task <taskId>] [--app <name>] [--profile <name>] [--tab <id>] [--keep-tab <id,id>] [--keep-tabs]   (aliases: stop, complete)"],
-                summary: "Call once when the whole task is finished: shows the completion state and closes the live preview. About 2 s later UseMac closes the Chrome tabs it opened (never your own tabs, the tab you are looking at, or tabs with a running download). --keep-tab keeps the page with the result; --keep-tabs keeps them all. With --task, only that task's tabs close: tabs other running tasks opened are never closed. Prints what the task did (with --json: taskSummary with requests, actions, failedActions, blocked, tabsOpened, tabsClosed, tabsClosing, durationMs).",
+                summary: "Call once when the whole task is finished to release its targets and report what it did. About 2 s later UseMac closes the Chrome tabs it opened (never your own tabs, the tab you are looking at, or tabs with a running download). --keep-tab keeps the page with the result; --keep-tabs keeps them all. With --task, only that task's tabs close: tabs other running tasks opened are never closed. Prints what the task did (with --json: taskSummary with requests, actions, failedActions, blocked, tabsOpened, tabsClosed, tabsClosing, durationMs).",
                 examples: ["usemac done --summary \"Report exported\"", "usemac done --summary \"Invoice ready\" --keep-tab 123"]
             )
         case "audit":

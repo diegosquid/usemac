@@ -147,7 +147,7 @@ extension ActionExecutor {
             return refusedWithNode
         }
 
-        pulse(point, label: resolved.node?.id ?? "click", targetApp: targetApp, onOverlayEvent: onOverlayEvent)
+        pulse(point, label: resolved.node?.id ?? "click", isClick: true, targetApp: targetApp, onOverlayEvent: onOverlayEvent)
         let ok = postMouseClick(
             at: point,
             button: .left,
@@ -252,7 +252,7 @@ extension ActionExecutor {
             return refused
         }
 
-        pulse(point, label: resolved.node?.id ?? "doubleClick", targetApp: targetApp, onOverlayEvent: onOverlayEvent)
+        pulse(point, label: resolved.node?.id ?? "doubleClick", isClick: true, targetApp: targetApp, onOverlayEvent: onOverlayEvent)
         let ok = postMouseClick(
             at: point,
             button: .left,
@@ -301,7 +301,7 @@ extension ActionExecutor {
             return refused
         }
 
-        pulse(point, label: resolved.node?.id ?? "rightClick", targetApp: targetApp, onOverlayEvent: onOverlayEvent)
+        pulse(point, label: resolved.node?.id ?? "rightClick", isClick: true, targetApp: targetApp, onOverlayEvent: onOverlayEvent)
         let ok = postMouseClick(
             at: point,
             button: .right,

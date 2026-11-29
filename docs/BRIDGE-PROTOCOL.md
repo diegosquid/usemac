@@ -108,7 +108,7 @@ as 64 lowercase hex characters. Proofs are compared in constant time. `|` below 
 
 - The extension ignores `request`, `cancel`, `tab_control` and recorder commands.
 - The daemon never sends those commands before `ready`, and drops `response`, `frame`, `cursor`,
-  `stream_stopped`, `profile_info`, and recorder frames. An unauthenticated session is never listed as a connected profile for agents.
+  `stream_stopped`, `tab_activity`, `profile_info`, and recorder frames. An unauthenticated session is never listed as a connected profile for agents.
 - `ping` / `pong` frames are allowed in any state.
 
 ### Test vector
@@ -128,6 +128,21 @@ Daemon → extension requests keep the existing shape: `{"type":"request","id":"
 `command` one of `tabs`, `open`, `observe`, `extract`, `screenshot`, `act`, `focus_tab`, `stop_stream`,
 `close_owned_tabs`, `reload_extension`.
 Extension → daemon frames keep the existing shapes: `response`, `frame`, `cursor`, `stream_stopped`, `ping`.
+
+### `tab_activity` (extension → daemon)
+
+Extensions that advertise `tab_activity` send this message once a command is running on a resolved Chrome tab.
+
+```json
+{"type":"tab_activity","tabId":123,"requestId":"<request id>","state":"started"}
+```
+
+The state is `started`, `blocked`, `resumed` or `ended`. The extension sends `blocked` only while an operation is
+at the user-input gate. It tags the operation's `frame` and `cursor` messages with the same `requestId`.
+The daemon associates them with the authenticated connection, exact tab and pending request.
+An untagged frame can still be used by older clients. The current live preview requires a frame from a
+current operation and an extension with this capability. Sending `tab_url` with `removed: true` invalidates
+the tab even if its stream was previously detached. A disconnect invalidates every operation on that connection.
 
 ### `cancel` (new, daemon → extension)
 
@@ -324,10 +339,9 @@ Reload):
 
 ## Tab indicator (`tab_control`, `stop_requested`)
 
-While an agent controls a tab and the user can see it (the active tab of a window that is not minimized), the
-extension draws a blue border around the viewport and a pill at the top center: "UseMac is controlling this tab",
-the current step when there is one ("Clicking Save"), and a **Stop** button. It draws through the debugger it is
-already attached with, in the `usemac` isolated world of the top document, so it needs no extra permission:
+On a visible tab under agent control, the extension draws a blue border and a pill with the current operation
+status and a **Stop** button. The preview shows cursor movement and click markers. The extension draws the
+indicator in the top document's `usemac` isolated world through its existing debugger connection.
 
 - one `<usemac-tab-indicator>` host under `<html>` (not `<body>`), `aria-hidden`, with a **closed** shadow root,
   `position: fixed`, the highest z-index (and the top layer through a manual popover where Chrome supports it).
@@ -391,9 +405,10 @@ ends that handoff only, never the emergency stop. Take over cannot be sent from 
 
 ### `frame.indicator`
 
-`frame` messages carry `"indicator": true` while the indicator is on screen in that frame (screencast frames of a
-visible tab show what Chrome paints). The daemon does not reuse such frames as an agent's screenshot (`vision_query`
-takes a fresh capture instead). Frames without the field (older extensions) count as plain.
+`frame` messages carry `"indicator": true` when a screencast frame may contain the tab indicator. The daemon
+excludes these frames from the live preview and vision. During an operation the extension sends clean captures
+when the indicator could be present, with the indicator's pixels briefly suppressed and its controls still active.
+Frames without the field (older extensions) count as plain.
 
 
 ## Chrome recorder
