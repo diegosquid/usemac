@@ -6,6 +6,30 @@
     <description>Official automatic updates for UseMac (macOS 15+ Apple Silicon).</description>
     <language>en</language>
     <item>
+      <title>Version 1.1.0</title>
+      <sparkle:version>71</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <pubDate>Sun, 29 Nov 2026 02:07:32 GMT</pubDate>
+      <description><![CDATA[
+        <h3>What's New in UseMac 1.1</h3>
+        <ul>
+          <li><strong>A smaller live preview.</strong> See the whole Chrome viewport, the agent's pointer and its clicks. Hover over the preview to show the controls.</li>
+          <li><strong>Only the tabs in use.</strong> The preview follows active browser operations and clears when they finish. Chrome offers <strong>Resume</strong> when an operation is waiting for you.</li>
+          <li><strong>Cleaner prompts.</strong> Approval and human handoff use a simpler layout.</li>
+        </ul>
+        <p>After updating, reload the UseMac Browser Bridge from Settings → Chrome Extension. If you loaded the extension from another folder, load the bundled copy from /Applications/UseMac.app/Contents/Resources/chrome-extension to receive app updates.</p>
+        <p>See the <a href="https://github.com/diegosquid/usemac/blob/main/CHANGELOG.md">full changelog</a>.</p>
+      ]]></description>
+      <enclosure
+        url="https://usemac.app/downloads/usemac-1.1.0-arm64.dmg"
+        sparkle:edSignature="QnHR/+kYKZw7YQJsPkjJNSnPFaKRn1ITQhAKbADivF4GltC9xOZM47ey12z37Kd0Xko+20S0EL0sgftukq0KCg=="
+        length="13962024"
+        type="application/octet-stream"
+        sparkle:os="macos"
+      />
+    </item>
+    <item>
       <title>Version 1.0.0</title>
       <sparkle:version>70</sparkle:version>
       <sparkle:shortVersionString>1.0.0</sparkle:shortVersionString>
