@@ -1078,8 +1078,7 @@ test("tab-indicator.js caches the 9.5KB bootstrap once per contextId and sends t
   }
   assert.equal(pages.page(TAB).shown, true);
 
-  // Trigger multiple subsequent indicator updates (step label + screenshot capture hide/show)
-  sb.call("emitCursor", TAB, 100, 100, "click", "Clicking Save");
+  // Exercise the fast dispatcher through the screenshot capture hide/show.
   await sb.request({ type: "request", id: nextId(), command: "screenshot", tabId: TAB });
   await new Promise((r) => setTimeout(r, 40));
 

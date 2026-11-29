@@ -102,6 +102,8 @@ function getOrCreateTabSession(tabId) {
       lastFrameAt: 0,
       capturePumpTimer: null,
       captureInFlight: false,
+      lastPreviewCaptureAt: 0,
+      ignorePreviewRepaintsUntil: 0,
       idleTimer: null,
       // Whether the user can see the tab (see isTabVisibleToUser). Only decides where preview frames come from.
       visibleToUser: false,

@@ -59,7 +59,7 @@ Whenever you automate **Google Chrome**, use the `browser_*` methods (socket), `
 - **Tabs**: for tab-scoped calls without `tabId`, a task (see `task_start` / piggybacked `taskStart`) uses the last tab it opened or named, so it never lands in another agent's tab. Without a task the call uses the last tab UseMac used or a tab in the `UseMac` tab group; if there is none it returns `NO_USEMAC_TAB`. Open a background tab with `browser_open`, or list the user's tabs with `browser_tabs` and pass a `tabId`.
 - **URLs**: `browser_open`, `browser_batch`, and `openURL`/`navigate` steps accept only `http://`, `https://` and `about:blank`. A URL without a scheme gets `https://`; anything else returns `URL_BLOCKED`.
 - **Tab size**: UseMac never resizes a tab. Pages are observed and captured at the size Chrome gives them, background tabs included, and `@bN` coordinates use that size. Opt-in `emulation` only sets color scheme and touch, on UseMac-owned background tabs. On `browser_screenshot`, `viewportWidth`/`viewportHeight` (CLI `--width`/`--height`) fit the image without resizing the page. Legacy screenshot `deviceScaleFactor` (CLI `--scale`) is ignored.
-- **Tab indicator**: Typing or clicking in the main document or a same-origin iframe of a tab the agent controls pauses the agent there. Chrome shows **You're using this tab, agent paused · Resume**. Let the user resume it; don't try to resume it yourself.
+- **Tab indicator**: Typing or clicking in the main document or a same-origin iframe of a tab the agent controls can block its next action. Chrome shows **Resume** while that action is blocked. Let the user resume it; don't try to resume it yourself.
 - **Element, diff-crop, and full-page screenshots**:
   - With `diffCrop: true` (or explicit `region`), UseMac crops to the changed bounding box (`dirtyRect`) using a fast `16×10` tile diff.
   - With `elementId` or `selector` (CLI `--element`/`--selector`), the element is scrolled into view only if it isn't fully visible. An element bigger than the tab's viewport comes back as the part on screen, from its top-left corner, with `truncated: true`.
@@ -109,7 +109,7 @@ Whenever you automate **Google Chrome**, use the `browser_*` methods (socket), `
 | `skill_save` | Save or update (or remove with `delete: true`) a reusable, parameterized `{{param}}` workflow macro (`name`, `description`, `target`, `app`, `urlPattern`, `params`, `steps`). |
 | `skill_run` | Deterministically replay a saved skill (`name`, `params`, `app`, `profile`, `tabId`, `stopOnError`, `returnObservation`, `returnDiffOnly`, `observationMode`) under full safety governance. |
 | `skill_list` | List saved skills, optionally filtered by `query`, `target`, `app`, or `url`. |
-| `task_start` | Open and hold the floating live preview across a multi-step task. Returns a `taskId` to pass on every later request; `agent` names you on the preview cards. Can be piggybacked as `taskStart` on any request. |
+| `task_start` | Start a tracked multi-step task. Returns a `taskId` to pass on every later request; `agent` names you on the preview cards. Can be piggybacked as `taskStart` on any request. |
 | `task_complete` | Show the task's completion state, close its preview cards, then close eligible Chrome tabs it opened (`keepTabIds`/`keepTabs` to keep them). Returns a `taskSummary`. Can be piggybacked as `taskComplete` on any request. |
 | `human_handoff` | Start, await, inspect or cancel a handoff in the UseMac HUD. See the handoff instructions below. |
 | `report_prepare` | Prepare a problem report the user reviews in UseMac before anything is sent (`reportPrepare`: `summary` required, `title`, `taskId`). Answers at once with `problemReport.status` `awaiting_user_review`. See [section 8](#8-reporting-a-problem). |
@@ -209,7 +209,7 @@ UseMac uses Apple's native Vision framework (`VNRecognizeTextRequest` on the App
 
 The fixed live preview centers wide pages horizontally, cropping both sides equally while keeping the top aligned. This only affects the preview, not the page or screenshot bounds.
 
-Call `task_start` / `task_complete` (or piggyback `taskStart` / `taskComplete` on your first and last requests) so the floating preview stays steady and closes cleanly:
+Call `task_start` / `task_complete` (or piggyback `taskStart` / `taskComplete` on your first and last requests) so UseMac can attribute each operation and clean up the task’s tabs:
 
 ```json
 {"method":"task_start","taskStart":{"summary":"Reviewing dashboard"}}

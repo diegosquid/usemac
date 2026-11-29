@@ -13,13 +13,17 @@ extension ChromeExtensionBridge {
     func cancelHandoffCommands(operationIds: [String], error: RPCErrorPayload) {
         guard !operationIds.isEmpty else { return }
         let ids = Set(operationIds)
-        let cancelled = lock.withLock {
+        let (cancelled, previewHandler) = lock.withLock {
             let matches = pendingRequests.filter { $0.value.operationId.map(ids.contains) == true }
-            return matches.map { id, pending -> (String, PendingRequest, NWConnection?) in
+            var previewHandler: (@Sendable () -> Void)?
+            let cancelled = matches.map { id, pending -> (String, PendingRequest, NWConnection?) in
                 pendingRequests.removeValue(forKey: id)
+                if let handler = endPreviewRequestLocked(id, sessionId: pending.sessionId) { previewHandler = handler }
                 return (id, pending, sessions[pending.sessionId]?.connection)
             }
+            return (cancelled, previewHandler)
         }
+        previewHandler?()
         for (requestId, pending, connection) in cancelled {
             pending.timeoutTask.cancel()
             if pending.sendsCancel, let connection {
@@ -163,20 +167,27 @@ extension ChromeExtensionBridge {
     }
 
     func sendHandoffTabControl(entering: Bool, tabId: Int, profileQuery: String?, title: String? = nil) {
-        let target: (NWConnection, Bool, String, Recording?)? = lock.withLock {
+        let target: (NWConnection, Bool, String, Recording?, (@Sendable () -> Void)?)? = lock.withLock {
             guard let session = resolveSessionLocked(profileQuery: profileQuery) else { return nil }
-            if entering { session.privateTabs.insert(tabId) }
-            else { session.privateTabs.remove(tabId) }
+            var previewHandler: (@Sendable () -> Void)?
+            if entering {
+                session.privateTabs.insert(tabId)
+                if session.previewActivities.removeValue(forKey: tabId) != nil { previewHandler = _onBrowserPreviewChanged }
+            } else {
+                session.privateTabs.remove(tabId)
+            }
             dropFramesLocked(tabId: tabId, instanceId: session.targetInstanceId)
-            return (session.connection, session.capabilities.contains("human_handoff"), session.id, recordings[session.id])
+            return (session.connection, session.capabilities.contains("human_handoff"),
+                    session.id, recordings[session.id], previewHandler)
         }
-        guard let (connection, supported, sessionId, recording) = target else { return }
+        guard let (connection, supported, sessionId, recording, previewHandler) = target else { return }
+        previewHandler?()
         if supported {
             sendEncodable(TabControlWireMessage(state: entering ? "human_handoff" : "handoff_ended", tabId: tabId,
                                                 title: entering ? title : nil), on: connection)
         } else if entering {
             // Legacy extensions do not understand private mode. Stop their capture rather than sending an unknown command.
-            stopStream(profileQuery: profileQuery, tabId: tabId)
+            stopStream(tabId: tabId, targetSessionId: sessionId)
         }
         if entering, let recording, recording.tabId == tabId {
             if !supported {
@@ -338,6 +349,15 @@ extension ChromeExtensionBridge {
 
     /// The kill switch or Pause stopped the agent: every controlled tab's pill says "Stopped" for a few seconds.
     public func sendTabControlStopped() {
+        let handler: (@Sendable () -> Void)? = lock.withLock {
+            var changed = false
+            for session in sessions.values where !session.previewActivities.isEmpty {
+                session.previewActivities.removeAll()
+                changed = true
+            }
+            return changed ? _onBrowserPreviewChanged : nil
+        }
+        handler?()
         broadcastTabControl(TabControlWireMessage(state: "stopped", keepTabIds: nil))
     }
 

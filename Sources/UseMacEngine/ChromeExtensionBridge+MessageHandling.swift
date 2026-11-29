@@ -29,6 +29,9 @@ extension ChromeExtensionBridge {
                 sendEncodable(PongWireMessage(), on: conn)
             }
 
+        case .tabActivity(let payload):
+            if let payload { handleTabActivity(payload, sessionId: sessionId) }
+
         case .frame(let payload):
             guard let payload else { return }
             handleFrame(payload, sessionId: sessionId)
@@ -92,9 +95,21 @@ extension ChromeExtensionBridge {
             tabUrlsBySession[profileKey]?.removeValue(forKey: tabId)
             session.loadingTabs.remove(tabId)
             dropFramesLocked(tabId: tabId, instanceId: session.targetInstanceId)
+            let changed = session.previewActivities.removeValue(forKey: tabId) != nil
+            let previewHandler = changed ? _onBrowserPreviewChanged : nil
+            let wasStreaming = session.streamingTabId == tabId
+            if wasStreaming {
+                session.streamingTabId = nil
+                session.streamingUrl = nil
+                session.streamingTitle = nil
+            }
+            let profilesHandler = wasStreaming ? _onProfilesChanged : nil
+            let snapshot = wasStreaming ? readySessionsLocked().map(\.status) : []
             let lost = onHandoffTargetLost
             let instanceId = session.targetInstanceId
             lock.unlock()
+            previewHandler?()
+            profilesHandler?(snapshot)
             lost?(instanceId, tabId)
             revokeRecording(sessionId: sessionId, tabId: tabId, reason: "closed")
             lock.lock()
@@ -163,12 +178,7 @@ extension ChromeExtensionBridge {
         let sessionBrowser = sessions[sessionId]?.browser ?? NativeBrowserSiteRules.googleChrome
         lock.unlock()
         if Self.targetRulesBlockFrame(url: payload.url, browser: sessionBrowser) {
-            lock.lock()
-            let profileName = sessions[sessionId]?.profileName
-            lock.unlock()
-            if let profileName {
-                stopStream(profileQuery: profileName, tabId: payload.tabId)
-            }
+            stopStream(tabId: payload.tabId, targetSessionId: sessionId)
             return
         }
 
@@ -179,6 +189,11 @@ extension ChromeExtensionBridge {
         }
         if let tabId = payload.tabId,
            session.privateTabs.contains(tabId) || _isTargetReserved?(session.targetInstanceId, tabId) == true {
+            lock.unlock()
+            return
+        }
+        let previewOperation = previewOperationLocked(session: session, tabId: payload.tabId, requestId: payload.requestId)
+        guard payload.requestId == nil || previewOperation != nil else {
             lock.unlock()
             return
         }
@@ -214,6 +229,7 @@ extension ChromeExtensionBridge {
             if let oldestKey { cachedFramesByTab.removeValue(forKey: oldestKey) }
         }
 
+        let previewHandler = _onBrowserPreviewFrame
         let frameHandler = _onBrowserFrame
         let profilesHandler = changed ? _onProfilesChanged : nil
         let snapshot = changed ? readySessionsLocked().map(\.status) : []
@@ -223,6 +239,7 @@ extension ChromeExtensionBridge {
             profilesHandler?(snapshot)
         }
         frameHandler?(payload.tabId, jpegData, width, height, profileName, title)
+        if let previewOperation, !cached.showsIndicator { previewHandler?(previewOperation, cached) }
     }
 
     private func handleCursor(_ payload: CursorPayload, sessionId: String) {
@@ -235,6 +252,8 @@ extension ChromeExtensionBridge {
         let resolvedTabId = payload.tabId ?? session.streamingTabId
         let profileName = session.profileName
         let handler = _onBrowserCursor
+        let previewOperation = previewOperationLocked(session: session, tabId: payload.tabId, requestId: payload.requestId)
+        let previewHandler = _onBrowserPreviewCursor
         lock.unlock()
 
         let event = BrowserCursorEvent(
@@ -248,6 +267,7 @@ extension ChromeExtensionBridge {
             label: payload.label
         )
         handler?(event)
+        if let previewOperation { previewHandler?(previewOperation, event) }
     }
 
     private func handleStreamStopped(_ payload: StreamStoppedPayload?, sessionId: String) {
@@ -257,6 +277,14 @@ extension ChromeExtensionBridge {
             return
         }
         let stoppedTabId = payload?.tabId ?? session.streamingTabId
+        let changed: Bool
+        if let tabId = payload?.tabId {
+            changed = session.previewActivities.removeValue(forKey: tabId) != nil
+        } else {
+            changed = !session.previewActivities.isEmpty
+            session.previewActivities.removeAll()
+        }
+        let previewHandler = changed ? _onBrowserPreviewChanged : nil
         let instanceId = session.targetInstanceId
         let cancelHandler = _onUserCancelledDebugger
         let targetLost = onHandoffTargetLost
@@ -276,6 +304,7 @@ extension ChromeExtensionBridge {
         let endedHandler = _onTabStreamEnded
         lock.unlock()
 
+        previewHandler?()
         if let stoppedTabId, payload?.reason == "canceled_by_user" || payload?.reason == "closed" {
             if payload?.reason == "canceled_by_user" { cancelHandler?(instanceId, stoppedTabId) }
             else { targetLost?(instanceId, stoppedTabId) }

@@ -140,6 +140,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
     var _listeningPort: UInt16 = 0
     var _baseCommandTimeoutSeconds: TimeInterval = 15.0
+    var _onBrowserPreviewChanged: (@Sendable () -> Void)?
+    var _onBrowserPreviewFrame: (@Sendable (BrowserPreviewOperation, CachedBrowserFrame) -> Void)?
+    var _onBrowserPreviewCursor: (@Sendable (BrowserPreviewOperation, BrowserCursorEvent) -> Void)?
     var _onBrowserFrame: (@Sendable (_ tabId: Int?, _ jpegData: Data, _ viewportWidth: Int, _ viewportHeight: Int, _ profileName: String, _ title: String) -> Void)?
     var _onBrowserCursor: (@Sendable (BrowserCursorEvent) -> Void)?
     var _onBrowserStreamStopped: (@Sendable (_ profileName: String, _ tabId: Int?) -> Void)?
@@ -340,6 +343,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let hadReadyProfiles = !readySessionsLocked().isEmpty
         let hadPendingPairing = !pendingPairingProfilesLocked().isEmpty
         let activeSessions = Array(sessions.values)
+        let previewHandler = activeSessions.contains { !$0.previewActivities.isEmpty } ? _onBrowserPreviewChanged : nil
         let streamingSessions = activeSessions.filter { $0.isReady && $0.streamingTabId != nil }
         sessions.removeAll()
         sessionOrder.removeAll()
@@ -355,6 +359,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let targetLost = onHandoffTargetLost
         lock.unlock()
 
+        previewHandler?()
         for session in activeSessions {
             session.cancelChallengeTimeout()
             session.connection.cancel()
@@ -491,6 +496,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
         let hadPendingPairing = !pendingPairingProfilesLocked().isEmpty
         let activeSessions = Array(sessions.values)
+        let previewHandler = activeSessions.contains { !$0.previewActivities.isEmpty } ? _onBrowserPreviewChanged : nil
         sessions.removeAll()
         sessionOrder.removeAll()
         tabUrlsBySession.removeAll()
@@ -504,6 +510,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let targetLost = onHandoffTargetLost
         lock.unlock()
 
+        previewHandler?()
         activeListener?.cancel()
         for session in activeSessions {
             session.cancelChallengeTimeout()

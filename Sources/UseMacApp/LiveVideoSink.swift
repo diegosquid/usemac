@@ -7,6 +7,8 @@ import UseMacProtocol
 @MainActor
 public final class LiveVideoSink: ObservableObject {
     @Published public private(set) var hasReceivedFrame: Bool = false
+    // Pixel dimensions lay out the image; sourceBounds describes the coordinate space for overlays.
+    @Published public private(set) var frameSize: CGSize = .zero
     @Published public private(set) var sourceBounds: ScreenRect?
     @Published public private(set) var sourceName: String = String(localized: "Agent")
     @Published public private(set) var isWindowCapture: Bool = false
@@ -55,8 +57,6 @@ public final class LiveVideoSink: ObservableObject {
     /// cached native window thumbnail.
     public func pushCGImage(
         _ cgImage: CGImage,
-        width: Int,
-        height: Int,
         sourceBounds: ScreenRect?,
         sourceName: String,
         isBrowser: Bool = true,
@@ -64,8 +64,8 @@ public final class LiveVideoSink: ObservableObject {
     ) {
         applyFrame(
             contents: cgImage,
-            width: width,
-            height: height,
+            width: cgImage.width,
+            height: cgImage.height,
             sourceBounds: sourceBounds,
             sourceName: sourceName,
             isWindow: true,
@@ -93,6 +93,8 @@ public final class LiveVideoSink: ObservableObject {
             targetLayer.contents = contents
             CATransaction.commit()
         }
+        let size = CGSize(width: width, height: height)
+        if frameSize != size { frameSize = size }
         if !hasReceivedFrame { hasReceivedFrame = true }
         if self.sourceBounds != sourceBounds { self.sourceBounds = sourceBounds }
         if self.sourceName != sourceName { self.sourceName = sourceName }
@@ -105,6 +107,7 @@ public final class LiveVideoSink: ObservableObject {
     public func reset() {
         latestSurface = nil
         hasReceivedFrame = false
+        frameSize = .zero
         sourceBounds = nil
         sourceName = String(localized: "Agent")
         isWindowCapture = false

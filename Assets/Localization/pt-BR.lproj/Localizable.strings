@@ -53,12 +53,9 @@
 "Expand Live View" = "Expandir pré-visualização";
 "Hide HUD (⌥Space)" = "Ocultar HUD (⌥Space)";
 "Stopped" = "Parado";
-"Working in Chrome" = "Trabalhando no Chrome";
 "Your own tabs are not shown in the preview." = "Suas próprias abas não aparecem na pré-visualização.";
 "Done" = "Concluído";
-"by %@" = "por %@";
 "Minimize to Pill" = "Minimizar";
-"Close Front Card" = "Fechar cartão da frente";
 "Close Preview (⌥Space)" = "Fechar pré-visualização (⌥Space)";
 "Screen Recording required" = "Gravação de Tela necessária";
 "Enable Live View" = "Ativar pré-visualização";
@@ -90,23 +87,13 @@
 "Every Chrome profile will disconnect until you paste the new key into its extension popup." = "Todos os perfis do Chrome serão desconectados até você colar a nova chave no pop-up da extensão de cada um.";
 "Reset key" = "Redefinir chave";
 "Cancel" = "Cancelar";
-"Clicking" = "Clicando";
-"Typing…" = "Digitando…";
-"Scrolling" = "Rolando";
 "Reset permission entries?" = "Redefinir as entradas de permissão?";
 "UseMac will be removed from the missing permission lists in System Settings so you can add it again." = "O UseMac será removido das listas de permissões pendentes nos Ajustes do Sistema para que você possa adicioná-lo de novo.";
 "Reset" = "Redefinir";
 "Agent" = "Agente";
-"Double-clicking" = "Clicando duas vezes";
-"Right-clicking" = "Clicando com o botão direito";
-"Pressing key" = "Pressionando tecla";
-"Focusing" = "Focando";
-"Observing" = "Observando";
-"Inspecting" = "Inspecionando";
 
 /* ApprovalPromptWindow: the Ask prompt. Its buttons and footnote stay in English for now. */
 "Allow this step?" = "Permitir esta etapa?";
-"Denied in %lld s" = "Negado em %lld s";
 
 /* AuditLogView: Settings → History */
 "All" = "Todos";
@@ -483,7 +470,6 @@
 "Human input needed" = "Sua ação é necessária";
 "Open tab" = "Abrir aba";
 "Open window" = "Abrir janela";
-"Only your click answers" = "Só o seu clique responde";
 "+%lld waiting" = "+%lld aguardando";
 "You're on %@" = "Você está em %@";
 
@@ -551,3 +537,17 @@
 "Chrome could not finish the recording." = "O Chrome não conseguiu terminar a gravação.";
 "Recording discarded." = "Gravação descartada.";
 "No actions were recorded. Interact with the selected tab before stopping." = "Nenhuma ação foi gravada. Interaja com a aba selecionada antes de parar.";
+
+// Live preview and intervention
+"Show next active preview" = "Mostrar o próximo alvo ativo";
+"Time remaining" = "Tempo restante";
+"%lld seconds" = "%lld segundos";
+"Only you can respond" = "Só você pode responder";
+"Deny" = "Negar";
+"Allow for this task" = "Permitir nesta tarefa";
+"Allow once" = "Permitir uma vez";
+"For this task: also allows %@ here until the task ends." = "Nesta tarefa, a permissão vale para %@ neste destino até o fim.";
+"⌘/⌃ shortcuts" = "atalhos com ⌘ ou ⌃";
+"uploads" = "envios de arquivos";
+"page scripts" = "scripts da página";
+"actions in this target" = "ações neste destino";

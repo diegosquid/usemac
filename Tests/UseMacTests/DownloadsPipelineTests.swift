@@ -301,8 +301,8 @@ final class DownloadsPipelineTests: XCTestCase {
             XCTAssertEqual(cards.map(\.subtitle), ["1 download", "2 responses"])
             XCTAssertEqual(cards.map(\.browserTabId), [nil, 42])
             let downloadsActivity = try XCTUnwrap(cards.first)
-            let observation = try XCTUnwrap(PreviewDeckFocus.ProfileObservation(downloadsActivity))
-            XCTAssertTrue(observation.matchesCard(tabId: 42, profile: downloadsActivity.browserProfile, taskId: taskId))
+            XCTAssertEqual(downloadsActivity.taskId, taskId)
+            XCTAssertNotNil(downloadsActivity.browserProfile)
         }
     }
 

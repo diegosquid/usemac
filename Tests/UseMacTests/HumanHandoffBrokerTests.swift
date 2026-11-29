@@ -396,15 +396,9 @@ final class HumanHandoffBrokerTests: XCTestCase {
             isBrowser: false, isChromium: false, isFront: false, hasPreview: false, lastAttempt: nil, now: now
         ))
 
-        XCTAssertFalse(PreviewDeckFocus.frontYieldsToActivity(.init(isBrowser: true, isWaitingForHuman: true)))
-        XCTAssertTrue(PreviewDeckFocus.frontYieldsToActivity(.init(isBrowser: true)))
-        let behind = [PreviewDeckFocus.ShuffleCard(id: "new", lastStep: now)]
-        XCTAssertNil(PreviewDeckFocus.shuffleTarget(
-            front: .init(id: "private", isWaitingForHuman: true), behind: behind, frontSince: old, now: now, paused: false
-        ))
-        XCTAssertEqual(PreviewDeckFocus.shuffleTarget(
-            front: .init(id: "normal"), behind: behind, frontSince: old, now: now, paused: false
-        ), "new")
+        XCTAssertFalse(PreviewDeckFocus.frontYieldsToActivity(.init(isBrowser: true, isCompleted: true, isWaitingForHuman: true)))
+        XCTAssertTrue(PreviewDeckFocus.frontYieldsToActivity(.init(isBrowser: true, isCompleted: true)))
+
     }
 
     func testWaitingDeadlineEndsOperationAndReleasesReservation() async throws {

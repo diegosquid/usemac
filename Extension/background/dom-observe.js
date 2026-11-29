@@ -1016,8 +1016,8 @@ async function observeTab(tabId, maxElements = 280, options = {}) {
         screenshotBase64 = shot.data;
         screenshotWidth = shot.width;
         screenshotHeight = shot.height;
-        // Reuse this capture for the preview frame (no indicator since it was captured with indicator hidden).
-        emitPreviewFrameData(tabId, shot.data, false);
+        // The preview only reuses agent screenshots from tabs that couldn't have painted the indicator.
+        emitPreviewFrameData(tabId, shot.data);
       }
     } catch (_) {}
   }

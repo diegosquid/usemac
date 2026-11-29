@@ -68,8 +68,6 @@ extension AppState {
         ), !chromePreviewHidden else { return }
         videoSink.pushCGImage(
             cgImage,
-            width: max(1, cgImage.width),
-            height: max(1, cgImage.height),
             sourceBounds: front.appDescriptor?.windowBounds ?? front.sourceBounds,
             sourceName: front.title,
             isBrowser: false,
@@ -100,6 +98,7 @@ extension AppState {
         var removedIds: Set<String> = []
         var settledIds: Set<String> = []
         for (index, card) in hudDeck.enumerated() {
+            guard card.browserOperation == nil else { continue }
             let appRunning: Bool = {
                 guard !card.isBrowser, let pid = card.appDescriptor?.pid, pid > 0 else { return true }
                 guard let running = NSRunningApplication(processIdentifier: pid) else { return false }
@@ -129,17 +128,10 @@ extension AppState {
         guard !removedIds.isEmpty || !settledIds.isEmpty else { return }
 
         let frontChanged = hudDeck.first.map { removedIds.contains($0.id) || settledIds.contains($0.id) } ?? false
-        for card in hudDeck where card.isBrowser && (removedIds.contains(card.id) || settledIds.contains(card.id)) {
-            // A pending card has no stream; a nil tab ID would stop every stream for that profile.
-            if let tabId = card.browserTabId {
-                engine.chromeBridge.stopStream(profileQuery: card.browserProfile, tabId: tabId)
-            }
-        }
         for idx in hudDeck.indices where settledIds.contains(hudDeck[idx].id) {
             hudDeck[idx].isBusy = false
             hudDeck[idx].caption = nil
             hudDeck[idx].cursorPoint = nil
-            hudDeck[idx].cursorLabel = nil
         }
         if !removedIds.isEmpty {
             withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {

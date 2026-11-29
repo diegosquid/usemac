@@ -135,7 +135,9 @@ func connectAuthenticatedMockExtension(
     profileName: String = "Chrome",
     tabCount: Int = 1,
     extensionVersion: String = "0.5.0",
-    browser: String? = nil
+    browser: String? = nil,
+    instanceId: String? = nil,
+    capabilities: [String]? = nil
 ) async throws -> URLSessionWebSocketTask {
     let wsTask = try openMockExtensionSocket(port: port, origin: testExtensionOrigin)
     do {
@@ -150,6 +152,8 @@ func connectAuthenticatedMockExtension(
         ]
         // The browser family the extension reports (hello `browser`); older extensions send none.
         if let browser { hello["browser"] = browser }
+        if let instanceId { hello["extensionInstanceId"] = instanceId }
+        if let capabilities { hello["capabilities"] = capabilities }
         try await sendBridgeJSON(hello, on: wsTask)
 
         let challenge = try await receiveBridgeJSON(from: wsTask)

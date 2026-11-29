@@ -113,7 +113,6 @@ extension AppState {
             virtualAgentMoveTask?.cancel()
             virtualAgentEventTarget = target
             virtualAgentPoint = cursorPoint
-            virtualAgentLabel = friendlyCursorLabel(from: label) ?? String(localized: "Inspecting")
             scheduleVirtualAgentFade()
 
             let clampedMs = max(200, durationMs)
@@ -126,7 +125,7 @@ extension AppState {
                 self?.highlightTarget = nil
             }
 
-        case .pulsePoint(let x, let y, let label, let pid, let windowId):
+        case .pulsePoint(let x, let y, let label, let pid, let windowId, let isClick):
             pulseClearTask?.cancel()
             let point = CGPoint(x: x, y: y)
             let target = pid.map { pid in
@@ -146,8 +145,7 @@ extension AppState {
             virtualAgentMoveTask?.cancel()
             virtualAgentEventTarget = target
             virtualAgentPoint = point
-            virtualAgentLabel = friendlyCursorLabel(from: label)
-            virtualClickPulseId = UUID()
+            if isClick == true { virtualClickPulseId = UUID() }
             scheduleVirtualAgentFade()
 
             pulseClearTask = Task { @MainActor [weak self] in
@@ -178,7 +176,6 @@ extension AppState {
         highlightTarget = nil
         pulsePoint = nil
         virtualAgentPoint = nil
-        virtualAgentLabel = nil
         virtualAgentEventTarget = nil
         virtualClickPulseId = nil
     }

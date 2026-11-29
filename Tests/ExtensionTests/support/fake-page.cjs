@@ -377,7 +377,7 @@ class FakePage {
 
   get shown() {
     const host = this.host;
-    return Boolean(host && /display: block/.test(host.getAttribute("style") || ""));
+    return Boolean(host && /display: block/.test(host.getAttribute("style") || "") && this.part("frame")?.style.props.opacity !== "0");
   }
 
   get text() {

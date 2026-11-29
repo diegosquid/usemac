@@ -41,6 +41,14 @@ extension AppState {
         // Golden rule: the preview only shows UseMac's tabs and apps an agent named. Work on a guessed target (no app
         // named, so the app in front, usually the user's own) stays in the activity log and never reaches it.
         guard PreviewDeckFocus.previewShows(targetGuessed: item.targetGuessed == true) else { return }
+        // Browser cards come exclusively from the bridge's current operation and verified frame.
+        if isChromeBridgeActivity, item.kind != .taskComplete, item.kind != .policyOrSafety {
+            if item.kind == .taskStart {
+                dismissedDuringActiveRun = false
+                lastUserDismissDate = nil
+            }
+            return
+        }
         if Self.renewsIdleTimeout(item.kind) && canAct {
             isAgentBusy = true
             if item.kind == .taskStart {
@@ -53,32 +61,6 @@ extension AppState {
                 hasExplicitTask: item.taskId != nil || hudDeck.contains { $0.taskId != nil && $0.isBusy }
             )
             pulseActivityIndicator()
-        }
-
-        // A profile-wide observation isn't another browser tab. Show its caption on the task's existing card,
-        // if there is one, without creating a placeholder, starting the HUD, or moving a card to the front.
-        if let observation = PreviewDeckFocus.ProfileObservation(item) {
-            if let index = hudDeck.firstIndex(where: { card in
-                card.isBrowser && !card.isCompleted && observation.matchesCard(
-                    tabId: card.browserTabId, profile: card.browserProfile, taskId: card.taskId
-                )
-            }) {
-                let card = hudDeck[index]
-                upsertHUDCard(
-                    id: card.id,
-                    isBrowser: true,
-                    isBusy: canAct,
-                    caption: item,
-                    agentName: item.agentName,
-                    promote: false
-                )
-                if index == 0 {
-                    hasCompletedHUDAction = false
-                    latestCaptionItem = item
-                    scheduleCaptionClearIfIdle()
-                }
-            }
-            return
         }
 
         // Another agent's work on a card that is not in front updates that card only: it must not put its caption,
@@ -117,19 +99,17 @@ extension AppState {
             }
         }
 
-        if !isBackgroundActivity {
+        if !isBackgroundActivity && hudDeck.first?.browserOperation == nil {
             latestCaptionItem = item
             scheduleCaptionClearIfIdle()
         }
 
-        let friendlyLabel = friendlyActionLabel(for: item)
         if isBackgroundActivity {
             // The virtual cursor and click pulse belong to the front card's agent.
         } else if let frame = item.elementFrame {
             let targetPoint = CGPoint(x: frame.centerX, y: frame.centerY)
             if virtualAgentPoint == nil, let bounds = item.windowBounds ?? activeTargetApp?.windowBounds {
                 virtualAgentPoint = CGPoint(x: bounds.centerX, y: bounds.centerY)
-                virtualAgentLabel = friendlyLabel
                 virtualAgentMoveTask?.cancel()
                 virtualAgentMoveTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 24_000_000)
@@ -139,7 +119,6 @@ extension AppState {
             } else {
                 virtualAgentMoveTask?.cancel()
                 virtualAgentPoint = targetPoint
-                virtualAgentLabel = friendlyLabel
             }
             scheduleVirtualAgentFade()
         } else if item.kind == .actionComplete && virtualAgentPoint != nil {
@@ -148,53 +127,27 @@ extension AppState {
             clearVirtualPointerSmoothly()
         }
 
-        if !isBackgroundActivity && item.kind == .actionStep && shouldEmitClickPulse(for: item) {
-            virtualClickPulseId = UUID()
-        }
-
         var cardId: String?
-        var cardProfile = item.browserProfile
         let previousFrontId = hudDeck.first?.id
-
-        if isChromeBridgeActivity {
-            let rawProfile = cardProfile ?? item.appName?
-                .replacingOccurrences(of: "Chrome (", with: "")
-                .replacingOccurrences(of: ")", with: "") ?? connectedBrowserProfiles.first?.profileName ?? "Chrome"
-            let prof = resolvedBrowserProfile(rawProfile)
-            cardProfile = prof
-            cardId = browserCardIdForTab(item.browserTabId) ?? Self.browserCardId(profile: prof, tabId: item.browserTabId)
-        } else if let app = cardAppDescriptor {
+        if let app = cardAppDescriptor {
             cardId = nativeCardId
-            if item.kind != .taskComplete {
+            if item.kind != .taskComplete, app.windowId != nil {
                 hudDeck.removeAll { card in
-                    guard !card.isWaitingForHuman, card.taskId == item.taskId else { return false }
-                    if card.isBrowser {
-                        // A generic task_start may have created a placeholder before naming a native target.
-                        return card.browserTabId == nil && card.previewImage == nil
-                    }
-                    // Once this task names an exact window, its old app-level card no longer has a target.
-                    return app.windowId != nil && card.appDescriptor?.pid == app.pid
-                        && card.appDescriptor?.windowId == nil
+                    !card.isWaitingForHuman && !card.isBrowser && card.taskId == item.taskId
+                        && card.appDescriptor?.pid == app.pid && card.appDescriptor?.windowId == nil
                 }
             }
         }
         // Otherwise the activity names no app (a task_start without one, a vision query, a resume): it must not
         // pick whatever app is in front as the target, or the preview would show the user's own screen.
 
-        // Native work in Chrome on one of the user's own tabs (not a UseMac tab): no card and no preview.
-        // The answer is cached per window; until the first check returns, treat the window as the user's.
+        // Connected Chromium browsers get live cards through the extension's exact tab identity.
         var suppressNativeChromePreview = false
         if !isChromeBridgeActivity, let app = cardAppDescriptor, Self.isChromium(app),
            !connectedBrowserProfiles.isEmpty, hudStreamMode == .autoWindow,
            item.kind != .taskComplete {
-            if chromeWindowShowsUsemacTab(app) != true {
-                cardId = nil
-                suppressNativeChromePreview = true
-            } else if let tabCard = browserCard(shownIn: app) {
-                // Native work in a window that shows a UseMac tab is that tab's work: reuse its card instead of
-                // adding a second, imageless "Google Chrome" card for the same page.
-                cardId = tabCard.id
-            }
+            cardId = nil
+            suppressNativeChromePreview = true
             if cardId != nativeCardId {
                 hudDeck.removeAll { card in
                     guard !card.isWaitingForHuman, !card.isBrowser, let target = card.appDescriptor, target.pid == app.pid else { return false }
@@ -204,10 +157,6 @@ extension AppState {
         }
         if hudDeck.first?.id != previousFrontId {
             syncFrontCardToUI()
-        }
-        if suppressNativeChromePreview, hudDeck.isEmpty, let app = cardAppDescriptor {
-            activeTargetApp = app
-            syncLiveStream()
         }
 
         if item.kind == .taskComplete, let finishedTabs = item.taskTabIds.map(Set.init) {
@@ -303,49 +252,9 @@ extension AppState {
                 if let wt = item.windowTitle, !wt.isEmpty { return wt }
                 return cardAppDescriptor?.name ?? item.appName
             }()
-            let cardUrl: String? = {
-                guard isChromeBridgeActivity, let sub = item.subtitle,
-                      sub.hasPrefix("http://") || sub.hasPrefix("https://") else {
-                    return nil
-                }
-                return sub
-            }()
-            // A step on a tab with no card yet adds nothing: the tab's card comes with its first real frame. Otherwise
-            // a step on a closed tab (or one that is not UseMac's) left an empty globe card and reopened the preview.
-            let cardExists = hudDeck.contains(where: { $0.id == cardId })
-            guard cardExists || PreviewDeckFocus.activityAddsCard(
-                isBrowser: isChromeBridgeActivity,
-                namesTab: item.browserTabId != nil,
-                success: item.success
-            ) else {
-                // A frame can precede the engine's observation/step. Reuse that real frame once
-                // the named tab has live activity instead of constructing an empty card.
-                if canAct, Self.renewsIdleTimeout(item.kind), let tabId = item.browserTabId, let profile = cardProfile {
-                    if let index = pendingBrowserFramePlaceholder(profile: profile, activity: item) {
-                        upsertHUDCard(
-                            id: hudDeck[index].id, isBrowser: true, caption: item,
-                            agentName: item.agentName, promote: false
-                        )
-                    }
-                    let isStreaming = engine.chromeBridge.connectedProfiles().contains {
-                        $0.streamingTabId == tabId && $0.profileName.caseInsensitiveCompare(profile) == .orderedSame
-                    }
-                    if isStreaming, let frame = engine.chromeBridge.latestFrame(profileQuery: profile, tabId: tabId),
-                       frame.tabId == tabId, frame.profileName.caseInsensitiveCompare(profile) == .orderedSame {
-                        decodeBrowserFrame(
-                            tabId: tabId, jpegData: frame.jpegData, width: frame.viewportWidth,
-                            height: frame.viewportHeight, profileName: frame.profileName, title: frame.title
-                        )
-                    }
-                }
-                return
-            }
             upsertHUDCard(
                 id: cardId,
-                isBrowser: isChromeBridgeActivity,
-                browserProfile: cardProfile,
-                browserTabId: item.browserTabId,
-                browserUrl: cardUrl,
+                isBrowser: false,
                 appDescriptor: cardAppDescriptor,
                 title: cardTitle,
                 isBusy: busyState,
@@ -353,7 +262,6 @@ extension AppState {
                 caption: item,
                 taskId: item.taskId,
                 agentName: item.agentName,
-                isStep: [.actionStart, .actionStep, .observe, .screenshot].contains(item.kind),
                 promote: shouldPromote
             )
             if hudDeck.first?.id == cardId {
@@ -406,7 +314,7 @@ extension AppState {
     }
 
     private func markHUDCardCompleted(at index: Int, with item: LiveActivityItem, finishedAt: Date) {
-        guard !hudDeck[index].isWaitingForHuman else { return }
+        guard !hudDeck[index].isWaitingForHuman, hudDeck[index].browserOperation == nil else { return }
         var card = hudDeck[index]
         card.isBusy = false
         card.isCompleted = item.success && !engine.isKillSwitchTripped()
@@ -414,33 +322,6 @@ extension AppState {
         card.caption = item
         card.agentName = card.agentName ?? item.agentName
         hudDeck[index] = card
-    }
-
-    private func friendlyActionLabel(for item: LiveActivityItem) -> String? {
-        let title = item.title
-        if title.hasPrefix("Double-clicked") { return String(localized: "Double-clicking") }
-        if title.hasPrefix("Right-clicked") { return String(localized: "Right-clicking") }
-        if title.hasPrefix("Clicked") { return String(localized: "Clicking") }
-        if title.hasPrefix("Set ") || title.hasPrefix("Typed") { return String(localized: "Typing…") }
-        if title.hasPrefix("Pressed") { return String(localized: "Pressing key") }
-        if title.hasPrefix("Scrolled") { return String(localized: "Scrolling") }
-        if title.hasPrefix("Focused") { return String(localized: "Focusing") }
-        if item.kind == .observe { return String(localized: "Observing") }
-        if item.kind == .highlight { return String(localized: "Inspecting") }
-        return nil
-    }
-
-    func friendlyCursorLabel(from raw: String?) -> String? {
-        guard let raw else { return nil }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.hasPrefix("@") else { return nil }
-        let lower = trimmed.lowercased()
-        if lower.contains("double") { return String(localized: "Double-clicking") }
-        if lower.contains("right") { return String(localized: "Right-clicking") }
-        if lower.contains("click") { return String(localized: "Clicking") }
-        if lower.contains("type") || lower.contains("set") { return String(localized: "Typing…") }
-        if lower.contains("scroll") { return String(localized: "Scrolling") }
-        return trimmed
     }
 
     private func scheduleHUDAutoHide(delayNanoseconds: UInt64 = 4_000_000_000) {
@@ -455,14 +336,9 @@ extension AppState {
         }
     }
 
-    private func shouldEmitClickPulse(for item: LiveActivityItem) -> Bool {
-        let prefixes = ["Clicked", "Double-clicked", "Right-clicked", "Set ", "Typed "]
-        return prefixes.contains(where: { item.title.hasPrefix($0) })
-    }
-
     private static let activityIndicatorHoldSeconds: TimeInterval = 2.5
 
-    private func pulseActivityIndicator() {
+    func pulseActivityIndicator() {
         activityIndicatorHoldTask?.cancel()
         isActivityIndicatorLit = true
         guard !isAgentBusy else { return }
@@ -500,10 +376,8 @@ extension AppState {
         virtualAgentMoveTask = nil
         withAnimation(.easeOut(duration: 0.25)) {
             self.virtualAgentPoint = nil
-            self.virtualAgentLabel = nil
             for idx in self.hudDeck.indices {
                 self.hudDeck[idx].cursorPoint = nil
-                self.hudDeck[idx].cursorLabel = nil
             }
         }
     }

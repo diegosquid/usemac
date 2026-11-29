@@ -25,6 +25,7 @@ extension ChromeExtensionBridge {
         case auth(AuthPayload?)
         case profileInfo(ProfileInfoPayload?)
         case ping
+        case tabActivity(TabActivityPayload?)
         case frame(FramePayload?)
         case cursor(CursorPayload?)
         case streamStopped(StreamStoppedPayload?)
@@ -53,6 +54,8 @@ extension ChromeExtensionBridge {
                 self = .profileInfo(try? ProfileInfoPayload(from: decoder))
             case "ping":
                 self = .ping
+            case "tab_activity":
+                self = .tabActivity(try? TabActivityPayload(from: decoder))
             case "frame":
                 self = .frame(try? FramePayload(from: decoder))
             case "cursor":
@@ -120,8 +123,19 @@ extension ChromeExtensionBridge {
         let tabCount: Int?
     }
 
+    struct TabActivityPayload: Decodable {
+        enum State: String, Decodable {
+            case started, blocked, resumed, ended
+        }
+
+        let tabId: Int
+        let requestId: String
+        let state: State
+    }
+
     struct FramePayload: Decodable {
         let tabId: Int?
+        let requestId: String?
         let profileName: String?
         let url: String?
         let title: String?
@@ -134,6 +148,7 @@ extension ChromeExtensionBridge {
 
     struct CursorPayload: Decodable {
         let tabId: Int?
+        let requestId: String?
         let x: Double?
         let y: Double?
         let viewportWidth: Double?

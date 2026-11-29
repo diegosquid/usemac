@@ -427,21 +427,53 @@ function stopCapturePump(session) {
   }
 }
 
-function emitPreviewFrameData(tabId, jpegBase64, indicatorOverride = undefined) {
+// A tab queue runs one operation at a time. The request ID also identifies its frames and cursor.
+function startTabActivity(tabId, requestId) {
+  const session = getOrCreateTabSession(tabId);
+  session.activity = { requestId, startedAt: Date.now(), blocked: false, socket: state.ws };
+  sendWS({ type: "tab_activity", tabId, requestId, state: "started" });
+  if (session.streaming) schedulePreviewFrame(tabId);
+  scheduleTabIndicatorRender(tabId);
+  return session;
+}
+
+function endTabActivity(session, requestId) {
+  const activity = session?.activity;
+  if (!activity || activity.requestId !== requestId) return;
+  session.activity = null;
+  if (state.ws === activity.socket) {
+    sendWS({ type: "tab_activity", tabId: session.tabId, requestId, state: "ended" });
+  }
+  scheduleTabIndicatorRender(session.tabId);
+}
+
+function setTabActivityBlocked(tabId, blocked) {
+  const activity = state.tabSessions.get(tabId)?.activity;
+  if (!activity || activity.socket !== state.ws || activity.blocked === blocked) return;
+  activity.blocked = blocked;
+  sendWS({ type: "tab_activity", tabId, requestId: activity.requestId, state: blocked ? "blocked" : "resumed" });
+  scheduleTabIndicatorRender(tabId);
+}
+
+function emitPreviewFrameData(tabId, jpegBase64, {
+  verifiedClean = false, activity = state.tabSessions.get(tabId)?.activity
+} = {}) {
   const session = state.tabSessions.get(tabId);
   if (!session || session.privateHandoff || !jpegBase64) return;
+  if (!verifiedClean && tabIndicatorFrameFlag(tabId)) return;
   session.lastFrameAt = Date.now();
   const viewport = effectiveViewport(session);
   sendWS({
     type: "frame",
     tabId,
+    requestId: activity && activity === session.activity && activity.socket === state.ws ? activity.requestId : undefined,
     profileName: state.profileName,
     url: session.url,
     title: session.title,
     viewportWidth: viewport.width,
     viewportHeight: viewport.height,
     jpegBase64,
-    indicator: indicatorOverride !== undefined ? indicatorOverride : tabIndicatorFrameFlag(tabId)
+    indicator: false
   });
 }
 
@@ -451,38 +483,56 @@ async function captureAndEmitFrame(tabId) {
     return;
   }
   const handoffEpoch = session.handoffEpoch;
+  const documentId = session.documentId;
+  const activity = session.activity;
+  const mayShowIndicator = tabIndicatorFrameFlag(tabId);
   session.captureInFlight = true;
+  session.lastPreviewCaptureAt = Date.now();
   try {
-    const res = await sendCDP(tabId, "Page.captureScreenshot", {
+    const res = await withTabIndicatorHidden(tabId, () => sendCDP(tabId, "Page.captureScreenshot", {
       format: "jpeg",
       quality: 74,
       optimizeForSpeed: true
-    });
+    }), { requireClean: true });
     if (res?.data) {
       if (!session.url && !session.title) {
         await refreshTabMeta(tabId);
       }
-      if (state.tabSessions.get(tabId) === session && session.handoffEpoch === handoffEpoch) {
-        emitPreviewFrameData(tabId, res.data);
+      if (state.tabSessions.get(tabId) === session && session.handoffEpoch === handoffEpoch &&
+          session.documentId === documentId && (mayShowIndicator || !tabIndicatorFrameFlag(tabId))) {
+        emitPreviewFrameData(tabId, res.data, { verifiedClean: true, activity: activity ?? null });
       }
     }
   } catch (_) {
     // Tab may have navigated or detached
   } finally {
     session.captureInFlight = false;
+    if (mayShowIndicator) session.ignorePreviewRepaintsUntil = Date.now() + PREVIEW_INDICATOR_REPAINT_MS;
+    if (state.tabSessions.get(tabId) === session && session.activity &&
+        (session.activity !== activity || (!mayShowIndicator && tabIndicatorFrameFlag(tabId)))) {
+      schedulePreviewFrame(tabId);
+    }
   }
 }
 
-function schedulePreviewFrame(tabId) {
+const PREVIEW_VISIBLE_CAPTURE_INTERVAL_MS = 350;
+const PREVIEW_INDICATOR_REPAINT_MS = 140;
+
+function schedulePreviewFrame(tabId, { fromScreencast = false } = {}) {
   const session = state.tabSessions.get(tabId);
-  if (!session || !session.attached) return;
+  if (!session?.attached || session.privateHandoff) return;
   if (session.previewDebounceTimer) {
+    if (fromScreencast) return;
     clearTimeout(session.previewDebounceTimer);
   }
+  const delay = fromScreencast
+    ? Math.max(PREVIEW_DEBOUNCE_MS, session.lastPreviewCaptureAt + PREVIEW_VISIBLE_CAPTURE_INTERVAL_MS - Date.now())
+    : PREVIEW_DEBOUNCE_MS;
   session.previewDebounceTimer = setTimeout(() => {
     session.previewDebounceTimer = null;
+    if (fromScreencast && (!session.activity || session.activity.blocked)) return;
     captureAndEmitFrame(tabId).catch(() => {});
-  }, PREVIEW_DEBOUNCE_MS);
+  }, delay);
 }
 
 function startCapturePump(tabId) {
@@ -568,7 +618,7 @@ async function stopStreamingAndDetach(tabId, emitStopped = true, reason = "stopp
 async function evictOldestSessionIfNeeded(keepingTabId) {
   const attached = Array.from(state.tabSessions.values())
     .filter((s) => s.attached && !s.privateHandoff && s.tabId !== state.recorder?.tabId && s.tabId !== keepingTabId)
-    .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+    .sort((a, b) => Number(!!a.activity) - Number(!!b.activity) || a.lastActiveAt - b.lastActiveAt);
 
   while (attached.length >= MAX_CONCURRENT_ATTACHED_TABS) {
     const oldest = attached.shift();
@@ -1126,17 +1176,29 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     session.lastScreencastFrameAt = session.lastFrameAt;
     const capturedAt = params.metadata?.timestamp;
     if (session.privateHandoff || (Number.isFinite(capturedAt) && capturedAt * 1000 < session.handoffEndedAt)) return;
+    const activity = session.activity;
+    const belongsToActivity = activity && activity.socket === state.ws && Number.isFinite(capturedAt) && capturedAt * 1000 >= activity.startedAt;
+    const indicator = tabIndicatorFrameFlag(source.tabId);
+    if (indicator && belongsToActivity) {
+      // Use painted frames as change notifications while the overlay is present. Ignore repaints caused by
+      // our own hide/restore cycle, and leave the browser still while the user has a blocked operation.
+      if (!activity.blocked && !session.captureInFlight && capturedAt * 1000 > session.ignorePreviewRepaintsUntil) {
+        schedulePreviewFrame(source.tabId, { fromScreencast: true });
+      }
+      return;
+    }
     const viewport = effectiveViewport(session);
     sendWS({
       type: "frame",
       tabId: source.tabId,
+      requestId: belongsToActivity ? activity.requestId : undefined,
       profileName: state.profileName,
       url: session.url,
       title: session.title,
       viewportWidth: viewport.width,
       viewportHeight: viewport.height,
       jpegBase64: params.data,
-      indicator: tabIndicatorFrameFlag(source.tabId)
+      indicator
     });
   }
 });
@@ -1229,7 +1291,7 @@ chrome.tabs.onActivated?.addListener(() => scheduleVisibilitySyncForAttachedTabs
 chrome.windows?.onFocusChanged?.addListener(() => scheduleVisibilitySyncForAttachedTabs());
 chrome.windows?.onBoundsChanged?.addListener(() => scheduleVisibilitySyncForAttachedTabs({ remeasure: true }));
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+function forgetClosedTab(tabId) {
   storeTabEmulation(tabId, null).catch(() => {});
   state.userCancelledTabs.delete(tabId);
   revokeRecorder(tabId, "closed", { removeListeners: false, resetIdle: false });
@@ -1252,7 +1314,10 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     }
     sendWS({ type: "stream_stopped", tabId, reason: "closed" });
   }
-});
+}
+
+chrome.tabs.onRemoved.addListener(forgetClosedTab);
+chrome.tabs.onReplaced?.addListener((_newTabId, oldTabId) => forgetClosedTab(oldTabId));
 
 // Double requestAnimationFrame settle (~16-33ms on visible tabs, immediate when hidden or in headless/test mocks,
 // capped at maxWaitMs so throttled background tabs never stall).

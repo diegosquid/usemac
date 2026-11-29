@@ -6,7 +6,7 @@ import SwiftUI
 public final class ActivityHUDPanel: NSPanel {
     public var isProgrammaticSnap: Bool = false
     public var onUserDragEnded: ((CGPoint) -> Void)?
-    public var onCardBodyDoubleClicked: (() -> Void)?
+    public var onPreviewDoubleClicked: (() -> Void)?
 
     private var didDragDuringMouseDown: Bool = false
     private var mouseDownScreenLoc: CGPoint = .zero
@@ -97,7 +97,7 @@ public final class ActivityHUDPanel: NSPanel {
         let withinRadius = hypot(loc.x - lastCleanClickLoc.x, loc.y - lastCleanClickLoc.y) < 10.0
         if mouseDownClickCount >= 2 || (withinInterval && withinRadius) {
             lastCleanClickUptime = 0
-            onCardBodyDoubleClicked?()
+            onPreviewDoubleClicked?()
         } else {
             lastCleanClickUptime = now
             lastCleanClickLoc = loc
@@ -148,12 +148,6 @@ public final class ActivityHUDController {
     private var transitionGeneration: UInt64 = 0
 
     private let edgeMargin: CGFloat = 14
-    private let peekStep: CGFloat = hudDeckPeek
-    private let collapsedSize: NSSize = hudCollapsedPillSize
-    /// The preview's fixed sizes (16:10). The picture fills them and is cropped; the HUD never follows the page's
-    /// or window's shape, and nothing ever resizes the page to fit the HUD.
-    private let regularPiPSize = NSSize(width: 280, height: 175)
-    private let largePiPSize = NSSize(width: 400, height: 250)
 
     public var isVisible: Bool {
         panel.isVisible
@@ -167,16 +161,7 @@ public final class ActivityHUDController {
     public init(appState: AppState) {
         self.appState = appState
 
-        let initialBehind = appState.isHUDCollapsed ? 0 : Self.cardsBehind(appState.hudDeck.count)
-        let initialSize = Self.sizeFor(
-            collapsed: appState.isHUDCollapsed,
-            isLarge: appState.isHUDLarge,
-            stackBehindCount: initialBehind,
-            peekStep: peekStep,
-            collapsedSize: collapsedSize,
-            regularPiPSize: regularPiPSize,
-            largePiPSize: largePiPSize
-        )
+        let initialSize = Self.targetSize(for: appState)
         let initialScreen = NSScreen.main ?? NSScreen.screens.first
         let initialRect: NSRect
         if let initialScreen {
@@ -188,11 +173,13 @@ public final class ActivityHUDController {
             )
         } else {
             initialRect = NSRect(origin: .zero, size: initialSize)
+                .insetBy(dx: -hudShadowInset, dy: -hudShadowInset)
         }
 
         self.panel = ActivityHUDPanel(contentRect: initialRect)
         let rootView = ActivityHUDView(appState: appState)
         self.hostingView = NSHostingView(rootView: rootView)
+        self.hostingView.sizingOptions = []
         self.hostingView.wantsLayer = true
         self.hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         self.panel.contentView = hostingView
@@ -200,7 +187,7 @@ public final class ActivityHUDController {
         self.panel.onUserDragEnded = { [weak self] velocity in
             self?.handleUserDragEnded(velocity: velocity)
         }
-        self.panel.onCardBodyDoubleClicked = { [weak appState] in
+        self.panel.onPreviewDoubleClicked = { [weak appState] in
             guard let appState else { return }
             if ProcessInfo.processInfo.systemUptime - appState.lastControlTapUptime > 0.25 {
                 if let handoff = appState.activeHumanHandoff {
@@ -221,26 +208,29 @@ public final class ActivityHUDController {
             self?.snap(to: corner, animated: true)
         }
 
-        // Each card behind the front one (two at most) grows the panel by its visible edge, and a deck with a card
-        // adds the front card's task tag. The picture never changes the panel's size.
-        let deckBehindPublisher = appState.$hudDeck
-            .map { Self.cardsBehind($0.count) }
-            .removeDuplicates()
-
-        Publishers.CombineLatest4(
+        Publishers.CombineLatest3(
             appState.$isHUDCollapsed.removeDuplicates(),
             appState.$isHUDLarge.removeDuplicates(),
-            appState.$hudDeck.map(\.isEmpty).removeDuplicates(),
-            deckBehindPublisher
+            appState.$chromeRecorderState.map(\.isRecording).removeDuplicates()
         )
-        .map { _ in () }
-        .merge(with: appState.$chromeRecorderState.map(\.isRecording).removeDuplicates().map { _ in () })
         .receive(on: RunLoop.main)
         .sink { [weak self] _ in
             guard let self else { return }
-            self.snap(to: self.appState.hudCorner, animated: self.panel.isVisible)
+            self.snap(to: self.appState.hudCorner, animated: false)
         }
         .store(in: &cancellables)
+
+        appState.$activeHumanHandoff.removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                guard let self, self.appState.isHUDVisible else { return }
+                if self.appState.presentsHandoffPrompt {
+                    self.panel.orderOut(nil)
+                } else if !self.panel.isVisible {
+                    self.show()
+                }
+            }
+            .store(in: &cancellables)
 
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -262,12 +252,16 @@ public final class ActivityHUDController {
 
     public func show() {
         transitionGeneration &+= 1
+        if appState.presentsHandoffPrompt {
+            panel.orderOut(nil)
+            return
+        }
         let wasVisible = panel.isVisible
         if !wasVisible {
             if let screen = currentScreen() {
                 let targetFrame = Self.frame(
                     for: appState.hudCorner,
-                    size: currentTargetSize(),
+                    size: Self.targetSize(for: appState),
                     on: screen,
                     margin: edgeMargin
                 )
@@ -277,7 +271,7 @@ public final class ActivityHUDController {
         }
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = wasVisible ? 0.12 : 0.18
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.12
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1.0
         }
@@ -297,7 +291,7 @@ public final class ActivityHUDController {
             return
         }
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.28
+            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.12
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().alphaValue = 0.0
         }, completionHandler: { [weak self] in
@@ -322,7 +316,7 @@ public final class ActivityHUDController {
         guard let screen = currentScreen() else { return }
         let targetFrame = Self.frame(
             for: corner,
-            size: currentTargetSize(),
+            size: Self.targetSize(for: appState),
             on: screen,
             margin: edgeMargin
         )
@@ -343,7 +337,7 @@ public final class ActivityHUDController {
             ?? NSScreen.screens.first
         guard let screen else { return }
 
-        let size = currentTargetSize()
+        let size = Self.targetSize(for: appState)
         var bestCorner = appState.hudCorner
         var bestDistSq = CGFloat.greatestFiniteMagnitude
         var bestFrame = Self.frame(for: bestCorner, size: size, on: screen, margin: edgeMargin)
@@ -389,26 +383,13 @@ public final class ActivityHUDController {
         }
     }
 
-    private func currentTargetSize() -> NSSize {
-        let behind = appState.isHUDCollapsed ? 0 : Self.cardsBehind(appState.hudDeck.count)
-        var size = Self.sizeFor(
-            collapsed: appState.isHUDCollapsed,
-            isLarge: appState.isHUDLarge,
-            stackBehindCount: behind,
-            peekStep: peekStep,
-            collapsedSize: collapsedSize,
-            regularPiPSize: regularPiPSize,
-            largePiPSize: largePiPSize
-        )
+    private static func targetSize(for appState: AppState) -> NSSize {
+        let previewSize = appState.isHUDLarge ? NSSize(width: 384, height: 240) : NSSize(width: 248, height: 155)
+        var size = appState.isHUDCollapsed ? hudCollapsedPillSize : previewSize
         if appState.chromeRecorderState.isRecording {
             size.height += hudRecordingStackHeight
         }
         return size
-    }
-
-    /// Cards drawn behind the front one for a deck of `count` cards.
-    private static func cardsBehind(_ count: Int) -> Int {
-        min(max(count - 1, 0), hudDeckMaxBehind)
     }
 
     private func currentScreen() -> NSScreen? {
@@ -417,25 +398,6 @@ public final class ActivityHUDController {
             return matched
         }
         return panel.screen ?? NSScreen.main ?? NSScreen.screens.first
-    }
-
-    /// The size of what the HUD shows (the pill, or the deck), without the shadow margin.
-    private static func sizeFor(
-        collapsed: Bool,
-        isLarge: Bool,
-        stackBehindCount: Int,
-        peekStep: CGFloat,
-        collapsedSize: NSSize,
-        regularPiPSize: NSSize,
-        largePiPSize: NSSize
-    ) -> NSSize {
-        if collapsed {
-            return collapsedSize
-        }
-        let baseSize = isLarge ? largePiPSize : regularPiPSize
-        // The cards behind show an edge each; the front picture keeps its original size.
-        let extraHeight = CGFloat(max(stackBehindCount, 0)) * peekStep
-        return NSSize(width: baseSize.width, height: baseSize.height + extraHeight)
     }
 
     /// The panel's frame for a HUD of `size` in `corner`: the HUD sits `margin` from the screen's edges, and the panel
@@ -465,7 +427,7 @@ public final class ActivityHUDController {
             y = visible.minY + margin
         }
 
-        return NSRect(x: round(x), y: round(y), width: size.width, height: size.height)
+        return NSRect(x: x, y: y, width: size.width, height: size.height)
             .insetBy(dx: -hudShadowInset, dy: -hudShadowInset)
     }
 }

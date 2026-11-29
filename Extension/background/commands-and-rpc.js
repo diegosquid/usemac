@@ -537,12 +537,15 @@ async function handleOpenCommand(req, cancelToken = null) {
     const needsNavigation = !createdByUsemac || createUrl !== targetUrl;
     const armDialogs = state.tabSessions.get(tab.id)?.attached
       || !restrictedPageReason(targetUrl) || (!createdByUsemac && dialogPolicy?.action != null);
-    const run = () => navigateAndObserveOpenTab(req, tab, targetUrl, {
-      openSteps, needsNavigation, armDialogs, createdByUsemac, cancelToken
-    });
-    if (!armDialogs) return run();
-    const session = getOrCreateTabSession(tab.id);
-    return withDialogCapture(session, dialogPolicy, run);
+    const session = startTabActivity(tab.id, req.id);
+    try {
+      const run = () => navigateAndObserveOpenTab(req, tab, targetUrl, {
+        openSteps, needsNavigation, armDialogs, createdByUsemac, cancelToken
+      });
+      return await (armDialogs ? withDialogCapture(session, dialogPolicy, run) : run());
+    } finally {
+      endTabActivity(session, req.id);
+    }
   });
 }
 
@@ -995,7 +998,7 @@ async function executeActBatch(req, tab, session, cancelToken) {
         screenshotWidth = shot.width;
         screenshotHeight = shot.height;
         screenshotLatencyMs = Math.round((performance.now() - shotStart) * 100) / 100;
-        emitPreviewFrameData(tab.id, shot.data, false);
+        emitPreviewFrameData(tab.id, shot.data);
       }
     } catch (_) {}
   } else {
@@ -1215,13 +1218,16 @@ async function handleDaemonRequest(req, preResolvedTab = null, cancelToken = nul
     sendCancelledResponse(req, targetTabId);
     return;
   }
+  let activitySession = null;
   try {
-    const tabWork = ["act", "observe", "extract", "screenshot"].includes(req.command) && targetTabId != null;
+    const tabWork = ["act", "observe", "extract", "screenshot"].includes(req.command) && targetTabId != null
+      && !(req.command === "extract" && String(req.mode || "auto").trim().toLowerCase() === "downloads");
     if (tabWork) {
       if (state.tabSessions.get(targetTabId)?.privateHandoff) throw CANCELLED_ERROR;
       state.userCancelledTabs.delete(targetTabId);
+      activitySession = startTabActivity(targetTabId, req.id);
     }
-    const startingSession = tabWork ? getOrCreateTabSession(targetTabId) : state.tabSessions.get(targetTabId);
+    const startingSession = activitySession ?? state.tabSessions.get(targetTabId);
     const handoffEpoch = startingSession?.handoffEpoch ?? 0;
     let response;
     switch (req.command) {
@@ -1263,8 +1269,10 @@ async function handleDaemonRequest(req, preResolvedTab = null, cancelToken = nul
         (afterSession?.privateHandoff || (startingSession && startingSession.handoffEpoch !== handoffEpoch))) {
       throw CANCELLED_ERROR;
     }
+    endTabActivity(activitySession, req.id);
     sendWS(response);
   } catch (rawErr) {
+    endTabActivity(activitySession, req.id);
     let err = rawErr;
     try {
       err = await toRestrictedPageErrorIfNeeded(rawErr, targetTabId);

@@ -28,6 +28,7 @@ extension ChromeExtensionBridge {
         var capabilities: Set<String> = []
         var privateTabs: Set<Int> = []
         var loadingTabs: Set<Int> = []
+        var previewActivities: [Int: BrowserPreviewActivity] = [:]
         var targetInstanceId: String { instanceId ?? id }
         /// Set from hello (`browser`) and the running apps; Google Chrome for extensions that predate the field.
         var browser = NativeBrowserSiteRules.googleChrome
@@ -94,10 +95,14 @@ extension ChromeExtensionBridge {
         let checksReservation: Bool
         let operationId: String?
         let tabId: Int?
+        let taskId: String?
+        let agentName: String?
         let consoleExtract: Bool
         let sendsCancel: Bool
         let recorderCommand: String?
         let recorderId: String?
+        let tracksPreview: Bool
+        var previewHasStarted = false
     }
 
     // MARK: - Connection Management
@@ -218,10 +223,12 @@ extension ChromeExtensionBridge {
         let profilesHandler = wasReady ? _onProfilesChanged : nil
         let pairingHandler = pairingChanged ? _onPairingStateChanged : nil
         let stoppedHandler = _onBrowserStreamStopped
+        let previewHandler = removedSession?.previewActivities.isEmpty == false ? _onBrowserPreviewChanged : nil
         let targetLost = onHandoffTargetLost
         lock.unlock()
 
         guard let removedSession else { return }
+        previewHandler?()
         removedSession.cancelChallengeTimeout()
         removedSession.connection.cancel()
         for tabId in removedSession.privateTabs { targetLost?(removedSession.targetInstanceId, tabId) }

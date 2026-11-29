@@ -14,27 +14,21 @@ public struct HUDSessionCard: Identifiable {
     public var isBrowser: Bool
     public var browserProfile: String?
     public var browserTabId: Int?
+    var browserOperation: BrowserPreviewOperation?
+    var isBrowserInputBlocked = false
     public var browserUrl: String?
     public var appDescriptor: AppDescriptor?
     public var title: String
     public var previewImage: CGImage?
     public var sourceBounds: ScreenRect?
-    public var aspectRatio: CGFloat
     public var isBusy: Bool
     public var isCompleted: Bool
     public var caption: LiveActivityItem?
     public var cursorPoint: CGPoint?
-    public var cursorLabel: String?
     public var lastActivityDate: Date
     public var agentName: String?
     /// The task whose work the card shows, when UseMac could tell.
     public var taskId: String?
-    /// When the card's agent last did something there (a step, an observe, a screenshot). Frames don't count.
-    public var lastStepDate: Date?
-    /// When the card last left the front of the deck.
-    public var lastShownDate: Date?
-    /// Goes up on each step while the card is behind the front one: its edge flashes in the stack.
-    public var backgroundStepCount: Int = 0
     public var isWaitingForHuman = false
     public var handoffId: String?
 
@@ -48,12 +42,10 @@ public struct HUDSessionCard: Identifiable {
         title: String,
         previewImage: CGImage? = nil,
         sourceBounds: ScreenRect? = nil,
-        aspectRatio: CGFloat = 268.0 / 172.0,
         isBusy: Bool = false,
         isCompleted: Bool = false,
         caption: LiveActivityItem? = nil,
         cursorPoint: CGPoint? = nil,
-        cursorLabel: String? = nil,
         lastActivityDate: Date = Date(),
         agentName: String? = nil
     ) {
@@ -66,12 +58,10 @@ public struct HUDSessionCard: Identifiable {
         self.title = title
         self.previewImage = previewImage
         self.sourceBounds = sourceBounds
-        self.aspectRatio = aspectRatio
         self.isBusy = isBusy
         self.isCompleted = isCompleted
         self.caption = caption
         self.cursorPoint = cursorPoint
-        self.cursorLabel = cursorLabel
         self.lastActivityDate = lastActivityDate
         self.agentName = agentName
     }
@@ -153,6 +143,7 @@ public final class AppState: ObservableObject {
     let safetySettings: SafetySettingsStore
 
     // Chrome Extension bridge state
+    var dismissedBrowserOperations: Set<BrowserPreviewOperation> = []
     @Published public var isBrowserStreamActive: Bool = false
     /// True while the native preview of Chrome is withheld because its window is showing one of the user's own
     /// tabs (not a UseMac tab). The HUD shows a neutral placeholder instead of pixels.
@@ -188,19 +179,13 @@ public final class AppState: ObservableObject {
     @Published public var liveActivities: [LiveActivityItem] = []
     @Published public var hudDeck: [HUDSessionCard] = [] {
         didSet {
-            // Each card id at most once: the preview draws cards by id, and two cards under one id put a card from
-            // the back of the deck on top of the front one. Assigning here doesn't run didSet again.
+            // Each live target appears at most once in the preview list.
             if PreviewDeckFocus.hasDuplicateIds(hudDeck.map(\.id)) {
                 hudDeck = PreviewDeckFocus.firstOfEachId(hudDeck, id: \.id)
             }
-            deckDidChange(from: oldValue)
             refreshActiveAgentNames()
         }
     }
-    /// True while the pointer is over the preview: the deck doesn't shuffle under it.
-    @Published public var isHUDHovered: Bool = false
-    /// True for the short dip the front card makes before it goes to the back of the deck.
-    @Published public internal(set) var isDeckFrontDipping: Bool = false
     @Published public var isAgentBusy: Bool = false {
         didSet { if oldValue != isAgentBusy { refreshActiveAgentNames() } }
     }
@@ -250,7 +235,6 @@ public final class AppState: ObservableObject {
     @Published public internal(set) var restrictedWindowOverlay: RestrictedWindowOverlayState?
     @Published public var pulsePoint: OverlayPulse?
     @Published public var virtualAgentPoint: CGPoint?
-    @Published public var virtualAgentLabel: String?
     @Published public var virtualClickPulseId: UUID?
     @Published var virtualAgentEventTarget: OverlayTargetWindow?
 
@@ -287,7 +271,6 @@ public final class AppState: ObservableObject {
     static let refreshDebounceNanoseconds: UInt64 = 250_000_000
     /// Ghost-card cleanup and background card stills (AppState+DeckHygiene.swift).
     var deckHygiene = DeckHygieneState()
-    var deckShuffle = DeckShuffleState()
     var isHUDManuallyPinned: Bool = false
     var isHUDShowingStoppedPill: Bool = false
     private var wasHUDCollapsedBeforeKillSwitch: Bool = false
@@ -297,6 +280,13 @@ public final class AppState: ObservableObject {
     var isStreamActive: Bool = false
     // Reject captures queued before the most recent privacy boundary, even if they arrive after resuming.
     var previewPrivacyBoundary: TimeInterval = 0
+    var presentsHandoffPrompt: Bool {
+        guard let prompt = activeHumanHandoff else { return false }
+        return !prompt.userTookOver || prompt.target.kind != .browser
+    }
+
+    var isFrontBrowserOperationBlocked: Bool { hudDeck.first?.isBrowserInputBlocked == true }
+
     var isHandoffPreviewPrivate: Bool { activeHumanHandoff != nil || hudDeck.first?.isWaitingForHuman == true }
     lazy var nativeThumbnailContext = CIContext()
     var lastNativeThumbnail: (cardId: String, time: TimeInterval)?

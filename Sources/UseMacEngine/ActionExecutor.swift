@@ -912,13 +912,14 @@ public final class ActionExecutor: @unchecked Sendable {
         ))
     }
 
-    func pulse(_ point: CGPoint, label: String?, targetApp: AppDescriptor?, onOverlayEvent: (@Sendable (OverlayVisualEvent) -> Void)?) {
+    func pulse(_ point: CGPoint, label: String?, isClick: Bool = false, targetApp: AppDescriptor?, onOverlayEvent: (@Sendable (OverlayVisualEvent) -> Void)?) {
         onOverlayEvent?(.pulsePoint(
             x: Double(point.x),
             y: Double(point.y),
             label: label,
             pid: targetApp?.pid,
-            windowId: targetApp?.windowId
+            windowId: targetApp?.windowId,
+            isClick: isClick
         ))
     }
 

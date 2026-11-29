@@ -1,11 +1,13 @@
 // DOM target resolution, input descriptors, and resilient action steps.
 
 function emitCursor(tabId, x, y, phase, label = null) {
-  noteTabIndicatorStep(tabId, label);
-  const viewport = effectiveViewport(state.tabSessions.get(tabId));
+  const session = state.tabSessions.get(tabId);
+  const viewport = effectiveViewport(session);
+  const activity = session?.activity;
   sendWS({
     type: "cursor",
     tabId,
+    requestId: activity && activity.socket === state.ws ? activity.requestId : undefined,
     x: Math.round(x * 10) / 10,
     y: Math.round(y * 10) / 10,
     viewportWidth: viewport.width,
