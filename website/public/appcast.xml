@@ -10,7 +10,7 @@
       <sparkle:version>72</sparkle:version>
       <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <pubDate>Sun, 29 Nov 2026 12:56:16 GMT</pubDate>
+      <pubDate>Sun, 29 Nov 2026 12:59:43 GMT</pubDate>
       <description><![CDATA[
         <h3>What's New in UseMac 1.1.1</h3>
         <ul>
@@ -23,8 +23,8 @@
       ]]></description>
       <enclosure
         url="https://usemac.app/downloads/usemac-1.1.1-arm64.dmg"
-        sparkle:edSignature="wwXDPbVUW3DmhteQ9Acy0lAIPfCa0529q6PkSD+9fHYeaPp/ByUkvuwAwLllhlOpqt6HjZUcYdx1o45P/epjDg=="
-        length="14077527"
+        sparkle:edSignature="pWF3Gqkhoe6qT18k2FJCUd6eYMAVfpNoodrRCucEc1sHvi0ZHPdpk3Gl/1R4uYNoZCU99xEYHwQEz1XM9hIEBA=="
+        length="14077884"
         type="application/octet-stream"
         sparkle:os="macos"
       />
