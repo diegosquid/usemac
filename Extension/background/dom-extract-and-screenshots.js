@@ -11,12 +11,8 @@ async function handleTabsCommand(req) {
   const fileAccess = filtered.some((t) => /^file:/i.test(effectiveTabUrl(t))) ? await fileSchemeAccessAllowed() : false;
   // Tabs that belong to UseMac (in its tab group, or opened by it). The UseMac preview only shows pixels of
   // these; any other tab is the user's own.
-  const usemacGroupIds = new Set();
-  try {
-    for (const group of (await chrome.tabGroups?.query({ title: USEMAC_GROUP_TITLE })) || []) {
-      usemacGroupIds.add(group.id);
-    }
-  } catch (_) {}
+  let usemacGroupIds = new Set();
+  try { usemacGroupIds = await legacyGroupIds(); } catch (_) {}
   await ownedTabIdsUpdates;
   const ownedIds = await loadOwnedTabIds();
   const tabs = filtered.map((t) => {
@@ -645,9 +641,6 @@ async function handleExtractCommand(req, preResolvedTab = null) {
 
   const tab = preResolvedTab || await resolveTargetTab(req.tabId);
   await assertTabScriptable(tab.id);
-  if (req.tabId != null) {
-    await ensureTabInUsemacGroup(tab.id);
-  }
   await ensureAttached(tab.id);
   resetIdleTimer(tab.id);
   // Non-blocking debounced preview refresh.
@@ -1276,9 +1269,6 @@ async function handleScreenshotCommand(req, preResolvedTab = null) {
   const start = performance.now();
   const tab = preResolvedTab || await resolveTargetTab(req.tabId);
   await assertTabScriptable(tab.id);
-  if (req.tabId != null) {
-    await ensureTabInUsemacGroup(tab.id);
-  }
   await ensureAttached(tab.id);
   resetIdleTimer(tab.id);
   schedulePreviewFrame(tab.id);

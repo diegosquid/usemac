@@ -43,11 +43,9 @@ public enum PreviewDeckFocus {
         }
     }
 
-    /// Whether a new card may take the front when there is no current card or its task has finished.
+    /// Activity can select the first card only while the deck is empty.
     public static func frontYieldsToActivity(_ front: Front?) -> Bool {
-        guard let front else { return true }
-        if front.isWaitingForHuman { return false }
-        return front.isCompleted && !front.isBusy
+        front == nil
     }
 
     /// Whether the live preview reacts to an activity at all. Work on a guessed target (the request named no app, so
@@ -61,7 +59,7 @@ public enum PreviewDeckFocus {
     /// click pulse or stream target). Activity that names neither a tab nor an app, and native work in a Chromium
     /// browser (which can be the front tab's own page), counts as the front card's.
     public static func isBackgroundActivity(front: Front?, tabId: Int?, appPid: Int32?, isChromiumApp: Bool) -> Bool {
-        guard let front, !frontYieldsToActivity(front) else { return false }
+        guard let front else { return false }
         if let tabId {
             return front.browserTabId != tabId
         }

@@ -6,6 +6,16 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-01
+
+### Changed
+
+- Browser previews show up to three tabs in a cascade. Each page fills its card edge to edge at its own aspect ratio. Click an exposed card or use the next-preview control to choose which tab stays in front.
+- Chrome groups new work tabs by task and window, using the task’s short summary as the group title. Finishing the task removes its group and keeps delivered results open. Separate tasks can use the same title.
+- The in-tab indicator identifies the agent and shows whether it is working or waiting for input.
+
+On older Chromium versions that lock saved groups, Chrome may keep the group and its tabs open. After updating UseMac, reload the Browser Bridge from **Settings → Chrome Extension**.
+
 ## [1.1.1] - 2026-11-29
 
 ### Fixed
@@ -454,7 +464,8 @@ First public release.
 - Live preview HUD, on-device vision (Apple Vision OCR and a local MLX model) and a first-run setup guide.
 - Sparkle 2 updates and a drag-to-Applications DMG.
 
-[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/diegosquid/usemac/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/diegosquid/usemac/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/diegosquid/usemac/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/diegosquid/usemac/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/diegosquid/usemac/compare/v0.11.0...v1.0.0

@@ -19,8 +19,9 @@ private extension View {
 }
 
 /// The translucent margin belongs to the window. The captured page is drawn above it at full opacity.
-private struct PreviewWindowFinish: ViewModifier {
+struct PreviewWindowFinish: ViewModifier {
     let showsVideo: Bool
+    var edgeToEdge = false
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -53,13 +54,15 @@ private struct PreviewWindowFinish: ViewModifier {
                 .shadow(color: .black.opacity(dark ? 0.28 : 0.09), radius: 5, y: 3)
             }
             .overlay {
-                ZStack {
-                    shape.strokeBorder(contrast == .increased ? Color.primary : .black.opacity(dark ? 0.50 : 0.16),
-                                       lineWidth: pixel)
-                    shape.inset(by: pixel).strokeBorder(rim, lineWidth: pixel)
+                if !edgeToEdge || contrast == .increased {
+                    ZStack {
+                        shape.strokeBorder(contrast == .increased ? Color.primary : .black.opacity(dark ? 0.50 : 0.16),
+                                           lineWidth: pixel)
+                        shape.inset(by: pixel).strokeBorder(rim, lineWidth: pixel)
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             }
     }
 }
@@ -82,13 +85,28 @@ public struct ActivityHUDView: View {
             if appState.isHUDCollapsed {
                 CollapsedMicroPill(appState: appState, videoSink: appState.videoSink)
             } else {
-                LivePreviewPanel(appState: appState, videoSink: appState.videoSink)
+                expandedPreview
             }
             if recording && !bottom {
                 HUDRecordingPill(appState: appState)
             }
         }
         .padding(hudShadowInset)
+    }
+
+    @ViewBuilder private var expandedPreview: some View {
+        let tabs = HUDSessionCard.stackedTabs(in: appState.hudDeck)
+        if tabs.isEmpty || appState.isHandoffPreviewPrivate {
+            LivePreviewPanel(appState: appState, videoSink: appState.videoSink)
+        } else {
+            let trailing = appState.hudCorner == .topTrailing || appState.hudCorner == .bottomTrailing
+            BrowserPreviewStack(tabs: tabs, height: appState.previewHeight, alignment: trailing ? .trailing : .leading) { id in
+                appState.markControlTap()
+                appState.showPreviewTarget(id: id)
+            } front: {
+                LivePreviewPanel(appState: appState, videoSink: appState.videoSink, edgeToEdge: true)
+            }
+        }
     }
 }
 
@@ -146,6 +164,7 @@ private final class LiveVideoContainerView: NSView {
 
         let containerLayer = CALayer()
         containerLayer.masksToBounds = true
+        containerLayer.cornerCurve = .continuous
         self.layer = containerLayer
 
         videoLayer.contentsGravity = .resizeAspect
@@ -178,6 +197,7 @@ private final class LiveVideoContainerView: NSView {
 
 private struct LiveVideoSurfaceView: NSViewRepresentable {
     @ObservedObject var videoSink: LiveVideoSink
+    let edgeToEdge: Bool
 
     func makeNSView(context: Context) -> LiveVideoContainerView {
         let view = LiveVideoContainerView()
@@ -187,6 +207,7 @@ private struct LiveVideoSurfaceView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: LiveVideoContainerView, context: Context) {
+        nsView.layer?.cornerRadius = edgeToEdge ? 10 : 0
         videoSink.attach(layer: nsView.videoLayer)
         nsView.frameSize = videoSink.frameSize
     }
@@ -262,10 +283,11 @@ private struct CollapsedMicroPill: View {
 }
 
 private struct LivePreviewPanel: View {
-    private static let imageInset: CGFloat = 4
     private static let controlInset: CGFloat = 6
     @ObservedObject var appState: AppState
     @ObservedObject var videoSink: LiveVideoSink
+    var edgeToEdge = false
+    private var imageInset: CGFloat { edgeToEdge ? 0 : 4 }
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
@@ -274,6 +296,16 @@ private struct LivePreviewPanel: View {
     @State private var clickSourceID: String?
     @State private var clickTarget: OverlayTargetWindow?
     @State private var clickOpacity: Double = 1
+    @State private var clickScale: CGFloat = 1
+
+    private var showsActivityLight: Bool {
+        (appState.hudDeck.first?.isBusy ?? appState.isAgentBusy)
+            && !appState.isFrontBrowserOperationBlocked
+            && !appState.isHandoffPreviewPrivate
+            && !appState.isAutomationPaused
+            && !appState.status.killSwitchTripped
+            && !browserPreviewHidden
+    }
 
     private var browserPreviewHidden: Bool {
         appState.chromePreviewHidden && !appState.isBrowserStreamActive
@@ -296,13 +328,12 @@ private struct LivePreviewPanel: View {
                     .padding(12)
             } else if videoSink.hasReceivedFrame {
                 ZStack {
-                    LiveVideoSurfaceView(videoSink: videoSink)
+                    LiveVideoSurfaceView(videoSink: videoSink, edgeToEdge: edgeToEdge)
                     videoSpatialOverlay
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
-                // Leave the source corners inside the rounded preview shell.
-                .padding(Self.imageInset)
+                .padding(imageInset)
             } else if appState.streamStatus == .permissionRequired || !appState.status.permissions.screenRecordingGranted {
                 VStack(spacing: 8) {
                     Text("Screen Recording required")
@@ -314,8 +345,6 @@ private struct LivePreviewPanel: View {
                     .buttonStyle(SubtleOutlineButtonStyle())
                 }
                 .padding(12)
-            } else if appState.isAgentBusy {
-                ProgressView().controlSize(.small)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -329,21 +358,22 @@ private struct LivePreviewPanel: View {
                 }
             }
         }
-        .overlay(alignment: .bottomLeading) {
-            if appState.isFrontBrowserOperationBlocked && !appState.isHandoffPreviewPrivate {
-                Label("Paused", systemImage: "pause.fill")
-                    .font(.system(size: 10, weight: .medium))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(6)
-                    .allowsHitTesting(false)
-            }
+        .overlay(alignment: .bottom) {
+            Capsule()
+                .fill(.primary.opacity(0.38))
+                .frame(width: 22, height: 1)
+                .padding(.bottom, 2)
+                .opacity(showsActivityLight ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: showsActivityLight)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
         }
-        .modifier(PreviewWindowFinish(showsVideo: videoSink.hasReceivedFrame && !appState.isHandoffPreviewPrivate && !browserPreviewHidden))
+        .modifier(PreviewWindowFinish(showsVideo: videoSink.hasReceivedFrame && !appState.isHandoffPreviewPrivate && !browserPreviewHidden,
+                                      edgeToEdge: edgeToEdge))
         .onHover { isHovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Live Preview")
+        .accessibilityValue(accessibilityActivity)
         .task(id: appState.virtualClickPulseId) {
             guard appState.virtualClickPulseId != nil, let point = appState.virtualAgentPoint else {
                 clickPoint = nil
@@ -353,19 +383,29 @@ private struct LivePreviewPanel: View {
             clickSourceID = appState.hudDeck.first?.id
             clickTarget = appState.virtualAgentTarget
             clickOpacity = 1
-            try? await Task.sleep(for: .milliseconds(120))
+            clickScale = reduceMotion ? 1 : 0.72
+            try? await Task.sleep(for: .milliseconds(reduceMotion ? 180 : 50))
             guard !Task.isCancelled else { return }
             if !reduceMotion {
-                withAnimation(.easeOut(duration: 0.20)) { clickOpacity = 0 }
-                try? await Task.sleep(for: .milliseconds(200))
+                withAnimation(.easeOut(duration: 0.25)) {
+                    clickOpacity = 0
+                    clickScale = 1.15
+                }
+                try? await Task.sleep(for: .milliseconds(250))
             }
             guard !Task.isCancelled else { return }
             clickPoint = nil
         }
     }
 
+    private var accessibilityActivity: String {
+        if appState.isFrontBrowserOperationBlocked { return String(localized: "Paused") }
+        if showsActivityLight { return String(localized: "Agent working") }
+        return ""
+    }
+
     private func controls(in panel: CGSize) -> some View {
-        let inner = CGRect(origin: .zero, size: panel).insetBy(dx: Self.imageInset, dy: Self.imageInset)
+        let inner = CGRect(origin: .zero, size: panel).insetBy(dx: imageInset, dy: imageInset)
         let picture = LivePreviewGeometry.displayedRect(sourceSize: videoSink.frameSize, in: inner.size)
         let rightMargin = (panel.width - picture.width) / 2
         let capsuleInset: CGFloat = 2
@@ -422,10 +462,10 @@ private struct LivePreviewPanel: View {
                         point, sourceBounds: source, previewSize: geo.size, frameSize: videoSink.frameSize
                        ) {
                         Circle()
-                            .strokeBorder(.white, lineWidth: 1)
-                            .background(Circle().fill(.black.opacity(0.48)))
-                            .overlay(Circle().strokeBorder(.black.opacity(0.52), lineWidth: 1).padding(-1))
+                            .strokeBorder(.white.opacity(0.78), lineWidth: 1)
+                            .overlay(Circle().strokeBorder(.black.opacity(0.38), lineWidth: 1).padding(-1))
                             .frame(width: 13, height: 13)
+                            .scaleEffect(clickScale)
                             .opacity(clickOpacity)
                             .position(mapped)
                     }
@@ -477,11 +517,8 @@ private struct LivePreviewPanel: View {
             let boxH = max(4, mapped.height)
 
             RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                .fill(Color.accentColor.opacity(0.14))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.85), lineWidth: 1.0)
-                )
+                .strokeBorder(.white.opacity(0.70), lineWidth: 1)
+                .shadow(color: .black.opacity(0.45), radius: 1)
                 .frame(width: boxW, height: boxH)
                 .position(x: mapped.minX + boxW / 2, y: mapped.minY + boxH / 2)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: rect)

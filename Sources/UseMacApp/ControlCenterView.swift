@@ -586,7 +586,7 @@ public struct ControlCenterView: View {
 
             codexRow(
                 title: String(localized: "Larger preview"),
-                subtitle: String(localized: "Expand the floating preview width from 280 pt to 400 pt.")
+                subtitle: String(localized: "Increase the height of the floating preview.")
             ) {
                 CodexToggle(
                     isOn: Binding(

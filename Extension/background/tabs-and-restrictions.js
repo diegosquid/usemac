@@ -3,11 +3,6 @@
 const USEMAC_GROUP_TITLE = "UseMac";
 const USEMAC_GROUP_COLOR = "blue";
 
-// One UseMac group per window. Commands for different tabs run at the same time (each tab has its own queue, and
-// opens have theirs), and Chrome only lets a new group take its title after it exists. Two calls that both looked
-// for the titled group before either had set it each made one, so a window could end up with several UseMac
-// groups side by side. Group changes now take turns, and a window that already has several is folded back into
-// one on its next use.
 let usemacGroupChain = Promise.resolve();
 
 function withUsemacGroupLock(fn) {
@@ -16,122 +11,98 @@ function withUsemacGroupLock(fn) {
   return next;
 }
 
-// The group each window's UseMac tabs are in, so folding keeps the one agents already use. Kept in session
-// storage so a service-worker restart remembers it; only trusted while that window still has a UseMac group with
-// that id (it may have closed, moved to another window, or been renamed by the user, and then it is theirs).
-const USEMAC_GROUPS_KEY = "usemacGroupIdsByWindow";
-let usemacGroupIdsByWindow = null;
+// Chrome group IDs and this registry share a browser-session lifetime. Titles are for display:
+// two tasks (or a personal group) can have the same title.
+const TASK_GROUPS_KEY = "usemacTaskGroups";
 
-async function rememberedUsemacGroupIds() {
-  if (!usemacGroupIdsByWindow) {
-    try {
-      const stored = await chrome.storage.session.get(USEMAC_GROUPS_KEY);
-      const value = stored?.[USEMAC_GROUPS_KEY];
-      usemacGroupIdsByWindow = value && typeof value === "object" ? value : {};
-    } catch (_) {
-      usemacGroupIdsByWindow = {};
-    }
-  }
-  return usemacGroupIdsByWindow;
+async function taskGroups() {
+  return (await chrome.storage.session.get(TASK_GROUPS_KEY))[TASK_GROUPS_KEY] || {};
 }
 
-async function rememberUsemacGroup(windowId, groupId) {
-  const remembered = await rememberedUsemacGroupIds();
-  const key = String(windowId);
-  if ((remembered[key] ?? null) === (groupId ?? null)) return;
-  if (groupId == null) {
-    delete remembered[key];
-  } else {
-    remembered[key] = groupId;
-  }
+async function storeTaskGroups(groups) {
+  await chrome.storage.session.set({ [TASK_GROUPS_KEY]: groups });
+}
+
+function sameGroup(group, record) {
+  return record && group.title === record.title && group.windowId === record.windowId;
+}
+
+async function legacyGroupIds() {
+  const key = "usemacGroupIdsByWindow";
+  const remembered = (await chrome.storage.session.get(key))[key] || {};
+  const groups = await chrome.tabGroups.query({ title: USEMAC_GROUP_TITLE });
+  return new Set(groups.filter(group => remembered[group.windowId] === group.id).map(group => group.id));
+}
+
+async function groupNewWorkTab(tab, task, url) {
+  if (tab.pinned || !chrome.tabs.group || !chrome.tabGroups?.query) return;
   try {
-    await chrome.storage.session.set({ [USEMAC_GROUPS_KEY]: remembered });
-  } catch (_) {}
-}
-
-// Moves the tabs of every other UseMac group in the window into one; Chrome drops the groups left empty. Keeps the
-// remembered group, else the leftmost. Returns the kept group and the ids of the tabs it moved. If Chrome refuses
-// the move (the user is dragging a tab), the kept group is still used and the next call tries again.
-async function foldUsemacGroups(groups, preferredId) {
-  const entries = [];
-  for (const group of groups) {
-    let tabs = [];
-    try {
-      tabs = (await chrome.tabs.query({ groupId: group.id })) || [];
-    } catch (_) {}
-    const firstIndex = tabs.reduce((min, t) => Math.min(min, t.index ?? Infinity), Infinity);
-    entries.push({ group, tabs, firstIndex });
-  }
-  const keeper =
-    entries.find((e) => e.group.id === preferredId) || entries.slice().sort((a, b) => a.firstIndex - b.firstIndex)[0];
-  const strays = entries
-    .filter((e) => e !== keeper)
-    .flatMap((e) => e.tabs)
-    .filter((t) => !t.pinned)
-    .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
-    .map((t) => t.id);
-  if (strays.length > 0) {
-    try {
-      await chrome.tabs.group({ groupId: keeper.group.id, tabIds: strays });
-    } catch (_) {
-      return { group: keeper.group, movedTabIds: new Set() };
-    }
-  }
-  return { group: keeper.group, movedTabIds: new Set(strays) };
-}
-
-// The window's UseMac group ({ group, movedTabIds }), folding duplicates into one, or null when it has none. Call
-// with the group lock held. Throws when Chrome cannot list the groups, so the caller does not make another one.
-async function findUsemacGroupInWindow(windowId) {
-  if (!chrome.tabGroups?.query || windowId == null) return null;
-  const groups = (await chrome.tabGroups.query({ windowId, title: USEMAC_GROUP_TITLE })) || [];
-  if (groups.length === 0) {
-    await rememberUsemacGroup(windowId, null);
-    return null;
-  }
-  const preferredId = (await rememberedUsemacGroupIds())[String(windowId)];
-  const found =
-    groups.length > 1 ? await foldUsemacGroups(groups, preferredId) : { group: groups[0], movedTabIds: new Set() };
-  await rememberUsemacGroup(windowId, found.group.id);
-  return found;
-}
-
-async function ensureTabInUsemacGroup(tabId) {
-  if (tabId == null || !chrome.tabs?.group || !chrome.tabGroups?.update) {
-    return;
-  }
-  try {
-    await withUsemacGroupLock(() => groupTabWithUsemac(tabId));
-  } catch (_) {
-    // Non-fatal: tab may be closing, pinned, or in a popup window that disallows tab groups
-  }
-}
-
-async function groupTabWithUsemac(tabId) {
-  const tab = await chrome.tabs.get(tabId);
-  if (!tab || tab.pinned || tab.windowId == null) {
-    return;
-  }
-  const existing = await findUsemacGroupInWindow(tab.windowId);
-  if (existing) {
-    if (tab.groupId === existing.group.id || existing.movedTabIds.has(tabId)) {
-      return;
-    }
-    await chrome.tabs.group({ groupId: existing.group.id, tabIds: [tabId] });
-    return;
-  }
-  const groupId = await chrome.tabs.group({
-    createProperties: { windowId: tab.windowId },
-    tabIds: [tabId]
-  });
-  if (groupId != null && groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) {
-    await chrome.tabGroups.update(groupId, {
-      title: USEMAC_GROUP_TITLE,
-      color: USEMAC_GROUP_COLOR,
-      collapsed: false
+    await withUsemacGroupLock(async () => {
+      const groups = await taskGroups();
+      const live = await chrome.tabGroups.query({ windowId: tab.windowId });
+      const existing = task?.taskId && live.find(group => sameGroup(group, groups[group.id])
+        && groups[group.id].taskId === task.taskId);
+      const id = await chrome.tabs.group(existing ? { groupId: existing.id, tabIds: [tab.id] }
+        : { createProperties: { windowId: tab.windowId }, tabIds: [tab.id] });
+      try {
+        if (!existing) {
+          const title = task?.title || new URL(url).hostname || tab.title || "New tab";
+          await chrome.tabGroups.update(id, { title, color: USEMAC_GROUP_COLOR, collapsed: false });
+          groups[id] = { taskId: task?.taskId ?? null, title, windowId: tab.windowId, members: [] };
+        }
+        groups[id].members.push(tab.id);
+        await storeTaskGroups(groups);
+      } catch (error) {
+        await chrome.tabs.ungroup([tab.id]);
+        throw error;
+      }
     });
-    await rememberUsemacGroup(tab.windowId, groupId);
-  }
+  } catch (_) { /* Tab grouping is optional in popup windows and while the user is dragging a tab. */ }
+}
+
+chrome.tabGroups?.onRemoved?.addListener(group => {
+  withUsemacGroupLock(async () => {
+    const groups = await taskGroups();
+    if (!groups[group.id]) return;
+    delete groups[group.id];
+    await storeTaskGroups(groups);
+  }).catch(() => {});
+});
+
+// Dissolve only the groups whose work tabs are all finished. Chrome deletes an empty group
+// after ungroup(), including its saved copy. Delivered and user-added tabs stay open.
+async function dissolveFinishedGroups(finishedIds) {
+  return withUsemacGroupLock(async () => {
+    const groups = await taskGroups();
+    const personalTabs = new Set();
+    const deferredTabs = new Set();
+    if (!Object.values(groups).some(record => record.members.some(id => finishedIds.has(id)))) {
+      return { personalTabs, deferredTabs };
+    }
+    const live = new Map((await chrome.tabGroups.query({})).map(group => [group.id, group]));
+    for (const [key, record] of Object.entries(groups)) {
+      const group = live.get(Number(key));
+      if (!group || !sameGroup(group, record)) {
+        delete groups[key];
+        continue;
+      }
+      if (!record.members.some(id => finishedIds.has(id))) continue;
+      const tabs = await chrome.tabs.query({ groupId: group.id });
+      if (tabs.some(tab => record.members.includes(tab.id) && !finishedIds.has(tab.id))) continue;
+      try {
+        if (tabs.length) await chrome.tabs.ungroup(tabs.map(tab => tab.id));
+      } catch (_) {
+        for (const id of record.members) deferredTabs.add(id);
+        continue;
+      }
+      for (const tab of tabs) {
+        if (!record.members.includes(tab.id)) personalTabs.add(tab.id);
+      }
+      delete groups[key];
+    }
+    await storeTaskGroups(groups);
+    return { personalTabs, deferredTabs };
+  });
 }
 
 async function resolveTargetTab(requestedTabId) {
@@ -146,12 +117,16 @@ async function resolveTargetTab(requestedTabId) {
       state.lastTabId = null;
     }
   }
+  const owned = await loadOwnedTabIds();
+  const workTabs = (await chrome.tabs.query({})).filter(tab => owned.has(tab.id));
+  if (workTabs.length) return workTabs.find(tab => tab.active) || workTabs[workTabs.length - 1];
+  // Older extensions also grouped explicitly selected tabs in the legacy UseMac group.
   if (chrome.tabGroups?.query) {
     try {
-      const groups = await chrome.tabGroups.query({ title: USEMAC_GROUP_TITLE });
-      if (groups && groups.length > 0) {
-        for (const group of groups) {
-          const groupTabs = await chrome.tabs.query({ groupId: group.id });
+      const groups = await legacyGroupIds();
+      if (groups.size) {
+        for (const groupId of groups) {
+          const groupTabs = await chrome.tabs.query({ groupId });
           const candidate = groupTabs?.find((t) => t.active) || groupTabs?.[groupTabs.length - 1];
           if (candidate) {
             return candidate;

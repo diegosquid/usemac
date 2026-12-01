@@ -109,7 +109,7 @@ extension ChromeExtensionBridge {
         await open(params, workTab: nil, targetSessionId: nil)
     }
 
-    func open(_ params: BrowserOpenParams, workTab: TaskTabRegistry.WorkTab?, targetSessionId: String?) async -> BridgeResponse {
+    func open(_ params: BrowserOpenParams, workTab: TaskTabRegistry.WorkTab?, targetSessionId: String?, taskGroup: BrowserTaskGroup? = nil) async -> BridgeResponse {
         if let refusal = invalidWirePayload(steps: params.steps ?? [], emulation: params.emulation, profile: params.profile) { return refusal }
         let url = params.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let openIsMutating = (params.steps?.contains(where: Self.isMutatingStep) == true)
@@ -158,6 +158,7 @@ extension ChromeExtensionBridge {
                 url: params.url,
                 tabId: params.tabId,
                 newTab: params.newTab ?? (params.tabId == nil),
+                taskGroup: taskGroup,
                 workTab: workTab,
                 stream: params.stream ?? true,
                 activate: params.activate,

@@ -35,6 +35,7 @@ public final class TaskTabRegistry: @unchecked Sendable {
         var blocked = 0
         /// Shown on the task's preview cards (`task_start` `agent`, or the MCP client's name).
         var agent: String?
+        var groupTitle: String?
         /// Windows the task acted in, and tabs it acted in that it did not open (it owns those already).
         var windowLeases: [WindowLease] = []
         var leasedTabIds: Set<Int> = []
@@ -152,7 +153,7 @@ public final class TaskTabRegistry: @unchecked Sendable {
 
     /// Opens a task and returns its id (the caller's, or a new one).
     @discardableResult
-    public func start(taskId: String? = nil, agent: String? = nil, now: Date = Date()) -> String {
+    public func start(taskId: String? = nil, agent: String? = nil, summary: String? = nil, now: Date = Date()) -> String {
         lock.lock()
         let expiredTaskIds = expire(now: now)
         defer { unlockAndClearExpiredPins(expiredTaskIds) }
@@ -164,6 +165,10 @@ public final class TaskTabRegistry: @unchecked Sendable {
         }
         if let agent = Self.cleanAgent(agent) {
             tasks[id]?.agent = agent
+        }
+        if tasks[id]?.groupTitle == nil, let summary = Self.clean(summary) {
+            let title = summary.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            tasks[id]?.groupTitle = title.count > 44 ? String(title.prefix(43)) + "…" : title
         }
         return id
     }
@@ -228,6 +233,13 @@ public final class TaskTabRegistry: @unchecked Sendable {
         lock.withLock {
             for tabId in tabIds { pendingTabCleanup.removeValue(forKey: CleanupTab(profileKey: profileKey, tabId: tabId)) }
         }
+    }
+
+    func browserGroup(for taskId: String?) -> BrowserTaskGroup? {
+        guard let taskId else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        guard let task = tasks[taskId] else { return nil }
+        return BrowserTaskGroup(taskId: taskId, title: task.groupTitle)
     }
 
     /// The name shown on the task's preview cards, if it has one.

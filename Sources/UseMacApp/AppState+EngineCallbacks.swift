@@ -209,7 +209,7 @@ extension AppState {
             browserUrl: frame.url, browserOperation: operation, title: title, previewImage: image,
             sourceBounds: bounds, isBusy: true, isBrowserInputBlocked: activity.isBlockedByUser,
             taskId: activity.taskId, agentName: activity.agentName,
-            refreshAgentActivity: firstFrame, promote: firstFrame
+            refreshAgentActivity: firstFrame
         )
         if firstFrame {
             isAgentBusy = true
@@ -233,7 +233,7 @@ extension AppState {
               engine.chromeBridge.browserPreviewActivity(for: operation)?.isBlockedByUser == false,
               let card = hudDeck.first(where: { $0.browserOperation == operation }) else { return }
         let point = CGPoint(x: event.x, y: event.y)
-        upsertHUDCard(id: card.id, isBrowser: true, cursorPoint: point, refreshAgentActivity: false, promote: false)
+        upsertHUDCard(id: card.id, isBrowser: true, cursorPoint: point, refreshAgentActivity: false)
         guard hudDeck.first?.browserOperation == operation else { return }
         virtualAgentMoveTask?.cancel()
         virtualAgentEventTarget = nil

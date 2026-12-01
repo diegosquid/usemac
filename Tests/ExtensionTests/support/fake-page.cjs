@@ -296,6 +296,12 @@ class FakeDocument extends FakeNode {
     return this.documentElement?.childNodes.find((n) => n.tagName === "BODY") || null;
   }
 
+  createElementNS(namespace, tag) {
+    const element = this.createElement(tag);
+    element.namespaceURI = namespace;
+    return element;
+  }
+
   createElement(tag) {
     const el = new FakeElement(this, tag);
     if (String(tag).toLowerCase() === "div") el.rect = { left: 0, top: 0, width: 1280, height: 800 };

@@ -12,9 +12,9 @@ final class PreviewDeckFocusTests: XCTestCase {
         XCTAssertTrue(PreviewDeckFocus.frontYieldsToActivity(nil))
     }
 
-    func testFinishedFrontCardYields() {
+    func testFinishedCardKeepsManualSelection() {
         let finished = PreviewDeckFocus.Front(isBrowser: true, browserTabId: 11, hasPreview: true, isBusy: false, isCompleted: true)
-        XCTAssertTrue(PreviewDeckFocus.frontYieldsToActivity(finished))
+        XCTAssertFalse(PreviewDeckFocus.frontYieldsToActivity(finished))
     }
 
     func testWorkingFrontCardHoldsTheFront() {
@@ -54,10 +54,10 @@ final class PreviewDeckFocusTests: XCTestCase {
         XCTAssertFalse(PreviewDeckFocus.isBackgroundActivity(front: workingTab, tabId: nil, appPid: nil, isChromiumApp: false))
     }
 
-    func testNothingIsBackgroundWhenTheFrontYields() {
+    func testOtherTabStaysInBackgroundWhileFinishedCardIsSelected() {
         XCTAssertFalse(PreviewDeckFocus.isBackgroundActivity(front: nil, tabId: 22, appPid: nil, isChromiumApp: false))
         let finished = PreviewDeckFocus.Front(isBrowser: true, browserTabId: 11, hasPreview: true, isBusy: false, isCompleted: true)
-        XCTAssertFalse(PreviewDeckFocus.isBackgroundActivity(front: finished, tabId: 22, appPid: nil, isChromiumApp: false))
+        XCTAssertTrue(PreviewDeckFocus.isBackgroundActivity(front: finished, tabId: 22, appPid: nil, isChromiumApp: false))
     }
 
     // MARK: Golden rule: only UseMac tabs and apps an agent named

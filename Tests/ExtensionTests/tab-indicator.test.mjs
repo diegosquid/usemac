@@ -6,14 +6,12 @@ const require = createRequire(import.meta.url);
 const { createBackgroundSandbox } = require("./support/background-sandbox.cjs");
 const { createFakePages, FakeDocument, PILL_RECT } = require("./support/fake-page.cjs");
 
-// The border and pill on a tab UseMac controls (#27), drawn through the debugger into the "usemac" isolated world.
+// The pill on a tab UseMac controls (#27), drawn through the debugger into the "usemac" isolated world.
 // The fake pages run the real page script (usemacTabIndicatorPage) against a small DOM.
 const VISIBLE = 31;
 const HIDDEN = 32;
 const JPEG = "/9j/4AAQSkZJRgABAQ==";
-const IDLE_TEXT = "Waiting for the next action";
-const ACTIVE_TEXT = "UseMac is controlling this tab";
-const USER_PAUSED_TEXT = "You're using this tab, agent paused";
+const DEFAULT_AGENT_LABEL = "UseMac";
 
 let counter = 0;
 const nextId = () => `indicator-${++counter}`;
@@ -60,6 +58,7 @@ async function command(sb, req) {
 }
 
 const observe = (sb, tabId, extra = {}) => command(sb, { command: "observe", tabId, ...extra });
+const hasMode = (page, mode) => page.part("frame")?.className.split(" ").includes(mode);
 const stopRequests = (sb) => sb.sent.filter((f) => f.type === "stop_requested");
 const indicator = (sb, tabId) => JSON.parse(sb.eval(
   `JSON.stringify(state.tabSessions.get(${tabId})?.tabIndicator || null, (key, value) => key.endsWith("Timer") ? undefined : value)`
@@ -70,7 +69,7 @@ function holdActWaitStep(sb) {
   return () => waitFor(() => sb.eval("typeof releaseActWaitStep === 'function'"), "first step to start");
 }
 
-test("a controlled tab the user sees gets the border and the pill, in a closed shadow root outside <body>", async (t) => {
+test("a controlled tab the user sees gets the agent pill, in a closed shadow root outside <body>", async (t) => {
   const { sb, pages } = withSandbox(t);
   await observe(sb, VISIBLE);
   const page = pages.page(VISIBLE);
@@ -88,7 +87,8 @@ test("a controlled tab the user sees gets the border and the pill, in a closed s
   assert.match(style, /pointer-events: none !important/);
   assert.equal(host.getAttribute("popover"), "manual");
   assert.equal(host.popoverOpen, true, "in the top layer");
-  assert.equal(page.text, IDLE_TEXT);
+  assert.equal(page.text, DEFAULT_AGENT_LABEL);
+  assert.equal(hasMode(page, "idle"), true);
   const stop = page.part("stop");
   assert.equal(stop.textContent, "Stop");
   assert.equal(stop.hasAttribute("hidden"), false);
@@ -101,6 +101,35 @@ test("a controlled tab the user sees gets the border and the pill, in a closed s
   const bindings = sb.callsTo("debugger.sendCommand").filter((c) => c.args[1] === "Runtime.addBinding");
   assert.equal(bindings.length, 1);
   assert.deepEqual(indicator(sb, VISIBLE).pill, { x: PILL_RECT.left, y: PILL_RECT.top, width: PILL_RECT.width, height: PILL_RECT.height });
+});
+
+test("the pill renders transparent SVG marks and updates identity for each command", async (t) => {
+  const { sb, pages } = withSandbox(t);
+  sb.chrome.i18n = { getUILanguage: () => "pt-BR" };
+  const page = pages.page(VISIBLE);
+  await observe(sb, VISIBLE, { agentName: "Codex" });
+  await waitFor(() => page.shown && page.text === "Codex", "the Codex identity");
+  const frame = page.part("frame");
+  const icon = page.part("agent-icon");
+  assert.equal(frame.getAttribute("data-brand"), "openai");
+  assert.equal(icon.querySelector("svg").namespaceURI, "http://www.w3.org/2000/svg");
+  assert.equal(icon.querySelector("svg").children.length, 1, "only the glyph path");
+  assert.equal(page.part("stop").textContent, "Parar");
+  assert.equal(page.part("resume").textContent, "Retomar");
+  assert.equal(page.part("resume").hasAttribute("hidden"), true);
+
+  await observe(sb, VISIBLE, { agentName: "Claude Code" });
+  await waitFor(() => page.text === "Claude Code", "the Claude identity");
+  assert.equal(frame.getAttribute("data-brand"), "claude");
+  assert.equal(icon.querySelectorAll("svg").length, 1, "the new icon replaces the old one");
+
+  await observe(sb, VISIBLE, { agentName: "Local <agent>" });
+  await waitFor(() => page.text === "Local <agent>", "the generic identity");
+  assert.equal(frame.getAttribute("data-brand"), "generic");
+  assert.equal(page.part("text").children.length, 0, "agent names are plain text");
+
+  await observe(sb, VISIBLE);
+  await waitFor(() => page.text === DEFAULT_AGENT_LABEL, "the fallback identity");
 });
 
 test("a controlled tab in the background is left alone until the user switches to it", async (t) => {
@@ -145,7 +174,8 @@ test("a navigation draws it again into the new document", async (t) => {
   pages.navigate(VISIBLE);
   assert.notEqual(page.document, firstDocument);
   await waitFor(() => page.shown, "the indicator in the new document");
-  assert.equal(page.text, IDLE_TEXT);
+  assert.equal(page.text, DEFAULT_AGENT_LABEL);
+  assert.equal(hasMode(page, "idle"), true);
   const worlds = sb.callsTo("debugger.sendCommand").filter((c) => c.args[0] === VISIBLE && c.args[1] === "Page.createIsolatedWorld");
   assert.equal(worlds.length, 2, "one isolated world per document");
 });
@@ -213,27 +243,28 @@ test("Pause shows Stopped, then the indicator goes away and comes back with the 
 
   await waitFor(() => page.host === null, "the indicator to go away", 1500);
   await observe(sb, VISIBLE);
-  await waitFor(() => page.shown && page.text === IDLE_TEXT, "the indicator after the command");
+  await waitFor(() => page.shown && hasMode(page, "idle"), "the indicator after the command");
 });
 
 test("cursor events leave the pill on its current operation status", async (t) => {
   const { sb, pages } = withSandbox(t);
   await observe(sb, VISIBLE);
   const page = pages.page(VISIBLE);
-  await waitFor(() => page.shown && page.text === IDLE_TEXT, "the idle indicator");
+  await waitFor(() => page.shown && hasMode(page, "idle"), "the idle indicator");
   const waitForStep = holdActWaitStep(sb);
   const pending = command(sb, {
     command: "act", tabId: VISIBLE, returnObservation: false, steps: [{ action: "wait", ms: 1 }]
   });
   await waitForStep();
-  await waitFor(() => page.text === ACTIVE_TEXT, "the active indicator");
+  await waitFor(() => hasMode(page, "active"), "the active indicator");
   sb.call("emitCursor", VISIBLE, 100, 300, "click", "Clicking Save");
   await sleep(20);
-  assert.equal(page.text, ACTIVE_TEXT);
+  assert.equal(hasMode(page, "active"), true);
+  assert.equal(page.text, DEFAULT_AGENT_LABEL);
   assert.ok(sb.sent.some((message) => message.type === "cursor" && message.phase === "click"));
   sb.eval("releaseActWaitStep()");
   await pending;
-  await waitFor(() => page.text === IDLE_TEXT, "the operation to end");
+  await waitFor(() => hasMode(page, "idle"), "the operation to end");
 });
 
 test("Stop reports stop_requested for a trusted click only", async (t) => {
@@ -404,14 +435,15 @@ test("idle input arms the guard and Resume appears only when the next action is 
 
   page.document.body.dispatch("keydown");
   assert.equal(indicator(sb, VISIBLE).userPaused, true);
-  assert.equal(page.text, IDLE_TEXT);
+  assert.equal(page.text, DEFAULT_AGENT_LABEL);
+  assert.equal(hasMode(page, "idle"), true);
   assert.equal(resume.hasAttribute("hidden"), true);
   const firstMessage = sb.sent.length;
   const pending = command(sb, {
     command: "act", tabId: VISIBLE, returnObservation: false,
     steps: [{ action: "click", x: 100, y: 300 }]
   });
-  await waitFor(() => page.text === USER_PAUSED_TEXT, "user paused pill");
+  await waitFor(() => hasMode(page, "user_paused"), "user paused pill");
   assert.match(page.part("frame").className, /user_paused/);
   assert.equal(resume.textContent, "Resume");
   assert.equal(resume.hasAttribute("hidden"), false);
@@ -422,7 +454,7 @@ test("idle input arms the guard and Resume appears only when the next action is 
 
   resume.dispatch("click");
   await pending;
-  await waitFor(() => page.text === IDLE_TEXT, "the pill after resuming");
+  await waitFor(() => hasMode(page, "idle"), "the pill after resuming");
   assert.equal(resume.hasAttribute("hidden"), true);
   const activity = sb.sent.slice(firstMessage).filter(({ type }) => type === "tab_activity");
   assert.deepEqual(Array.from(activity, ({ state }) => state), ["started", "blocked", "resumed", "ended"]);
@@ -453,7 +485,8 @@ test("browser_act waits between steps until the user clicks Resume", async (t) =
   page.document.body.dispatch("pointerdown");
   sb.eval("releaseActWaitStep()");
   await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1, "second step blocked");
-  assert.equal(page.text, USER_PAUSED_TEXT);
+  await waitFor(() => hasMode(page, "user_paused"), "blocked pill to render");
+  assert.equal(page.text, DEFAULT_AGENT_LABEL);
   assert.equal(pressed, 0);
 
   page.part("resume").dispatch("click");
@@ -524,7 +557,7 @@ test("WebSocket teardown cancels paused batches before a late Resume", async (t)
         steps: [{ action: "click", x: 100, y: 300 }]
       });
       await start();
-      await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && page.text === USER_PAUSED_TEXT, "act blocked");
+      await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && hasMode(page, "user_paused"), "act blocked");
       const waitingBatch = sb.eval(`state.tabQueues.get(${VISIBLE})`);
       await start();
       await waitFor(() => waitingBatch !== sb.eval(`state.tabQueues.get(${VISIBLE})`), "second batch queued");
@@ -599,7 +632,7 @@ test("fillForm pauses between fields after a human pointer event", async (t) => 
     command: "act", tabId: VISIBLE, returnObservation: false,
     steps: [{ action: "fillForm", fields: [{ selector: "#given", value: "Ada" }, { selector: "#family", value: "Lovelace" }] }]
   });
-  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && page.text === USER_PAUSED_TEXT, "second field blocked");
+  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && hasMode(page, "user_paused"), "second field blocked");
   assert.deepEqual(fields, ["#given"]);
   page.part("resume").dispatch("click");
   assert.equal((await pending).actionResult.success, true);
@@ -630,7 +663,7 @@ test("scrollUntil pauses between iterations after a human key event", async (t) 
     command: "act", tabId: VISIBLE, returnObservation: false,
     steps: [{ action: "scrollUntil", selector: "#result" }]
   });
-  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && page.text === USER_PAUSED_TEXT, "next scroll blocked");
+  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && hasMode(page, "user_paused"), "next scroll blocked");
   assert.equal(wheels, 1);
   page.part("resume").dispatch("click");
   assert.equal((await pending).actionResult.success, true);
@@ -680,7 +713,7 @@ test("browser_open waits for Resume before navigating an existing paused tab", a
   page.document.body.dispatch("keydown");
   const url = "https://example.com/next";
   const pending = command(sb, { command: "open", tabId: VISIBLE, url, stream: false });
-  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && page.text === USER_PAUSED_TEXT, "navigation blocked");
+  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && hasMode(page, "user_paused"), "navigation blocked");
   assert.equal(sb.callsTo("tabs.update").length, 0);
   page.part("resume").dispatch("click");
   const response = await pending;
@@ -716,7 +749,7 @@ test("browser_open waits for Resume before auto-dismissing an overlay", async (t
   await waitFor(() => sb.eval("typeof releaseOverlayObservation === 'function'"), "overlay observation held");
   page.document.body.dispatch("keydown");
   sb.eval("releaseOverlayObservation()");
-  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && page.text === USER_PAUSED_TEXT, "overlay click blocked");
+  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && hasMode(page, "user_paused"), "overlay click blocked");
   assert.equal(presses, 0);
   page.part("resume").dispatch("click");
   await pending;
@@ -733,7 +766,7 @@ test("Stop cancels a waiting browser_act without executing its blocked step", as
     command: "act", id: nextId(), tabId: VISIBLE, returnObservation: false,
     steps: [{ action: "click", x: 100, y: 300 }]
   });
-  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && page.text === USER_PAUSED_TEXT, "act blocked");
+  await waitFor(() => indicator(sb, VISIBLE).userPausedWaiters.length === 1 && hasMode(page, "user_paused"), "act blocked");
   page.part("stop").dispatch("click");
   assert.deepEqual(stopRequests(sb), [{ type: "stop_requested", tabId: VISIBLE }]);
   const { response } = await pending;
@@ -858,7 +891,7 @@ test("private handoff shows the Your turn pill with Done and Cancel, ignores use
   assert.equal(sb.sent.filter((msg) => msg.type === "frame").length, frameCount);
 
   await sb.deliver({ type: "tab_control", state: "handoff_ended", tabId: VISIBLE });
-  await waitFor(() => page.text === IDLE_TEXT, "idle pill");
+  await waitFor(() => hasMode(page, "idle"), "idle pill");
   holdCapture = false;
   releaseCapture();
   await inFlight;

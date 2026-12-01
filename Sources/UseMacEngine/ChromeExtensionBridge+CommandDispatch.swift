@@ -69,7 +69,9 @@ extension ChromeExtensionBridge {
         let requestId = UUID().uuidString
         let command = buildCommand(requestId)
 
-        guard let payloadData = try? encoder.encode(command) else {
+        let agentName = tracksPreview ? TaskActivityContext.agentName : nil
+        let payload = BrowserCommandEnvelope(command: command, agentName: agentName)
+        guard let payloadData = try? encoder.encode(payload) else {
             return BridgeResponse(
                 ok: false,
                 error: RPCErrorPayload(code: "ENCODING_FAILED", message: "Failed to encode browser command")
@@ -264,5 +266,21 @@ extension ChromeExtensionBridge {
         let metadata = NWProtocolWebSocket.Metadata(opcode: .pong)
         let context = NWConnection.ContentContext(identifier: "usemac-ws-pong", metadata: [metadata])
         connection.send(content: Data(), contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+    }
+}
+
+/// Add the agent label to previewable commands without changing the existing command shape.
+private struct BrowserCommandEnvelope<Command: Encodable>: Encodable {
+    let command: Command
+    let agentName: String?
+
+    private enum CodingKeys: String, CodingKey { case agentName }
+
+    func encode(to encoder: Encoder) throws {
+        try command.encode(to: encoder)
+        if let agentName {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(agentName, forKey: .agentName)
+        }
     }
 }

@@ -19,7 +19,7 @@ Control native macOS apps and signed-in Chrome/Chromium tabs via `UseMac.app` (`
 - **MCP (`stdio`):** 9 tools — `usemac_observe`, `usemac_act`, `usemac_browser_open`, `usemac_browser_extract`, `usemac_screenshot`, `usemac_discover`, `usemac_vision`, `usemac_skill`, `usemac_session` (legacy aliases work on `tools/call`).
 - **CLI:** `{{USEMAC_BIN}}` (`help <cmd>`; read-only if `UseMac.app` is closed → `DAEMON_REQUIRED`).
 
-Piggyback `taskStart` on your first call (returns `taskId`) and `taskComplete` on your last (MCP: inline `task`/`completeTask`):
+Start with `taskStart` (returns `taskId`; its short summary names the tab group) and `taskComplete` on your last (MCP: inline `task`/`completeTask`):
 
 ```json
 {"method":"browser_open","taskStart":{"summary":"Submit expense"},"browserOpen":{"url":"https://app.example.com","autoDismissOverlays":true,"steps":[{"action":"fillForm","fields":[{"label":"Vendor","value":"Acme"},{"label":"Amount","value":"42.00"}],"submitMatch":{"role":"button","title":"Submit"}},{"action":"assert","expectText":"Saved"}]},"taskComplete":{"summary":"Submitted"}}

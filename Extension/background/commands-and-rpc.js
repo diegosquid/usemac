@@ -50,7 +50,10 @@ async function markTabOwned(tabId) {
 async function forgetOwnedTab(tabId) {
   return enqueueOwnedTabIdsUpdate(async () => {
     const ids = await loadOwnedTabIds();
-    if (ids.delete(tabId)) await saveOwnedTabIds(ids);
+    if (ids.delete(tabId)) {
+      await saveOwnedTabIds(ids);
+      await dissolveFinishedGroups(new Set([tabId]));
+    }
   });
 }
 
@@ -106,7 +109,8 @@ function tabHasActiveWork(tabId, currentRequestId) {
 async function hasPersonalGroup(tab) {
   if (tab.groupId == null || tab.groupId === chrome.tabGroups.TAB_GROUP_ID_NONE) return false;
   const group = await chrome.tabGroups.get(tab.groupId);
-  return group.title !== USEMAC_GROUP_TITLE;
+  const record = (await taskGroups())[group.id];
+  return record ? !sameGroup(group, record) || !record.members.includes(tab.id) : !(await legacyGroupIds()).has(group.id);
 }
 
 async function canReuseWorkTab(tab, expectedURL, currentRequestId) {
@@ -143,6 +147,8 @@ async function handleCloseOwnedTabsCommand(req) {
     if (focused?.focused) focusedWindowId = focused.id;
   } catch (_) {}
   const activeDownloads = await queryActiveDownloads();
+  const finishedIds = new Set([...(only || owned)].filter(id => !keep.has(id) || release.has(id)));
+  const { personalTabs, deferredTabs } = await dissolveFinishedGroups(finishedIds);
   const keepResult = (tab, reason) => {
     if (only && ["the user pinned it", "the user stopped control", "the user is looking at it", "the user moved it into their group"].includes(reason)) {
       owned.delete(tab.id);
@@ -169,6 +175,14 @@ async function handleCloseOwnedTabsCommand(req) {
       continue;
     }
     if (only && !only.has(tabId)) continue;
+    if (deferredTabs.has(tabId)) {
+      keepResult(tab, "the tab group changed");
+      continue;
+    }
+    if (personalTabs.has(tabId)) {
+      keepResult(tab, "the user moved it into their group");
+      continue;
+    }
     if (release.has(tabId)) {
       // Explicitly delivered tabs are no longer candidates for a later cleanup or reuse.
       owned.delete(tabId);
@@ -186,8 +200,7 @@ async function handleCloseOwnedTabsCommand(req) {
         reason = keepReason(current);
         if (reason) return;
         if (current.groupId != null && current.groupId !== chrome.tabGroups.TAB_GROUP_ID_NONE) {
-          const group = await chrome.tabGroups.get(current.groupId);
-          if (group.title !== USEMAC_GROUP_TITLE) {
+          if (await hasPersonalGroup(current)) {
             reason = "the user moved it into their group";
             return;
           }
@@ -603,7 +616,7 @@ async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = fal
     const needsNavigation = !createdByUsemac || createUrl !== targetUrl;
     const armDialogs = state.tabSessions.get(tab.id)?.attached
       || !restrictedPageReason(targetUrl) || (!createdByUsemac && dialogPolicy?.action != null);
-    const session = startTabActivity(tab.id, req.id);
+    const session = startTabActivity(tab.id, req.id, req.agentName);
     try {
       const run = () => navigateAndObserveOpenTab(req, tab, targetUrl, {
         openSteps, needsNavigation, armDialogs, createdByUsemac, reusingWorkTab, cancelToken
@@ -670,7 +683,7 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
       tab = await chrome.tabs.update(tab.id, update);
     }
   }
-  await ensureTabInUsemacGroup(tab.id);
+  if (createdByUsemac) await groupNewWorkTab(tab, req.taskGroup, targetUrl);
   const loaded = await waitForTabLoad(tab.id, 3000);
   const current = loaded || (await getTabOrNull(tab.id)) || tab;
   // Remember the tab even when no debugger attaches below (restricted pages), so commands without a tabId find
@@ -882,9 +895,6 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
 async function handleObserveCommand(req, preResolvedTab = null) {
   const tab = preResolvedTab || await resolveTargetTab(req.tabId);
   await assertTabScriptable(tab.id);
-  if (req.tabId != null) {
-    await ensureTabInUsemacGroup(tab.id);
-  }
   const session = getOrCreateTabSession(tab.id);
   await ensureStreaming(tab.id);
   const { tab: tabInfo, snapshot, screenshotBase64, screenshotWidth, screenshotHeight } = await observeTab(tab.id, req.maxElements || 280, {
@@ -926,7 +936,6 @@ async function handleActCommand(req, preResolvedTab = null, cancelToken = null) 
     validateTabEmulation(req.emulation);
   }
   await assertTabScriptable(tab.id);
-  await ensureTabInUsemacGroup(tab.id);
   const session = getOrCreateTabSession(tab.id);
   return withDialogCapture(session, dialogPolicy, () => executeActBatch(req, tab, session, cancelToken));
 }
@@ -1301,7 +1310,7 @@ async function handleDaemonRequest(req, preResolvedTab = null, cancelToken = nul
     if (tabWork) {
       if (state.tabSessions.get(targetTabId)?.privateHandoff) throw CANCELLED_ERROR;
       state.userCancelledTabs.delete(targetTabId);
-      activitySession = startTabActivity(targetTabId, req.id);
+      activitySession = startTabActivity(targetTabId, req.id, req.agentName);
     }
     const startingSession = activitySession ?? state.tabSessions.get(targetTabId);
     const handoffEpoch = startingSession?.handoffEpoch ?? 0;
