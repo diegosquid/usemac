@@ -428,8 +428,9 @@ function stopCapturePump(session) {
 }
 
 // A tab queue runs one operation at a time. The request ID also identifies its frames and cursor.
-function startTabActivity(tabId, requestId) {
+function startTabActivity(tabId, requestId, agentName) {
   const session = getOrCreateTabSession(tabId);
+  session.agentName = typeof agentName === "string" ? agentName.trim().slice(0, 80) : "";
   session.activity = { requestId, startedAt: Date.now(), blocked: false, socket: state.ws };
   sendWS({ type: "tab_activity", tabId, requestId, state: "started" });
   if (session.streaming) schedulePreviewFrame(tabId);

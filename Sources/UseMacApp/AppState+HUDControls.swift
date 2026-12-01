@@ -267,15 +267,11 @@ extension AppState {
         cursorPoint: CGPoint? = nil,
         taskId: String? = nil,
         agentName: String? = nil,
-        refreshAgentActivity: Bool = true,
-        promote: Bool
+        refreshAgentActivity: Bool = true
     ) {
         let trimmedAgent = agentName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let agent = trimmedAgent.flatMap { $0.isEmpty ? nil : $0 }
         let activityDate = refreshAgentActivity ? Date() : nil
-        // Keep the current target until it yields or the user selects another one.
-        let frontYields = PreviewDeckFocus.frontYieldsToActivity(deckFront)
-        let canPromote = promote && frontYields
         if let existingIdx = hudDeck.firstIndex(where: { $0.id == id }) {
             var card = hudDeck[existingIdx]
             guard !card.isWaitingForHuman else { return }
@@ -296,13 +292,7 @@ extension AppState {
             if let activityDate { card.lastActivityDate = activityDate }
             if let taskId, !taskId.isEmpty { card.taskId = taskId }
 
-            if canPromote && existingIdx > 0 {
-                hudDeck.remove(at: existingIdx)
-                hudDeck.insert(card, at: 0)
-                syncFrontCardToUI()
-            } else {
-                hudDeck[existingIdx] = card
-            }
+            hudDeck[existingIdx] = card
         } else {
             var newCard = HUDSessionCard(
                 id: id,
@@ -326,13 +316,10 @@ extension AppState {
             newCard.browserOperation = browserOperation
             newCard.isBrowserInputBlocked = isBrowserInputBlocked ?? false
             newCard.taskId = taskId.flatMap { $0.isEmpty ? nil : $0 }
-            if frontYields {
-                hudDeck.insert(newCard, at: 0)
-            } else {
-                hudDeck.append(newCard)
-            }
+            let firstCard = PreviewDeckFocus.frontYieldsToActivity(deckFront)
+            hudDeck.append(newCard)
             trimDeckToLimit()
-            if frontYields {
+            if firstCard {
                 syncFrontCardToUI()
             }
         }

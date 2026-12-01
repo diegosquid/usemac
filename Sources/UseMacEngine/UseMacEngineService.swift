@@ -1456,7 +1456,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         let summaryText = (params.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
             ? params.summary!.trimmingCharacters(in: .whitespacesAndNewlines)
             : "Working…"
-        let taskId = taskTabs.start(taskId: params.taskId ?? explicitTaskId, agent: params.agent)
+        let taskId = taskTabs.start(taskId: params.taskId ?? explicitTaskId, agent: params.agent, summary: params.summary)
         if let pid = resolvedApp?.pid {
             taskTabs.recordApp(pid, taskId: taskId)
         }

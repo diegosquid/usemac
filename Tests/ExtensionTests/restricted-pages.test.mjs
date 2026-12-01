@@ -436,7 +436,7 @@ test("open with newWindow creates an unfocused window, groups its tab and return
   assert.notEqual(tab.groupId, -1, "tab is in the UseMac group");
   const group = sb.groups.get(tab.groupId);
   assert.equal(group.windowId, tab.windowId);
-  assert.equal(group.title, "UseMac");
+  assert.equal(group.title, "example.org");
   assert.equal(sb.eval("state.lastTabId"), response.tabId);
   assert.equal(sb.tabs.get(1001).active, true, "the user's active tab is untouched");
 });

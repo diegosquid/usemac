@@ -3,6 +3,20 @@ import XCTest
 @testable import UseMacProtocol
 
 final class TaskTabRegistryTests: XCTestCase {
+    func testBrowserGroupKeepsTheStartingSummaryAndTaskIdentity() throws {
+        let tasks = TaskTabRegistry()
+        let first = tasks.start(summary: "   Revisar\n   catálogo ")
+        let second = tasks.start(summary: "Revisar catálogo")
+        _ = tasks.start(taskId: first, summary: "Later step")
+        XCTAssertEqual(tasks.browserGroup(for: first)?.title, "Revisar catálogo")
+        XCTAssertEqual(tasks.browserGroup(for: second)?.title, "Revisar catálogo")
+        XCTAssertNotEqual(tasks.browserGroup(for: first)?.taskId, tasks.browserGroup(for: second)?.taskId)
+        let long = tasks.start(summary: String(repeating: "á", count: 90))
+        XCTAssertEqual(tasks.browserGroup(for: long)?.title?.count, 44)
+        XCTAssertNil(tasks.browserGroup(for: tasks.start())?.title)
+        XCTAssertNil(tasks.browserGroup(for: "missing"))
+    }
+
     private let t0 = Date(timeIntervalSince1970: 1_000_000)
 
     func testFinishingOneTaskNeverClosesAnotherTasksTabs() {

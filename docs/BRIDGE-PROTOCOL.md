@@ -188,7 +188,7 @@ The daemon omits `activate` and `newWindow` when they are not set.
   streaming, and the tab is not moved into the UseMac group (it is usually the user's own tab). The response has
   `snapshot: null`, or the restricted-page snapshot below. `url: ""` without `activate` (or with `newWindow`) answers
   `INVALID_ARGUMENT`.
-- **New window**: the window's single tab joins a `UseMac` tab group in that window and becomes the tab that later
+- **New window**: the window's single tab joins the task's tab group in that window and becomes the tab that later
   commands without `tabId` use, exactly like a tab opened by `open` today. Use it to give native Accessibility
   (`observe`/`act` with app "Google Chrome", which only see the active tab of each window) a place to work without
   switching the user's tabs.
@@ -280,9 +280,11 @@ another agent's task opened stays open. Older extensions ignore `closeTabIds`; f
 list, even if a command used them through `tabId`. The response carries `closedTabs` and `keptTabs`
 (`[{tabId, title, reason}]`).
 
+New tabs opened with `open.taskGroup` share one Chrome group per task ID and window. Its title comes from the short `task_start.summary`. An open without a task starts its own group using the destination hostname. Task cleanup ungroups the members before closing eligible work tabs, so kept results stay open and Chrome removes the empty group. A group renamed by the user becomes personal.
+
 ## UseMac tabs in `tabs` (`usemac: true`)
 
-Tab listings mark tabs that belong to UseMac (in its "UseMac" tab group, or opened by it) with `usemac: true`.
+Tab listings mark tabs opened by UseMac and members of a remembered legacy UseMac group with `usemac: true`.
 The UseMac app only streams a Chrome window through the native (ScreenCaptureKit) preview when that window's
 active tab is one of these; otherwise the preview shows a placeholder, so the user's own tabs never appear in it.
 Extensions that predate the field send no `usemac`, which the app treats as "not a UseMac tab".
@@ -339,9 +341,11 @@ Reload):
 
 ## Tab indicator (`tab_control`, `stop_requested`)
 
-On a visible tab under agent control, the extension draws a blue border and a pill with the current operation
-status and a **Stop** button. The preview shows cursor movement and click markers. The extension draws the
-indicator in the top document's `usemac` isolated world through its existing debugger connection.
+On a visible tab under agent control, the extension draws a pill with the agent identity and tab controls.
+Previewable commands can include an optional `agentName` label. The extension uses it as plain text and
+selects a bundled SVG mark for known clients. The native preview shows the cursor, click markers, and a
+short line during active operations. The extension draws the pill in the top document's `usemac` isolated
+world through its existing debugger connection.
 
 - one `<usemac-tab-indicator>` host under `<html>` (not `<body>`), `aria-hidden`, with a **closed** shadow root,
   `position: fixed`, the highest z-index (and the top layer through a manual popover where Chrome supports it).
@@ -369,7 +373,7 @@ No `id`, no response. Ignored before `ready`, like `cancel`.
 
 | `state` | Sent when | Effect |
 | --- | --- | --- |
-| `stopped` | The kill switch trips (sent right before `cancel`), or the policy becomes `paused`. | Every controlled tab's pill says "Stopped" (no Stop button, gray border) for 4 s, then the indicator goes away. A tab `cancel` detaches keeps its "Stopped" pill for those 4 s. |
+| `stopped` | The kill switch trips (sent right before `cancel`), or the policy becomes `paused`. | Every controlled tab's pill says "Stopped" (no Stop button) for 4 s, then the indicator goes away. A tab `cancel` detaches keeps its "Stopped" pill for those 4 s. |
 | `ended` | `task_complete`, with or without `keepTabs`. | The indicator goes away on every controlled tab except `keepTabIds`: the tabs other running tasks still own (`TaskTabRegistry`). A tab kept open with `keepTabIds` loses it too. The next agent command on a tab brings it back. |
 | `human_handoff` | The daemon reserves this tab for the user. | Enters private mode for `tabId`: suppresses automation and preview streaming, clears captured console, and revokes recording. A visible tab shows a "Your turn" pill with the optional `title` (shown as text, at most 80 characters) and Done and Cancel (`handoff_decision`). |
 | `handoff_ended` | The user resumes or the handoff terminates. | Leaves private mode on `tabId`; ignores console events older than this transition and restores idle handling. |

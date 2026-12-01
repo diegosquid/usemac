@@ -1352,7 +1352,8 @@ extension UseMacEngineService {
                   targetReservations.activeReservations.isEmpty else { return nil }
             return (session.id, tab)
         }
-        let response = await chromeBridge.open(params, workTab: reuseTarget?.tab, targetSessionId: reuseTarget?.sessionId)
+        let response = await chromeBridge.open(params, workTab: reuseTarget?.tab, targetSessionId: reuseTarget?.sessionId,
+                                               taskGroup: taskTabs.browserGroup(for: taskId))
         let didCreateTab = response.createdTab ?? (response.ok && createdFallback)
         if recordOwnership, didCreateTab, let tabId = response.tabId {
             taskTabs.recordOpenedTab(tabId, taskId: taskId, profile: response.ownershipKey ?? response.profileName ?? params.profile)

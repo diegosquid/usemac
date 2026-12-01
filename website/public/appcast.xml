@@ -6,6 +6,29 @@
     <description>Official automatic updates for UseMac (macOS 15+ Apple Silicon).</description>
     <language>en</language>
     <item>
+      <title>Version 1.2.0</title>
+      <sparkle:version>77</sparkle:version>
+      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <pubDate>Tue, 01 Dec 2026 14:38:30 GMT</pubDate>
+      <description><![CDATA[
+        <h3>What's New in UseMac 1.2.0</h3>
+        <ul>
+          <li><strong>Stacked tab previews.</strong> See up to three tabs in a cascade. Pages fill each card edge to edge. Click a visible card to bring it forward.</li>
+          <li><strong>Chrome groups for each task.</strong> New work tabs share a group named after the task. Finishing the task removes the group and leaves delivered results open.</li>
+          <li><strong>Agent indicators.</strong> See which agent is working in a tab and when it is waiting for input.</li>
+        </ul>
+        <p>After updating, reload the UseMac Browser Bridge from Settings → Chrome Extension.</p>
+      ]]></description>
+      <enclosure
+        url="https://usemac.app/downloads/usemac-1.2.0-arm64.dmg"
+        sparkle:edSignature="sv+NjCBJKFL54dFvzVVk0x6mftqSRyIqFDk+AnPEj8iqvhA4LuWNrZ8HtaI06+eY1cPlhqb7AYa873D551kdAw=="
+        length="14120466"
+        type="application/octet-stream"
+        sparkle:os="macos"
+      />
+    </item>
+    <item>
       <title>Version 1.1.1</title>
       <sparkle:version>72</sparkle:version>
       <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>

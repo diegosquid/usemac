@@ -2,6 +2,11 @@ import Foundation
 import UseMacProtocol
 import Network
 
+struct BrowserTaskGroup: Encodable, Sendable {
+    let taskId: String
+    let title: String?
+}
+
 extension ChromeExtensionBridge {
     struct TabUrlPayload: Decodable {
         let tabId: Int?
@@ -345,6 +350,7 @@ extension ChromeExtensionBridge {
         let url: String
         let tabId: Int?
         let newTab: Bool
+        let taskGroup: BrowserTaskGroup?
         let workTab: TaskTabRegistry.WorkTab?
         let stream: Bool
         /// Omitted when nil. With `tabId` and an empty `url`, the extension only activates the tab.

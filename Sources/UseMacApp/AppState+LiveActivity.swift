@@ -240,14 +240,6 @@ extension AppState {
                     return nil
                 }
             }()
-            let shouldPromote: Bool = {
-                switch item.kind {
-                case .taskStart, .actionStart, .actionStep, .observe, .screenshot:
-                    return true
-                case .actionComplete, .taskComplete, .highlight, .policyOrSafety:
-                    return false
-                }
-            }()
             let cardTitle: String? = {
                 if let wt = item.windowTitle, !wt.isEmpty { return wt }
                 return cardAppDescriptor?.name ?? item.appName
@@ -261,8 +253,7 @@ extension AppState {
                 isCompleted: completedState,
                 caption: item,
                 taskId: item.taskId,
-                agentName: item.agentName,
-                promote: shouldPromote
+                agentName: item.agentName
             )
             if hudDeck.first?.id == cardId {
                 syncFrontCardToUI()

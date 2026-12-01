@@ -397,7 +397,7 @@ final class HumanHandoffBrokerTests: XCTestCase {
         ))
 
         XCTAssertFalse(PreviewDeckFocus.frontYieldsToActivity(.init(isBrowser: true, isCompleted: true, isWaitingForHuman: true)))
-        XCTAssertTrue(PreviewDeckFocus.frontYieldsToActivity(.init(isBrowser: true, isCompleted: true)))
+        XCTAssertFalse(PreviewDeckFocus.frontYieldsToActivity(.init(isBrowser: true, isCompleted: true)))
 
     }
 

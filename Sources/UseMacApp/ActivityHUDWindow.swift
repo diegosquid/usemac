@@ -147,7 +147,7 @@ public final class ActivityHUDController {
     nonisolated(unsafe) private var screenObserver: NSObjectProtocol?
     private var transitionGeneration: UInt64 = 0
 
-    private let edgeMargin: CGFloat = 14
+    private static let edgeMargin: CGFloat = 14
 
     public var isVisible: Bool {
         panel.isVisible
@@ -161,15 +161,15 @@ public final class ActivityHUDController {
     public init(appState: AppState) {
         self.appState = appState
 
-        let initialSize = Self.targetSize(for: appState)
         let initialScreen = NSScreen.main ?? NSScreen.screens.first
+        let initialSize = Self.targetSize(for: appState, on: initialScreen)
         let initialRect: NSRect
         if let initialScreen {
             initialRect = Self.frame(
                 for: appState.hudCorner,
                 size: initialSize,
                 on: initialScreen,
-                margin: edgeMargin
+                margin: Self.edgeMargin
             )
         } else {
             initialRect = NSRect(origin: .zero, size: initialSize)
@@ -208,10 +208,11 @@ public final class ActivityHUDController {
             self?.snap(to: corner, animated: true)
         }
 
-        Publishers.CombineLatest3(
+        Publishers.CombineLatest4(
             appState.$isHUDCollapsed.removeDuplicates(),
             appState.$isHUDLarge.removeDuplicates(),
-            appState.$chromeRecorderState.map(\.isRecording).removeDuplicates()
+            appState.$chromeRecorderState.map(\.isRecording).removeDuplicates(),
+            appState.$hudDeck.map { HUDSessionCard.stackedTabs(in: $0).map(\.previewAspect) }.removeDuplicates()
         )
         .receive(on: RunLoop.main)
         .sink { [weak self] _ in
@@ -261,9 +262,9 @@ public final class ActivityHUDController {
             if let screen = currentScreen() {
                 let targetFrame = Self.frame(
                     for: appState.hudCorner,
-                    size: Self.targetSize(for: appState),
+                    size: Self.targetSize(for: appState, on: screen),
                     on: screen,
-                    margin: edgeMargin
+                    margin: Self.edgeMargin
                 )
                 setPanelFrame(targetFrame, animated: false)
             }
@@ -316,9 +317,9 @@ public final class ActivityHUDController {
         guard let screen = currentScreen() else { return }
         let targetFrame = Self.frame(
             for: corner,
-            size: Self.targetSize(for: appState),
+            size: Self.targetSize(for: appState, on: screen),
             on: screen,
-            margin: edgeMargin
+            margin: Self.edgeMargin
         )
         setPanelFrame(targetFrame, animated: animated)
     }
@@ -337,13 +338,13 @@ public final class ActivityHUDController {
             ?? NSScreen.screens.first
         guard let screen else { return }
 
-        let size = Self.targetSize(for: appState)
+        let size = Self.targetSize(for: appState, on: screen)
         var bestCorner = appState.hudCorner
         var bestDistSq = CGFloat.greatestFiniteMagnitude
-        var bestFrame = Self.frame(for: bestCorner, size: size, on: screen, margin: edgeMargin)
+        var bestFrame = Self.frame(for: bestCorner, size: size, on: screen, margin: Self.edgeMargin)
 
         for corner in HUDCorner.allCases {
-            let candidate = Self.frame(for: corner, size: size, on: screen, margin: edgeMargin)
+            let candidate = Self.frame(for: corner, size: size, on: screen, margin: Self.edgeMargin)
             let dx = projectedCenter.x - candidate.midX
             let dy = projectedCenter.y - candidate.midY
             let distSq = dx * dx + dy * dy
@@ -383,10 +384,20 @@ public final class ActivityHUDController {
         }
     }
 
-    private static func targetSize(for appState: AppState) -> NSSize {
-        let previewSize = appState.isHUDLarge ? NSSize(width: 384, height: 240) : NSSize(width: 248, height: 155)
-        var size = appState.isHUDCollapsed ? hudCollapsedPillSize : previewSize
+    private static func targetSize(for appState: AppState, on screen: NSScreen?) -> NSSize {
+        let tabs = HUDSessionCard.stackedTabs(in: appState.hudDeck)
+        var size: CGSize
+        if appState.isHUDCollapsed {
+            size = hudCollapsedPillSize
+        } else if tabs.isEmpty || appState.isHandoffPreviewPrivate {
+            size = CGSize(width: appState.isHUDLarge ? 384 : 248, height: appState.previewHeight)
+        } else {
+            let maxWidth = (screen?.visibleFrame.width ?? 1024) - 2 * edgeMargin
+            size = BrowserPreviewStackLayout(aspects: tabs.map(\.previewAspect), height: appState.previewHeight,
+                                             maxWidth: maxWidth).size
+        }
         if appState.chromeRecorderState.isRecording {
+            size.width = max(size.width, hudCollapsedPillSize.width)
             size.height += hudRecordingStackHeight
         }
         return size

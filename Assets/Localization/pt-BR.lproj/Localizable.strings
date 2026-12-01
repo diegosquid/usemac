@@ -225,7 +225,7 @@
 "Snap corner" = "Canto de encaixe";
 "Drag and flick the preview window to snap magnetically." = "Arraste e solte a janela de pré-visualização para encaixá-la num canto.";
 "Larger preview" = "Pré-visualização maior";
-"Expand the floating preview width from 280 pt to 400 pt." = "Aumentar a largura da pré-visualização flutuante de 280 pt para 400 pt.";
+"Increase the height of the floating preview." = "Aumentar a altura da prévia flutuante.";
 "Top left" = "Superior esquerdo";
 "Top right" = "Superior direito";
 "Bottom left" = "Inferior esquerdo";
@@ -282,6 +282,7 @@
 "The usemac skill (SKILL.md) and the agent guide (AGENTS.md), bundled inside UseMac." = "A skill usemac (SKILL.md) e o guia do agente (AGENTS.md), incluídos no UseMac.";
 "Copied" = "Copiado";
 "Paused" = "Pausado";
+"Agent working" = "Agente em ação";
 "Read-only" = "Somente leitura";
 "Block sensitive" = "Bloquear sensíveis";
 "Offline" = "Offline";

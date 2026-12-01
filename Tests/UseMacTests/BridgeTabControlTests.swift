@@ -160,6 +160,10 @@ final class BridgeTabControlTests: XCTestCase {
                 browserOpen: BrowserOpenParams(url: "https://example.com/b", profile: "Indicator", taskId: "task-b")
             ))
             XCTAssertTrue(openB.ok, "\(String(describing: openB.error))")
+            let groups = received.ofType("request").filter { $0["command"] as? String == "open" }
+                .compactMap { $0["taskGroup"] as? [String: String] }
+            XCTAssertEqual(groups, [["taskId": "task-a", "title": "A"], ["taskId": "task-b", "title": "B"]])
+
 
             _ = await service.handle(RPCRequest(
                 method: .taskComplete,
@@ -203,10 +207,16 @@ final class BridgeTabControlTests: XCTestCase {
         let frames = StopCalls()
         bridge.onBrowserPreviewFrame = { operation, _ in frames.append((operation.extensionInstanceId, operation.tabId)) }
 
-        let alphaOpen = Task { await bridge.open(BrowserOpenParams(url: "https://example.com/alpha", profile: "Alpha")) }
+        let alphaOpen = Task {
+            await TaskActivityContext.$agentName.withValue("Codex") {
+                await bridge.open(BrowserOpenParams(url: "https://example.com/alpha", profile: "Alpha"))
+            }
+        }
         let betaOpen = Task { await bridge.open(BrowserOpenParams(url: "https://example.com/beta", profile: "Beta")) }
         let alphaCommand = try await receiveBridgeJSON(from: alpha)
         let betaCommand = try await receiveBridgeJSON(from: beta)
+        XCTAssertEqual(alphaCommand["agentName"] as? String, "Codex")
+        XCTAssertNil(betaCommand["agentName"])
         let alphaId = try XCTUnwrap(alphaCommand["id"] as? String)
         let betaId = try XCTUnwrap(betaCommand["id"] as? String)
         let tabId = 5
