@@ -6,6 +6,28 @@
     <description>Official automatic updates for UseMac (macOS 15+ Apple Silicon).</description>
     <language>en</language>
     <item>
+      <title>Version 1.3.0</title>
+      <sparkle:version>79</sparkle:version>
+      <sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <pubDate>Wed, 02 Dec 2026 13:58:25 GMT</pubDate>
+      <description><![CDATA[
+        <h3>What's New in UseMac 1.3.0</h3>
+        <ul>
+          <li><strong>A calmer live preview.</strong> A Chrome preview now stays on screen for a moment after a quick action ends, so it no longer opens and closes at once. When it closes by itself it fades with the page still on it.</li>
+          <li><strong>A smaller Larger preview.</strong> With Larger preview on, the preview is 200 pt tall instead of 240 pt.</li>
+        </ul>
+        <p>After updating, reload the UseMac Browser Bridge from Settings → Chrome Extension.</p>
+      ]]></description>
+      <enclosure
+        url="https://usemac.app/downloads/usemac-1.3.0-arm64.dmg"
+        sparkle:edSignature="dbwyc+EiAsTKSQeXJS10Bj+ttiOhbzUAD2TDG023DrqGAx4/RB2UYDikNFsPyy2eXe6kyOJ4y7Pcx+fiFPc2Ag=="
+        length="14127233"
+        type="application/octet-stream"
+        sparkle:os="macos"
+      />
+    </item>
+    <item>
       <title>Version 1.2.0</title>
       <sparkle:version>77</sparkle:version>
       <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
