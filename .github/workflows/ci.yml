@@ -13,11 +13,69 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # macOS arm64 runners are scarce: a job can wait minutes for one, or never get one. This Linux job decides whether
+  # the macOS job is needed at all.
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.scope.outputs.app }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Decide whether the app needs building
+        id: scope
+        run: |
+          app=true
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            # The checkout is the PR merged into its base, so the first parent is the base.
+            files="$(git diff --name-only HEAD^1 HEAD)"
+            printf 'Changed files:\n%s\n' "$files"
+            # Only the website and the Homebrew cask never reach the app or a Swift test. Anything else (or nothing
+            # to compare) builds the app.
+            app=false
+            while IFS= read -r file; do
+              case "$file" in
+                website/* | Casks/*) ;;
+                *) app=true ;;
+              esac
+            done <<<"$files"
+          fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "Build the app: $app"
+
+  # The Extension tests need only Node, so they run here, in under a minute and without waiting for a Mac. The macOS
+  # job below runs them too, so the `Build and test` check still covers everything.
+  extension:
+    name: Extension tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Extension tests
+        run: node --test Tests/ExtensionTests/*.test.mjs
+
   test:
     name: Build and test
+    needs: changes
+    # A skipped job reports success, which is what the `main` ruleset needs for a pull request that changes only the
+    # website or the cask. If `changes` itself failed its output is empty and the job runs: never fewer tests.
+    if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     # Apple Silicon. Signing, notarization and releases stay on the maintainer's Mac.
     runs-on: macos-26
-    timeout-minutes: 40
+    # A normal run takes about 4 minutes. A hung test used to hold the job for the old 40-minute limit.
+    timeout-minutes: 20
     env:
       # Pinned to the Xcode the releases are built with, so CI and local builds use the same Swift.
       DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
@@ -48,6 +106,8 @@ jobs:
         run: swift build
 
       - name: swift test
+        # The tests take about a minute once built. This stops a hang in minutes, not at the job limit.
+        timeout-minutes: 12
         run: |
           set -o pipefail
           swift test 2>&1 | tee /tmp/swift-test.log

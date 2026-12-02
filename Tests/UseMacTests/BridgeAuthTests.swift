@@ -253,12 +253,7 @@ final class BridgeAuthTests: XCTestCase {
         XCTAssertEqual(failed["reason"] as? String, "bad_proof")
 
         // Next receive must fail because the daemon closed the socket
-        do {
-            _ = try await wsTask.receive()
-            XCTFail("Expected WebSocket to be closed after bad_proof")
-        } catch {
-            // Expected close
-        }
+        await assertBridgeSocketCloses(wsTask, "Expected WebSocket to be closed after bad_proof")
 
         XCTAssertTrue(bridge.connectedProfiles().isEmpty)
     }
@@ -343,12 +338,7 @@ final class BridgeAuthTests: XCTestCase {
         let resp1 = try await receiveBridgeJSON(from: wsProto1)
         XCTAssertEqual(resp1["type"] as? String, "auth_failed")
         XCTAssertEqual(resp1["reason"] as? String, "bad_hello")
-        do {
-            _ = try await wsProto1.receive()
-            XCTFail("Expected socket closed after protocol: 1 bad_hello")
-        } catch {
-            // Expected close
-        }
+        await assertBridgeSocketCloses(wsProto1, "Expected socket closed after protocol: 1 bad_hello")
 
         // Case 2: short clientNonce
         let wsShortNonce = try openMockExtensionSocket(port: port)
@@ -365,12 +355,7 @@ final class BridgeAuthTests: XCTestCase {
         let resp2 = try await receiveBridgeJSON(from: wsShortNonce)
         XCTAssertEqual(resp2["type"] as? String, "auth_failed")
         XCTAssertEqual(resp2["reason"] as? String, "bad_hello")
-        do {
-            _ = try await wsShortNonce.receive()
-            XCTFail("Expected socket closed after short clientNonce bad_hello")
-        } catch {
-            // Expected close
-        }
+        await assertBridgeSocketCloses(wsShortNonce, "Expected socket closed after short clientNonce bad_hello")
 
         XCTAssertTrue(bridge.connectedProfiles().isEmpty)
     }
@@ -542,8 +527,10 @@ final class BridgeAuthTests: XCTestCase {
                 "clientNonce": BridgeAuth.randomNonceHex(),
                 "hasKey": true
             ], on: noOriginWs)
-            _ = try await noOriginWs.receive()
+            _ = try await noOriginWs.receiveWithin(seconds: 20)
             XCTFail("Expected WebSocket upgrade without Origin to be rejected")
+        } catch BridgeTestError.receiveTimedOut {
+            XCTFail("The WebSocket without an Origin stayed open")
         } catch {
             // Expected rejection
         }
@@ -558,8 +545,10 @@ final class BridgeAuthTests: XCTestCase {
                 "clientNonce": BridgeAuth.randomNonceHex(),
                 "hasKey": true
             ], on: webOriginWs)
-            _ = try await webOriginWs.receive()
+            _ = try await webOriginWs.receiveWithin(seconds: 20)
             XCTFail("Expected WebSocket upgrade with https:// Origin to be rejected")
+        } catch BridgeTestError.receiveTimedOut {
+            XCTFail("The WebSocket with an https:// Origin stayed open")
         } catch {
             // Expected rejection
         }
