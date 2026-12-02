@@ -20,6 +20,7 @@ enum BridgeTestError: Error, LocalizedError {
     case invalidChallenge
     case serverProofMismatch
     case unexpectedFrameFormat
+    case receiveTimedOut(seconds: Double)
 
     var errorDescription: String? {
         switch self {
@@ -33,6 +34,8 @@ enum BridgeTestError: Error, LocalizedError {
             return "Bridge serverProof failed verification"
         case .unexpectedFrameFormat:
             return "Expected JSON object text frame on WebSocket"
+        case .receiveTimedOut(let seconds):
+            return "No WebSocket frame arrived within \(seconds) s"
         }
     }
 }
@@ -120,13 +123,72 @@ func answerTabsLookup(_ request: [String: Any], on wsTask: URLSessionWebSocketTa
 }
 
 func receiveBridgeJSON(from wsTask: URLSessionWebSocketTask) async throws -> [String: Any] {
-    let message = try await wsTask.receive()
+    let message = try await wsTask.receiveWithin()
     guard case .string(let text) = message,
           let data = text.data(using: .utf8),
           let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
         throw BridgeTestError.unexpectedFrameFormat
     }
     return obj
+}
+
+/// Set once by the watchdog of `receiveWithin`, read by the receiver.
+private final class ReceiveWatchdogFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fired = false
+
+    func fire() {
+        lock.lock()
+        fired = true
+        lock.unlock()
+    }
+
+    var hasFired: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return fired
+    }
+}
+
+extension URLSessionWebSocketTask {
+    /// The next frame, but not forever. `receive()` has no timeout of its own, so a connection that went quiet held a
+    /// whole CI job until its time limit (38 minutes in `testBadHelloIsRejected`). When the time is up the socket is
+    /// cancelled, which ends the wait, and the call throws `BridgeTestError.receiveTimedOut`.
+    func receiveWithin(seconds: Double = 30) async throws -> URLSessionWebSocketTask.Message {
+        let flag = ReceiveWatchdogFlag()
+        let watchdog = Task { [self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            flag.fire()
+            cancel(with: .goingAway, reason: nil)
+        }
+        defer { watchdog.cancel() }
+        do {
+            return try await receive()
+        } catch {
+            if flag.hasFired { throw BridgeTestError.receiveTimedOut(seconds: seconds) }
+            throw error
+        }
+    }
+}
+
+/// Waits for the bridge to close `wsTask`. A frame is a failure, and so is a socket that stays open: the bridge
+/// cancels the connection within 2 s of a rejected hello.
+func assertBridgeSocketCloses(
+    _ wsTask: URLSessionWebSocketTask,
+    _ message: @autoclosure () -> String,
+    seconds: Double = 20,
+    file: StaticString = #filePath,
+    line: UInt = #line
+) async {
+    do {
+        _ = try await wsTask.receiveWithin(seconds: seconds)
+        XCTFail(message(), file: file, line: line)
+    } catch BridgeTestError.receiveTimedOut {
+        XCTFail("The socket was still open after \(seconds) s. \(message())", file: file, line: line)
+    } catch {
+        // Closed, as expected.
+    }
 }
 
 func connectAuthenticatedMockExtension(

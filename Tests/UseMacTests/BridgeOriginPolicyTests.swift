@@ -149,8 +149,10 @@ final class BridgeOriginPolicyTests: XCTestCase {
                 "clientNonce": BridgeAuth.randomNonceHex(),
                 "hasKey": true
             ], on: otherWs)
-            _ = try await otherWs.receive()
+            _ = try await otherWs.receiveWithin(seconds: 20)
             XCTFail("Expected the WebSocket upgrade from an extension that isn't the store one to be rejected")
+        } catch BridgeTestError.receiveTimedOut {
+            XCTFail("The WebSocket from another extension stayed open")
         } catch {
             // Expected rejection
         }

@@ -1302,8 +1302,10 @@ final class ProtocolAndIPCTests: XCTestCase {
         badWs.resume()
         do {
             try await badWs.send(.string(#"{"type":"hello","profileName":"Evil"}"#))
-            _ = try await badWs.receive()
+            _ = try await badWs.receiveWithin(seconds: 20)
             XCTFail("Expected WebSocket upgrade from https://evil.example.com to be rejected")
+        } catch BridgeTestError.receiveTimedOut {
+            XCTFail("The WebSocket from https://evil.example.com stayed open")
         } catch {
             // Expected rejection
         }
