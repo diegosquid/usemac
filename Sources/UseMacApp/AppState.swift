@@ -15,6 +15,10 @@ public struct HUDSessionCard: Identifiable {
     public var browserProfile: String?
     public var browserTabId: Int?
     var browserOperation: BrowserPreviewOperation?
+    /// When the card first reached the deck, and when its browser operation was seen to end (nil while it runs).
+    /// A card whose operation ended stays a moment so quick actions do not flash (PreviewCardLifecycle).
+    var firstShownAt = Date()
+    var browserOperationEndedAt: Date?
     var isBrowserInputBlocked = false
     public var browserUrl: String?
     public var appDescriptor: AppDescriptor?
@@ -266,6 +270,13 @@ public final class AppState: ObservableObject {
     /// Removes finished cards after the completion check. Separate from hudAutoHideTask so another agent's activity,
     /// which cancels auto-hide, never keeps a finished card in the deck.
     var completionCleanupTask: Task<Void, Never>?
+    /// Wakes `reconcileBrowserPreview` when the last browser card that was held for a moment is due to leave.
+    var browserLingerTask: Task<Void, Never>?
+    /// An automatic hide fades the preview with its picture still on it, then clears the deck (`hideHUD`).
+    /// `hudShowGeneration` changes whenever the preview is shown or hidden for good, which cancels a pending clear.
+    var isHUDFadingOut = false
+    var hudShowGeneration: UInt64 = 0
+    var hudFadeOutTask: Task<Void, Never>?
     var taskIdleSettleTask: Task<Void, Never>?
     var refreshDebounceTask: Task<Void, Never>?
     static let refreshDebounceNanoseconds: UInt64 = 250_000_000

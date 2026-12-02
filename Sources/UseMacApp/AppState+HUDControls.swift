@@ -19,6 +19,11 @@ extension AppState {
     public func showHUD(manual: Bool = true) {
         hudAutoHideTask?.cancel()
         hudAutoHideTask = nil
+        // Showing the preview while it fades out cancels the pending clear of its deck.
+        isHUDFadingOut = false
+        hudShowGeneration &+= 1
+        hudFadeOutTask?.cancel()
+        hudFadeOutTask = nil
         dismissedDuringActiveRun = false
 
         if status.killSwitchTripped {
@@ -47,6 +52,34 @@ extension AppState {
 
     public func hideHUD(userInitiated: Bool = true) {
         guard !isHandoffPreviewPrivate, userInitiated || !chromeRecorderState.isRecording else { return }
+        if !userInitiated {
+            // Already fading out: let it finish.
+            if isHUDFadingOut { return }
+            // An automatic hide fades the preview with its picture still on it and clears the deck afterwards.
+            // Clearing it first would leave a blank card, at another size, to fade out. A stop or a pause hides at once.
+            if isHUDVisible, !hudDeck.isEmpty, !status.killSwitchTripped, status.policy != .paused, onHideHUD != nil {
+                isHUDFadingOut = true
+                hudShowGeneration &+= 1
+                let generation = hudShowGeneration
+                hudAutoHideTask?.cancel()
+                hudAutoHideTask = nil
+                onHideHUD?()
+                hudFadeOutTask?.cancel()
+                hudFadeOutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(hudFadeDuration(hudFadeOutSeconds) + 0.05))
+                    guard !Task.isCancelled, let self, self.isHUDFadingOut, self.hudShowGeneration == generation else { return }
+                    self.performHideHUD(userInitiated: false)
+                }
+                return
+            }
+        }
+        performHideHUD(userInitiated: userInitiated)
+    }
+
+    private func performHideHUD(userInitiated: Bool) {
+        isHUDFadingOut = false
+        hudShowGeneration &+= 1
+        hudFadeOutTask = nil
         let hadExplicitTask = hudDeck.contains { $0.taskId != nil && $0.isBusy }
         hudAutoHideTask?.cancel()
         hudAutoHideTask = nil
@@ -277,7 +310,11 @@ extension AppState {
             guard !card.isWaitingForHuman else { return }
             if let browserProfile { card.browserProfile = browserProfile }
             if let browserTabId { card.browserTabId = browserTabId }
-            if let browserOperation { card.browserOperation = browserOperation }
+            if let browserOperation {
+                // A new operation on a card that was being held after the last one: it is working again.
+                if card.browserOperation != browserOperation { card.browserOperationEndedAt = nil }
+                card.browserOperation = browserOperation
+            }
             if let browserUrl, !browserUrl.isEmpty { card.browserUrl = browserUrl }
             if let appDescriptor { card.appDescriptor = appDescriptor }
             if let title, !title.isEmpty { card.title = title }

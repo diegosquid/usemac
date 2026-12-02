@@ -21,6 +21,12 @@ public enum PreviewCardLifecycle {
     public static let stillRefreshSeconds: TimeInterval = 4
     /// How soon a card that has no picture yet may try again (its window may only just have opened).
     public static let stillRetrySeconds: TimeInterval = 1.5
+    /// A browser card lives exactly as long as its operation, and a quick action (a click, a read) can end in well
+    /// under a second: the preview used to fade in and start fading out again. A card whose operation ended stays
+    /// until it has been on screen this long in all...
+    public static let browserCardMinimumVisibleSeconds: TimeInterval = 1.6
+    /// ...and at least this long after its operation ended, so a run of quick actions keeps one steady card.
+    public static let browserCardHoldAfterEndSeconds: TimeInterval = 1.2
 
     /// What the deck knows about one card.
     public struct Card: Equatable, Sendable {
@@ -120,6 +126,13 @@ public enum PreviewCardLifecycle {
             return appPid.map { finishedAppPids.contains($0) } ?? false
         }
         return finishedTabIds.isEmpty
+    }
+
+    /// How much longer a browser card whose operation has ended stays on screen; 0 means it may leave now.
+    public static func browserCardLingerRemaining(shownAt: Date, endedAt: Date, now: Date) -> TimeInterval {
+        let untilSeenLongEnough = shownAt.addingTimeInterval(browserCardMinimumVisibleSeconds).timeIntervalSince(now)
+        let untilHeldLongEnough = endedAt.addingTimeInterval(browserCardHoldAfterEndSeconds).timeIntervalSince(now)
+        return max(0, untilSeenLongEnough, untilHeldLongEnough)
     }
 
     /// Whether to take a one-shot still of a native card's window. Only the front card's app is streamed, so a

@@ -8,6 +8,13 @@ import SwiftUI
 /// ActivityHUDController makes the panel this much larger on every side.
 let hudShadowInset: CGFloat = 14
 let hudRecordingStackHeight: CGFloat = 36
+/// The preview eases in and leaves a little slower, so a short run reads as a calm appearance, not a flash.
+let hudFadeInSeconds: TimeInterval = 0.18
+let hudFadeOutSeconds: TimeInterval = 0.30
+/// A fade's length with Reduce Motion in mind: none when the user asked for less motion.
+func hudFadeDuration(_ seconds: TimeInterval) -> TimeInterval {
+    NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : seconds
+}
 
 private extension View {
     func previewSurface<S: InsettableShape>(_ shape: S, scheme: ColorScheme) -> some View {
