@@ -33,7 +33,7 @@ cd "$ROOT_DIR"
 
 APP_DIR="$ROOT_DIR/dist/UseMac.app"
 APP_VERSION="${USEMAC_VERSION:-1.3.0}"
-APP_BUILD="${USEMAC_BUILD_NUMBER:-78}"
+APP_BUILD="${USEMAC_BUILD_NUMBER:-79}"
 APPCAST_URL="${USEMAC_APPCAST_URL:-https://usemac.app/appcast.xml}"
 SPARKLE_PUBLIC_KEY="${USEMAC_SPARKLE_PUBLIC_KEY:-}"
 # The EdDSA public key that update signatures are checked against (the private key stays in the
