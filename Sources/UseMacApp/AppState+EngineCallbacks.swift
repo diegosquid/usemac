@@ -141,13 +141,69 @@ extension AppState {
         return name
     }
 
-    func reconcileBrowserPreview() {
+    func reconcileBrowserPreview(now: Date = Date()) {
         let active = engine.chromeBridge.browserPreviewActivities()
         dismissedBrowserOperations.formIntersection(active.keys)
         let front = hudDeck.first?.browserOperation
         let privacyAllowed = !engine.isKillSwitchTripped() && engine.getGovernancePolicy() != .paused
-        if hudDeck.contains(where: { $0.browserOperation.map { !privacyAllowed || active[$0] == nil } == true }) {
-            hudDeck.removeAll { $0.browserOperation.map { !privacyAllowed || active[$0] == nil } == true }
+
+        // A card leaves when its operation ends, but a quick action would make the preview flash: fade in, fade out.
+        // So a card whose operation ended normally is held for a moment (PreviewCardLifecycle). Anything else (stop,
+        // pause, a tab that turned private or reserved, a lost session) takes its card down at once.
+        var leaveNowIds: Set<String> = []
+        var expiredIds: Set<String> = []
+        var shortestHold: TimeInterval?
+        var wentIdle = false
+        for index in hudDeck.indices {
+            guard let operation = hudDeck[index].browserOperation else { continue }
+            guard privacyAllowed else { leaveNowIds.insert(hudDeck[index].id); continue }
+            if active[operation] != nil { continue }
+            guard engine.chromeBridge.browserPreviewMayLinger(after: operation) else {
+                leaveNowIds.insert(hudDeck[index].id)
+                continue
+            }
+            let endedAt = hudDeck[index].browserOperationEndedAt ?? now
+            let remaining = PreviewCardLifecycle.browserCardLingerRemaining(
+                shownAt: hudDeck[index].firstShownAt, endedAt: endedAt, now: now
+            )
+            guard remaining > 0 else { expiredIds.insert(hudDeck[index].id); continue }
+            if hudDeck[index].browserOperationEndedAt == nil {
+                hudDeck[index].browserOperationEndedAt = now
+                hudDeck[index].isBusy = false
+                wentIdle = true
+            }
+            shortestHold = min(shortestHold ?? remaining, remaining)
+        }
+        browserLingerTask?.cancel()
+        browserLingerTask = nil
+        if let shortestHold {
+            browserLingerTask = Task { @MainActor [weak self] in
+                // A hair past the due time, so the card is due when this runs.
+                try? await Task.sleep(for: .seconds(shortestHold + 0.02))
+                guard !Task.isCancelled else { return }
+                self?.reconcileBrowserPreview()
+            }
+        }
+        let leavingIds = leaveNowIds.union(expiredIds)
+        if !leavingIds.isEmpty {
+            // The last card leaves in the normal course (nothing private, stopped or paused): fade the preview out with
+            // its picture still on it, and let hideHUD clear the deck once it is gone. Removing it first would leave a
+            // blank card, at another size, to fade out.
+            if leaveNowIds.isEmpty, !hudDeck.contains(where: { !leavingIds.contains($0.id) }),
+               isHUDVisible, !isHUDManuallyPinned, !status.killSwitchTripped, status.policy != .paused {
+                isAgentBusy = false
+                clearOverlay()
+                hideHUD(userInitiated: false)
+                return
+            }
+            let removeLeaving = { self.hudDeck.removeAll { leavingIds.contains($0.id) } }
+            if hudDeck.contains(where: { !leavingIds.contains($0.id) }) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { removeLeaving() }
+            } else {
+                removeLeaving()
+            }
+        }
+        if !leavingIds.isEmpty || wentIdle {
             isAgentBusy = hudDeck.contains(where: \.isBusy)
         }
         for index in hudDeck.indices {

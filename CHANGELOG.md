@@ -6,6 +6,13 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-02
+
+### Changed
+
+- **A calmer live preview.** A Chrome preview card whose action has ended now stays at least 1.6 s on screen, and 1.2 s after the action ends, so quick actions no longer make the preview open and close at once. A run of quick actions keeps one steady card. A stop, a pause, a private or reserved tab and a lost connection still remove it immediately. The preview also fades in a little slower (0.18 s) and out slower (0.30 s), and when it closes by itself it fades with the page still on it instead of leaving a blank card behind.
+- **A smaller Larger preview.** With Larger preview on, the preview is now 200 pt tall instead of 240 pt (320 pt wide instead of 384 pt when it has no page to follow).
+
 ## [1.2.0] - 2026-12-01
 
 ### Changed

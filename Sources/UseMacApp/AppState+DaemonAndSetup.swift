@@ -34,7 +34,7 @@ extension AppState {
         server?.stop()
         isServerRunning = false
         updateHumanHandoff(nil)
-        for task in [hudAutoHideTask, completionCleanupTask, taskIdleSettleTask,
+        for task in [hudAutoHideTask, completionCleanupTask, taskIdleSettleTask, browserLingerTask, hudFadeOutTask,
                      deckHygiene.sweepTask] {
             task?.cancel()
         }

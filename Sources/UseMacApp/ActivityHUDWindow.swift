@@ -272,7 +272,7 @@ public final class ActivityHUDController {
         }
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.12
+            context.duration = hudFadeDuration(hudFadeInSeconds)
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1.0
         }
@@ -292,7 +292,7 @@ public final class ActivityHUDController {
             return
         }
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.12
+            context.duration = hudFadeDuration(hudFadeOutSeconds)
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().alphaValue = 0.0
         }, completionHandler: { [weak self] in
@@ -390,7 +390,7 @@ public final class ActivityHUDController {
         if appState.isHUDCollapsed {
             size = hudCollapsedPillSize
         } else if tabs.isEmpty || appState.isHandoffPreviewPrivate {
-            size = CGSize(width: appState.isHUDLarge ? 384 : 248, height: appState.previewHeight)
+            size = CGSize(width: appState.isHUDLarge ? 320 : 248, height: appState.previewHeight)
         } else {
             let maxWidth = (screen?.visibleFrame.width ?? 1024) - 2 * edgeMargin
             size = BrowserPreviewStackLayout(aspects: tabs.map(\.previewAspect), height: appState.previewHeight,

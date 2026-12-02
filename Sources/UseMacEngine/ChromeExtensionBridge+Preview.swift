@@ -56,6 +56,18 @@ extension ChromeExtensionBridge {
         }
     }
 
+    /// Whether the last frame of an operation that has just ended may stay on screen a moment longer. Only when the
+    /// operation ended normally: a tab that became private or reserved for a handoff, or a session that went away,
+    /// takes its card down at once.
+    public func browserPreviewMayLinger(after operation: BrowserPreviewOperation) -> Bool {
+        lock.withLock {
+            guard let session = sessions[operation.connectionId], session.isReady,
+                  !session.privateTabs.contains(operation.tabId),
+                  _isTargetReserved?(session.targetInstanceId, operation.tabId) != true else { return false }
+            return true
+        }
+    }
+
     func previewOperationLocked(session: ExtensionSession, tabId: Int?, requestId: String?) -> BrowserPreviewOperation? {
         guard let tabId, let requestId, let activity = session.previewActivities[tabId],
               activity.operation.requestId == requestId, pendingRequests[requestId]?.sessionId == session.id,

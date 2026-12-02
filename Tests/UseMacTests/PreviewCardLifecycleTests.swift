@@ -161,6 +161,37 @@ final class PreviewCardLifecycleTests: XCTestCase {
         ))
     }
 
+    // MARK: A browser card whose operation ended
+
+    func testQuickBrowserActionKeepsItsCardForTheFullHold() {
+        // Shown and ended in the same instant: the card must not leave before both minimums have passed.
+        let remaining = PreviewCardLifecycle.browserCardLingerRemaining(shownAt: now, endedAt: now, now: now)
+        XCTAssertEqual(remaining, PreviewCardLifecycle.browserCardMinimumVisibleSeconds, accuracy: 0.001)
+        XCTAssertGreaterThan(PreviewCardLifecycle.browserCardMinimumVisibleSeconds,
+                             PreviewCardLifecycle.browserCardHoldAfterEndSeconds)
+    }
+
+    func testBrowserCardLeavesOnceSeenLongEnoughAndHeldAfterTheEnd() {
+        let shown = now.addingTimeInterval(-10)
+        let ended = now.addingTimeInterval(-PreviewCardLifecycle.browserCardHoldAfterEndSeconds)
+        XCTAssertEqual(PreviewCardLifecycle.browserCardLingerRemaining(shownAt: shown, endedAt: ended, now: now), 0)
+    }
+
+    func testLongWorkStillGetsAHoldAfterItsLastAction() {
+        // On screen for a long time, but the last operation only just ended: it holds, it does not vanish.
+        let remaining = PreviewCardLifecycle.browserCardLingerRemaining(
+            shownAt: now.addingTimeInterval(-30), endedAt: now, now: now
+        )
+        XCTAssertEqual(remaining, PreviewCardLifecycle.browserCardHoldAfterEndSeconds, accuracy: 0.001)
+    }
+
+    func testBrowserCardLingerShrinksAsTimePasses() {
+        let early = PreviewCardLifecycle.browserCardLingerRemaining(shownAt: now, endedAt: now, now: now.addingTimeInterval(0.5))
+        let late = PreviewCardLifecycle.browserCardLingerRemaining(shownAt: now, endedAt: now, now: now.addingTimeInterval(1.5))
+        XCTAssertGreaterThan(early, late)
+        XCTAssertEqual(PreviewCardLifecycle.browserCardLingerRemaining(shownAt: now, endedAt: now, now: now.addingTimeInterval(5)), 0)
+    }
+
     // MARK: Stills
 
     func testBackgroundNativeCardGetsAStill() {

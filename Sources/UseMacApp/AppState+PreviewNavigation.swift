@@ -1,7 +1,7 @@
 import CoreGraphics
 
 extension AppState {
-    var previewHeight: CGFloat { isHUDLarge ? 240 : 155 }
+    var previewHeight: CGFloat { isHUDLarge ? 200 : 155 }
 
     func showNextPreviewTarget() {
         guard let next = hudDeck.dropFirst().first else { return }
