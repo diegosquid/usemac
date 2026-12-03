@@ -517,8 +517,9 @@ extension UseMacEngineService {
                 ))
             }
 
-            // Fallback to slightly older cached frame if fresh capture wasn't possible
-            if let cached = chromeBridge.latestFrame(profileQuery: params.profile, tabId: params.tabId) {
+            // Fallback to slightly older cached frame if fresh capture wasn't possible (never one showing the pill)
+            if let cached = chromeBridge.latestFrame(profileQuery: params.profile, tabId: params.tabId),
+               !cached.showsIndicator {
                 let dir = UseMacDefaults.captureDirectory
                 try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
                 let path = (dir as NSString).appendingPathComponent("vision-browser-\(cached.tabId ?? 0)-\(Int(Date().timeIntervalSince1970 * 1000)).jpg")

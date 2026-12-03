@@ -11,8 +11,13 @@ import UseMacProtocol
 /// inline (stamping `taskId` onto the response), and any non-`task_complete` request may carry `taskComplete` to
 /// finish the task right after the request executes (attaching `taskSummary` onto the response).
 extension UseMacEngineService {
-    public func activeAgentNames(activeWithin seconds: TimeInterval = 60) -> [String] {
+    public func activeAgentNames(activeWithin seconds: TimeInterval = PreviewCardLifecycle.taskIdleTimeoutSeconds) -> [String] {
         taskTabs.activeAgentNames(activeWithin: seconds)
+    }
+
+    public func taskHeartbeat(for taskId: String?, now: Date = Date()) -> TaskTabRegistry.TaskHeartbeat? {
+        guard let taskId, !taskId.isEmpty else { return nil }
+        return taskTabs.heartbeat(for: taskId, now: now)
     }
 
     public func handle(_ request: RPCRequest) async -> RPCResponse {

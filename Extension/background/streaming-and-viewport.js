@@ -457,11 +457,13 @@ function setTabActivityBlocked(tabId, blocked) {
 }
 
 function emitPreviewFrameData(tabId, jpegBase64, {
-  verifiedClean = false, activity = state.tabSessions.get(tabId)?.activity
+  verifiedClean = false,
+  indicator = undefined,
+  activity = state.tabSessions.get(tabId)?.activity
 } = {}) {
   const session = state.tabSessions.get(tabId);
   if (!session || session.privateHandoff || !jpegBase64) return;
-  if (!verifiedClean && tabIndicatorFrameFlag(tabId)) return;
+  const showsIndicator = verifiedClean ? false : (indicator !== undefined ? indicator : tabIndicatorFrameFlag(tabId));
   session.lastFrameAt = Date.now();
   const viewport = effectiveViewport(session);
   sendWS({
@@ -474,7 +476,7 @@ function emitPreviewFrameData(tabId, jpegBase64, {
     viewportWidth: viewport.width,
     viewportHeight: viewport.height,
     jpegBase64,
-    indicator: false
+    ...(showsIndicator !== undefined ? { indicator: showsIndicator } : {})
   });
 }
 
@@ -486,54 +488,51 @@ async function captureAndEmitFrame(tabId) {
   const handoffEpoch = session.handoffEpoch;
   const documentId = session.documentId;
   const activity = session.activity;
-  const mayShowIndicator = tabIndicatorFrameFlag(tabId);
+  const indicatorBefore = Boolean(tabIndicatorFrameFlag(tabId));
   session.captureInFlight = true;
   session.lastPreviewCaptureAt = Date.now();
   try {
-    const res = await withTabIndicatorHidden(tabId, () => sendCDP(tabId, "Page.captureScreenshot", {
+    // Never hide the tab indicator for live preview frames: hiding it causes visible blinking in Chrome.
+    // Instead, tag frames that may contain the indicator so agent vision/diff never reuses them.
+    const res = await sendCDP(tabId, "Page.captureScreenshot", {
       format: "jpeg",
       quality: 74,
       optimizeForSpeed: true
-    }), { requireClean: true });
+    });
     if (res?.data) {
       if (!session.url && !session.title) {
         await refreshTabMeta(tabId);
       }
       if (state.tabSessions.get(tabId) === session && session.handoffEpoch === handoffEpoch &&
-          session.documentId === documentId && (mayShowIndicator || !tabIndicatorFrameFlag(tabId))) {
-        emitPreviewFrameData(tabId, res.data, { verifiedClean: true, activity: activity ?? null });
+          session.documentId === documentId) {
+        const showsIndicator = indicatorBefore || Boolean(tabIndicatorFrameFlag(tabId));
+        emitPreviewFrameData(tabId, res.data, {
+          verifiedClean: !showsIndicator,
+          indicator: showsIndicator ? true : false,
+          activity: activity ?? null
+        });
       }
     }
   } catch (_) {
     // Tab may have navigated or detached
   } finally {
     session.captureInFlight = false;
-    if (mayShowIndicator) session.ignorePreviewRepaintsUntil = Date.now() + PREVIEW_INDICATOR_REPAINT_MS;
-    if (state.tabSessions.get(tabId) === session && session.activity &&
-        (session.activity !== activity || (!mayShowIndicator && tabIndicatorFrameFlag(tabId)))) {
+    if (state.tabSessions.get(tabId) === session && session.activity && session.activity !== activity) {
       schedulePreviewFrame(tabId);
     }
   }
 }
 
-const PREVIEW_VISIBLE_CAPTURE_INTERVAL_MS = 350;
-const PREVIEW_INDICATOR_REPAINT_MS = 140;
-
-function schedulePreviewFrame(tabId, { fromScreencast = false } = {}) {
+function schedulePreviewFrame(tabId) {
   const session = state.tabSessions.get(tabId);
   if (!session?.attached || session.privateHandoff) return;
   if (session.previewDebounceTimer) {
-    if (fromScreencast) return;
     clearTimeout(session.previewDebounceTimer);
   }
-  const delay = fromScreencast
-    ? Math.max(PREVIEW_DEBOUNCE_MS, session.lastPreviewCaptureAt + PREVIEW_VISIBLE_CAPTURE_INTERVAL_MS - Date.now())
-    : PREVIEW_DEBOUNCE_MS;
   session.previewDebounceTimer = setTimeout(() => {
     session.previewDebounceTimer = null;
-    if (fromScreencast && (!session.activity || session.activity.blocked)) return;
     captureAndEmitFrame(tabId).catch(() => {});
-  }, delay);
+  }, PREVIEW_DEBOUNCE_MS);
 }
 
 function startCapturePump(tabId) {
@@ -543,7 +542,8 @@ function startCapturePump(tabId) {
     // A tab the user can see gets its frames from the screencast; polling screenshots there forces repaints.
     // A covered window's tab is the exception (see checkCoveredWhileVisible).
     const onScreen = session.visibleToUser && !session.coveredWhileVisible;
-    if (!session.streaming || !session.attached || session.captureInFlight || onScreen) {
+    const controlled = session.tabIndicator ? (session.tabIndicator.controlled || session.tabIndicator.recording) : true;
+    if (!session.streaming || !session.attached || session.captureInFlight || onScreen || !controlled) {
       return;
     }
     if (Date.now() - session.lastFrameAt > CAPTURE_STALE_MS) {
@@ -686,9 +686,11 @@ async function refreshLiveViewport(tabId, session, knownTab = null) {
   session.liveViewport = { width: Math.round(width), height: Math.round(height), scale, zoom };
 }
 
-// Puts an attached tab's capture pump in line with session.visibleToUser.
+// Puts an attached tab's capture pump in line with session.visibleToUser and control state.
 function applyCapturePump(tabId, session) {
-  if (session.visibleToUser) {
+  const controlled = session.tabIndicator ? (session.tabIndicator.controlled || session.tabIndicator.recording) : true;
+  const onScreen = session.visibleToUser && !session.coveredWhileVisible;
+  if (onScreen || !controlled) {
     stopCapturePump(session);
   } else if (session.streaming && !session.capturePumpTimer) {
     startCapturePump(tabId);
@@ -779,6 +781,11 @@ async function checkCoveredWhileVisible(tabId, session) {
     session.coveredWhileVisible = false;
     return;
   }
+  const controlled = session.tabIndicator ? (session.tabIndicator.controlled || session.tabIndicator.recording) : true;
+  if (!controlled) {
+    stopCapturePump(session);
+    return;
+  }
   if (session.coverProbeInFlight) return;
   const now = Date.now();
   const lastScreencastFrameAt = session.lastScreencastFrameAt || 0;
@@ -804,8 +811,11 @@ async function checkCoveredWhileVisible(tabId, session) {
   }
   if (hidden === true && !session.coveredWhileVisible) {
     session.coveredWhileVisible = true;
-    startCapturePump(tabId);
-    await captureAndEmitFrame(tabId);
+    const controlled = session.tabIndicator ? (session.tabIndicator.controlled || session.tabIndicator.recording) : true;
+    if (controlled) {
+      startCapturePump(tabId);
+      await captureAndEmitFrame(tabId);
+    }
   } else if (hidden === false && session.coveredWhileVisible) {
     session.coveredWhileVisible = false;
     stopCapturePump(session);
@@ -1180,14 +1190,6 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     const activity = session.activity;
     const belongsToActivity = activity && activity.socket === state.ws && Number.isFinite(capturedAt) && capturedAt * 1000 >= activity.startedAt;
     const indicator = tabIndicatorFrameFlag(source.tabId);
-    if (indicator && belongsToActivity) {
-      // Use painted frames as change notifications while the overlay is present. Ignore repaints caused by
-      // our own hide/restore cycle, and leave the browser still while the user has a blocked operation.
-      if (!activity.blocked && !session.captureInFlight && capturedAt * 1000 > session.ignorePreviewRepaintsUntil) {
-        schedulePreviewFrame(source.tabId, { fromScreencast: true });
-      }
-      return;
-    }
     const viewport = effectiveViewport(session);
     sendWS({
       type: "frame",
@@ -1199,7 +1201,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       viewportWidth: viewport.width,
       viewportHeight: viewport.height,
       jpegBase64: params.data,
-      indicator
+      ...(indicator !== undefined ? { indicator } : {})
     });
   }
 });
@@ -1283,6 +1285,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
   if (session?.attached && changeInfo?.status === "complete") {
     scheduleVisibilitySync(tabId, { remeasure: true });
+    if (session.tabIndicator && (session.tabIndicator.controlled || session.tabIndicator.recording) && !session.tabIndicator.shown) {
+      scheduleTabIndicatorRender(tabId);
+    }
   }
 });
 

@@ -1538,7 +1538,23 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         let legacyCompletion = completion.taskId == nil
             && (taskId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
         if completion.taskId != nil || legacyCompletion {
-            chromeBridge.sendTabControlEnded(keepTabIds: Array(completion.protectedTabIds) + keptHandoffs)
+            let protectedAndHandoffs = completion.protectedTabIds.union(keptHandoffs)
+            var finishedTabIds = completion.touchedTabIds
+            if let effectiveTabId, var existing = finishedTabIds {
+                existing.insert(effectiveTabId)
+                finishedTabIds = existing
+            }
+            chromeBridge.completePreviewSessions(
+                taskId: completion.taskId,
+                tabIds: finishedTabIds,
+                keepTabIds: protectedAndHandoffs
+            )
+            let otherActivePreviewTabs = chromeBridge.activePreviewTabIds(
+                excludingTaskId: completion.taskId,
+                excludingTabIds: finishedTabIds ?? []
+            )
+            let keepTabsForControl = protectedAndHandoffs.union(otherActivePreviewTabs)
+            chromeBridge.sendTabControlEnded(keepTabIds: Array(keepTabsForControl))
         }
         emitLiveActivity(LiveActivityItem(
             kind: .taskComplete,

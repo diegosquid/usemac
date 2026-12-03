@@ -104,6 +104,8 @@ extension AppState {
                 guard let running = NSRunningApplication(processIdentifier: pid) else { return false }
                 return !running.isTerminated
             }()
+            let heartbeat = engine.taskHeartbeat(for: card.taskId, now: now)
+            let effectiveLastActivity = max(card.lastActivityDate, heartbeat?.lastActivityAt ?? .distantPast)
             let verdict = PreviewCardLifecycle.sweep(
                 PreviewCardLifecycle.Card(
                     isBrowser: card.isBrowser,
@@ -112,10 +114,11 @@ extension AppState {
                     isBusy: card.isBusy,
                     isCompleted: card.isCompleted,
                     appRunning: appRunning,
-                    lastActivity: card.lastActivityDate,
-                    hasExplicitTask: card.taskId != nil,
+                    lastActivity: effectiveLastActivity,
+                    hasExplicitTask: card.taskId != nil && (heartbeat?.isRunning ?? true),
                     isPinned: isHUDManuallyPinned,
-                    isWaitingForHuman: card.isWaitingForHuman
+                    isWaitingForHuman: card.isWaitingForHuman,
+                    hasInFlightRequest: heartbeat?.hasInFlightRequests == true
                 ),
                 now: now
             )

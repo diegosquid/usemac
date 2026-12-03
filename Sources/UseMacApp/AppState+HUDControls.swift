@@ -311,8 +311,11 @@ extension AppState {
             if let browserProfile { card.browserProfile = browserProfile }
             if let browserTabId { card.browserTabId = browserTabId }
             if let browserOperation {
-                // A new operation on a card that was being held after the last one: it is working again.
-                if card.browserOperation != browserOperation { card.browserOperationEndedAt = nil }
+                // A brand-new work session replacing an old/completed one on this tab resets its display start.
+                if card.browserOperation != browserOperation {
+                    card.browserOperationEndedAt = nil
+                    card.firstShownAt = Date()
+                }
                 card.browserOperation = browserOperation
             }
             if let browserUrl, !browserUrl.isEmpty { card.browserUrl = browserUrl }
@@ -510,15 +513,15 @@ extension AppState {
             guard !Task.isCancelled, let self else { return }
             guard !self.isHUDManuallyPinned else { return }
 
-            // A finished card leaves once its check has shown, even while other agents keep working; the preview
-            // closes only when no card is left working.
-            let isFinished: (HUDSessionCard) -> Bool = { $0.isCompleted && !$0.isBusy }
+            // A finished native card leaves once its check has shown, even while other agents keep working; the preview
+            // closes only when no card is left working (browser cards manage their own calm exit in reconcileBrowserPreview).
+            let isFinished: (HUDSessionCard) -> Bool = { !$0.isBrowser && $0.isCompleted && !$0.isBusy }
             let remaining = self.hudDeck.filter { !isFinished($0) }
-            if !remaining.contains(where: { $0.isBusy }) {
+            if remaining.isEmpty {
                 if !self.isAgentBusy && self.isHUDVisible && !self.status.killSwitchTripped {
                     self.hideHUD(userInitiated: false)
                 }
-            } else {
+            } else if remaining.count != self.hudDeck.count {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
                     self.hudDeck = remaining
                 }

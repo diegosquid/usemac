@@ -18,7 +18,7 @@ extension ChromeExtensionBridge {
             var previewHandler: (@Sendable () -> Void)?
             let cancelled = matches.map { id, pending -> (String, PendingRequest, NWConnection?) in
                 pendingRequests.removeValue(forKey: id)
-                if let handler = endPreviewRequestLocked(id, sessionId: pending.sessionId) { previewHandler = handler }
+                if let handler = endPreviewRequestLocked(id, sessionId: pending.sessionId, terminateSession: true) { previewHandler = handler }
                 return (id, pending, sessions[pending.sessionId]?.connection)
             }
             return (cancelled, previewHandler)
@@ -298,12 +298,13 @@ extension ChromeExtensionBridge {
         if let (record, handler) = revoked { handler?(record.id, record.generation, record.tabId, reason) }
     }
 
-    private struct TabControlWireMessage: Encodable {
+    struct TabControlWireMessage: Encodable {
         let type = "tab_control"
         let state: String
         var keepTabIds: [Int]? = nil
         var tabId: Int? = nil
         var title: String? = nil
+        var reason: String? = nil
     }
 
     struct HandoffDecisionPayload: Decodable {

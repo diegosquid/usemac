@@ -1271,7 +1271,10 @@ async function handleScreenshotCommand(req, preResolvedTab = null) {
   await assertTabScriptable(tab.id);
   await ensureAttached(tab.id);
   resetIdleTimer(tab.id);
-  schedulePreviewFrame(tab.id);
+  const isViewportScreenshot = !req.elementId && !req.selector && req.fullPage !== true && !req.region;
+  if (!isViewportScreenshot) {
+    schedulePreviewFrame(tab.id);
+  }
 
   const session = getOrCreateTabSession(tab.id);
   await refreshLiveViewport(tab.id, session);
@@ -1324,6 +1327,9 @@ async function handleScreenshotCommand(req, preResolvedTab = null) {
   }
 
   const tabInfo = await refreshTabMeta(tab.id);
+  if (isViewportScreenshot && shot?.data) {
+    emitPreviewFrameData(tab.id, shot.data, { verifiedClean: true });
+  }
   const latencyMs = Math.round((performance.now() - start) * 100) / 100;
   resetIdleTimer(tab.id);
 

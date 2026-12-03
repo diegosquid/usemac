@@ -290,4 +290,26 @@ final class TaskTabRegistryTests: XCTestCase {
         registry.endBrowserOpen()
         XCTAssertFalse(registry.hasPendingBrowserOpen)
     }
+
+    func testHeartbeatTracksInFlightRequestsAndTouchedUserTabs() {
+        let registry = TaskTabRegistry()
+        let taskId = registry.start(now: t0)
+        XCTAssertEqual(registry.heartbeat(for: taskId, now: t0), .init(isRunning: true, hasInFlightRequests: false, lastActivityAt: t0))
+
+        registry.beginRequest(taskId: taskId)
+        XCTAssertTrue(registry.heartbeat(for: taskId, now: t0).hasInFlightRequests)
+
+        let t1 = t0.addingTimeInterval(10)
+        let obsReq = RPCRequest(method: .browserObserve, browserObserve: BrowserObserveParams(tabId: 88), taskId: taskId)
+        let scope = registry.scope(obsReq, now: t1)
+        registry.record(scope, response: .success(id: obsReq.id, latencyMs: 5, browserTabId: 88), now: t1)
+        registry.endRequest(taskId: taskId, now: t1)
+
+        XCTAssertEqual(registry.heartbeat(for: taskId, now: t1), .init(isRunning: true, hasInFlightRequests: false, lastActivityAt: t1))
+
+        let completion = registry.complete(taskId: taskId, tabId: nil, now: t1.addingTimeInterval(2))
+        XCTAssertEqual(completion.ownTabIds, [], "user tab was not opened by UseMac")
+        XCTAssertEqual(completion.touchedTabIds, [88], "touchedTabIds tracks user tabs worked on during the task")
+        XCTAssertEqual(registry.heartbeat(for: taskId, now: t1.addingTimeInterval(2)).isRunning, false)
+    }
 }

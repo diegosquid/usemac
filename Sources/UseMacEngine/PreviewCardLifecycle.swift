@@ -11,8 +11,9 @@ import Foundation
 /// These rules keep the deck honest; `AppState` applies them.
 public enum PreviewCardLifecycle {
     /// Inactivity limits for standalone actions and explicitly started tasks.
-    public static let adHocIdleTimeoutSeconds: TimeInterval = 20
-    public static let taskIdleTimeoutSeconds: TimeInterval = 60
+    /// Bridges normal LLM reasoning pauses between consecutive tool calls so the preview and tab pill stay steady.
+    public static let adHocIdleTimeoutSeconds: TimeInterval = 30
+    public static let taskIdleTimeoutSeconds: TimeInterval = 90
     /// Drop a completed card if the normal completion cleanup never ran.
     public static let completedCardFailsafeSeconds: TimeInterval = 15
     /// Legacy name for the explicit task's inactivity limit.
@@ -21,12 +22,12 @@ public enum PreviewCardLifecycle {
     public static let stillRefreshSeconds: TimeInterval = 4
     /// How soon a card that has no picture yet may try again (its window may only just have opened).
     public static let stillRetrySeconds: TimeInterval = 1.5
-    /// A browser card lives exactly as long as its operation, and a quick action (a click, a read) can end in well
-    /// under a second: the preview used to fade in and start fading out again. A card whose operation ended stays
-    /// until it has been on screen this long in all...
+    /// A sub-second one-shot completed browser task stays visible at least this long so it never flashes in and out...
     public static let browserCardMinimumVisibleSeconds: TimeInterval = 1.6
-    /// ...and at least this long after its operation ended, so a run of quick actions keeps one steady card.
-    public static let browserCardHoldAfterEndSeconds: TimeInterval = 1.2
+    /// ...and holds its final settled frame briefly after explicit completion (`task_complete`) before fading out.
+    public static let browserCardCompletedHoldSeconds: TimeInterval = 0.8
+    /// Legacy alias for the post-completion hold on a browser card.
+    public static let browserCardHoldAfterEndSeconds: TimeInterval = browserCardCompletedHoldSeconds
 
     /// What the deck knows about one card.
     public struct Card: Equatable, Sendable {
@@ -42,6 +43,8 @@ public enum PreviewCardLifecycle {
         public var hasExplicitTask: Bool = false
         public var isPinned: Bool = false
         public var isWaitingForHuman: Bool = false
+        /// True while a command for this card or its task is currently executing in the engine.
+        public var hasInFlightRequest: Bool = false
 
         public init(
             isBrowser: Bool,
@@ -53,7 +56,8 @@ public enum PreviewCardLifecycle {
             lastActivity: Date,
             hasExplicitTask: Bool = false,
             isPinned: Bool = false,
-            isWaitingForHuman: Bool = false
+            isWaitingForHuman: Bool = false,
+            hasInFlightRequest: Bool = false
         ) {
             self.isBrowser = isBrowser
             self.isFront = isFront
@@ -65,6 +69,7 @@ public enum PreviewCardLifecycle {
             self.hasExplicitTask = hasExplicitTask
             self.isPinned = isPinned
             self.isWaitingForHuman = isWaitingForHuman
+            self.hasInFlightRequest = hasInFlightRequest
         }
     }
 
@@ -93,7 +98,7 @@ public enum PreviewCardLifecycle {
         if card.isCompleted {
             return elapsed >= completedCardFailsafeSeconds ? .remove : .keep
         }
-        if card.isWaitingForHuman { return .keep }
+        if card.isWaitingForHuman || card.hasInFlightRequest { return .keep }
 
         let timeout = idleTimeoutSeconds(hasExplicitTask: card.hasExplicitTask)
         guard elapsed >= timeout else { return .keep }
@@ -128,11 +133,57 @@ public enum PreviewCardLifecycle {
         return finishedTabIds.isEmpty
     }
 
-    /// How much longer a browser card whose operation has ended stays on screen; 0 means it may leave now.
+    /// What the preview deck should do with an active browser work session right now.
+    public enum BrowserSessionVerdict: Equatable, Sendable {
+        /// A command is currently executing on this tab (or its task has an in-flight request): keep on with no timeout.
+        case executing
+        /// Either thinking between commands (`isBusy == true`) or holding briefly after explicit `task_complete`
+        /// (`isBusy == false`): keep on screen and re-check after `after` seconds.
+        case hold(after: TimeInterval, isBusy: Bool)
+        /// No commands arrived before the idle timeout: retire the session and end the tab indicator pill.
+        case expireIdle
+        /// Explicit completion hold elapsed: retire the session cleanly.
+        case expireCompleted
+    }
+
+    /// Evaluates a browser work session across its full lifecycle:
+    /// - **Executing**: stays on indefinitely while any command on this tab or its task is in flight.
+    /// - **Working / thinking between commands**: stays on and live until `idleTimeoutSeconds(hasExplicitTask:)`
+    ///   passes after `lastActivityAt`.
+    /// - **Completed** (`task_complete`): holds briefly (`browserCardCompletedHoldSeconds`, at least
+    ///   `browserCardMinimumVisibleSeconds` total for sub-second one-shot calls) then exits smoothly.
+    public static func evaluateBrowserSession(
+        isExecuting: Bool,
+        isCompleted: Bool,
+        hasExplicitTask: Bool,
+        hasInFlightTaskRequest: Bool = false,
+        shownAt: Date,
+        lastActivityAt: Date,
+        completedAt: Date?,
+        now: Date
+    ) -> BrowserSessionVerdict {
+        if isCompleted {
+            let remaining = browserCardLingerRemaining(
+                shownAt: shownAt,
+                endedAt: completedAt ?? lastActivityAt,
+                now: now
+            )
+            return remaining > 0 ? .hold(after: remaining, isBusy: false) : .expireCompleted
+        }
+        if isExecuting || hasInFlightTaskRequest {
+            return .executing
+        }
+        let timeout = idleTimeoutSeconds(hasExplicitTask: hasExplicitTask)
+        let remaining = timeout - now.timeIntervalSince(lastActivityAt)
+        return remaining > 1e-6 ? .hold(after: remaining, isBusy: true) : .expireIdle
+    }
+
+    /// How much longer a completed browser card stays on screen before fading out; 0 means it may leave now.
     public static func browserCardLingerRemaining(shownAt: Date, endedAt: Date, now: Date) -> TimeInterval {
-        let untilSeenLongEnough = shownAt.addingTimeInterval(browserCardMinimumVisibleSeconds).timeIntervalSince(now)
-        let untilHeldLongEnough = endedAt.addingTimeInterval(browserCardHoldAfterEndSeconds).timeIntervalSince(now)
-        return max(0, untilSeenLongEnough, untilHeldLongEnough)
+        let untilSeenLongEnough = browserCardMinimumVisibleSeconds - now.timeIntervalSince(shownAt)
+        let untilHeldLongEnough = browserCardCompletedHoldSeconds - now.timeIntervalSince(endedAt)
+        let remaining = max(0, untilSeenLongEnough, untilHeldLongEnough)
+        return remaining > 1e-6 ? remaining : 0
     }
 
     /// Whether to take a one-shot still of a native card's window. Only the front card's app is streamed, so a

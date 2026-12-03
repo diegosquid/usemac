@@ -183,7 +183,7 @@ extension ChromeExtensionBridge {
     ) {
         lock.lock()
         let entry = pendingRequests.removeValue(forKey: requestId)
-        let previewHandler = entry == nil ? nil : endPreviewRequestLocked(requestId, sessionId: sessionId)
+        let previewHandler = entry == nil ? nil : endPreviewRequestLocked(requestId, sessionId: sessionId, terminateSession: sendCancel)
         let cancelConnection: NWConnection?
         if entry != nil && sendCancel, let session = sessions[sessionId], session.isReady {
             cancelConnection = session.connection
@@ -220,7 +220,11 @@ extension ChromeExtensionBridge {
             lock.unlock()
             return
         }
-        let previewHandler = endPreviewRequestLocked(id, sessionId: sessionId)
+        let previewHandler = endPreviewRequestLocked(
+            id,
+            sessionId: sessionId,
+            terminateSession: Self.shouldTerminatePreview(on: response)
+        )
         lock.unlock()
 
         previewHandler?()
