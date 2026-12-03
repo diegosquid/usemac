@@ -1022,17 +1022,17 @@ button:focus-visible,
   isolation: isolate;
   clip-path: inset(0 round 13px);
   background: #ffffff;
-  height: 193px;
+  height: 158px;
   color: #0f172a;
 }
 
-/* The tab's page alone (no browser frame), 480x300 scaled into the 308x193 card */
+/* The tab's page alone (no browser frame), 480x246 scaled into the 308x158 card */
 .hud-viewport-scale {
   position: absolute;
   top: 0;
   left: 0;
   width: 480px;
-  height: 300px;
+  height: 246px;
   transform: scale(0.6417);
   transform-origin: top left;
   display: flex;
