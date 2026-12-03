@@ -7,6 +7,11 @@ Contract between the Chrome extension (`Extension/`) and the daemon bridge
 
 - WebSocket, text frames, one JSON object per frame.
 - The extension is the client and connects to `ws://127.0.0.1:49222/usemac-bridge`.
+- 49222 is inside macOS's ephemeral port range (49152–65535), so while UseMac is not running another app can be
+  given it (a `cloudflared` tunnel was, on 2026-12-03). When the daemon cannot bind the port it keeps running,
+  reports `PORT_IN_USE` (with the process holding the port, found with `lsof`) in the status's `chromeBridge` field,
+  `usemac status`, `usemac browser status`, the `EXTENSION_NOT_CONNECTED` error message and the app's Chrome
+  Extension settings, and tries to bind again every 5 seconds until the port is free.
 - The daemon binds `127.0.0.1` only and accepts the WebSocket upgrade only when the `Origin` header starts with
   `chrome-extension://`. Authentication below, not the port, is what proves each side to the other.
 - Builds that know the Chrome Web Store ID (Info.plist `UseMacChromeExtensionID`, or `USEMAC_CHROME_EXTENSION_ID`)

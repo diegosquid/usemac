@@ -69,6 +69,8 @@ extension UseMacCLI {
         try ensureOK(res)
 
         if options.json {
+            // On stderr, so stdout stays the profiles array.
+            if let problem = res.status?.chromeBridge?.problemSummary { writeStderr("Chrome bridge NOT LISTENING: \(problem)\n") }
             if let profiles = res.browserProfiles {
                 printEncodableJSON(profiles)
                 return 0
@@ -78,8 +80,13 @@ extension UseMacCLI {
         }
 
         let profiles = res.browserProfiles ?? []
+        if let problem = res.status?.chromeBridge?.problemSummary {
+            print("Chrome bridge NOT LISTENING: \(problem)")
+        }
         print(String(format: "[%@] %d connected Chrome profile(s) (%.2f ms):", mode.rawValue, profiles.count, rttMs))
-        if profiles.isEmpty {
+        if profiles.isEmpty, res.status?.chromeBridge?.isFailing == true {
+            print("  (none can connect until the bridge listens)")
+        } else if profiles.isEmpty {
             print("  (no profiles connected — load Extension/ at chrome://extensions)")
         } else {
             for profile in profiles {

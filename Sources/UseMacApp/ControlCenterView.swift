@@ -685,6 +685,11 @@ public struct ControlCenterView: View {
                 .help("Copy the extension folder path, for Load unpacked (⌘⇧G) in chrome://extensions")
             }
         } content: {
+            if let bridge = appState.status.chromeBridge, bridge.isFailing {
+                chromeBridgeProblemRow(bridge)
+                InsetDivider(leading: 18)
+            }
+
             codexRow(
                 title: String(localized: "Pairing key"),
                 subtitle: String(localized: "Paste this key into the UseMac extension popup in each Chrome profile.")
@@ -747,6 +752,43 @@ public struct ControlCenterView: View {
                 }
             }
         }
+    }
+
+    /// The bridge cannot bind its port, so no Chrome profile can connect until the port is free.
+    private func chromeBridgeProblemRow(_ bridge: ChromeBridgeListenerStatus) -> some View {
+        let port = String(bridge.port)
+        let inUse = bridge.errorCode == ChromeBridgeListenerStatus.portInUseCode
+        let subtitle: String
+        if inUse, let holder = bridge.portHolder {
+            subtitle = String(localized: "Port \(port) is in use by \(holder). Quit it to let Chrome connect; UseMac keeps retrying.")
+        } else if inUse {
+            subtitle = String(localized: "Port \(port) is in use by another app. Quit it to let Chrome connect; UseMac keeps retrying.")
+        } else {
+            let detail = bridge.errorDetail ?? ""
+            subtitle = String(localized: "UseMac couldn't listen on port \(port) (\(detail)). It keeps retrying.")
+        }
+        return HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text("Chrome can't connect")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(UseMacTheme.statusRed)
+                Text(subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
+            Spacer(minLength: 16)
+
+            StatusDot(
+                color: UseMacTheme.statusRed,
+                label: inUse ? String(localized: "Port in use") : String(localized: "Not listening")
+            )
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
+        .background(UseMacTheme.statusRed.opacity(0.06))
     }
 
     private var visionGroup: some View {

@@ -115,7 +115,15 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     let encoder = JSONEncoder()
     let decoder = JSONDecoder()
 
-    private var listener: NWListener?
+    var listener: NWListener?
+    /// `start()` was called and `stop()` was not: a listener that fails is retried until one binds.
+    var wantsListening = false
+    var listenerReady = false
+    var listenerRetry: DispatchWorkItem?
+    var _listenerFailure: ListenerFailure?
+    var _listenerRetryInterval: TimeInterval = ChromeExtensionBridge.defaultListenerRetryInterval
+    var _onListenerStateChanged: (@Sendable () -> Void)?
+    var _portHolderLookup: @Sendable (UInt16) -> String? = { PortHolderLookup.describe(port: $0) }
     private var activeKey: BridgeKey?
     var sessions: [String: ExtensionSession] = [:]
     var sessionOrder: [String] = []
@@ -394,15 +402,31 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         return pendingPairingProfilesLocked()
     }
 
+    /// Starts listening on 127.0.0.1:`configuredPort`. When the port cannot be bound (another process holds it, see
+    /// docs/BRIDGE-PROTOCOL.md), the failure shows in `listenerStatus()` and the bridge retries every
+    /// `listenerRetryInterval` until `stop()`.
     public func start() {
         lock.lock()
-        if listener != nil {
+        wantsListening = true
+        lock.unlock()
+        startListener()
+    }
+
+    func startListener() {
+        lock.lock()
+        listenerRetry?.cancel()
+        listenerRetry = nil
+        if listener != nil || !wantsListening {
             lock.unlock()
             return
         }
         lock.unlock()
 
-        guard let loadedKey = try? pairingStore.loadOrCreateKey() else {
+        let loadedKey: BridgeKey
+        do {
+            loadedKey = try pairingStore.loadOrCreateKey()
+        } catch {
+            listenerDidFail(nil, error: error)
             return
         }
 
@@ -445,17 +469,19 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         do {
             newListener = try NWListener(using: parameters)
         } catch {
+            listenerDidFail(nil, error: error)
             return
         }
 
         lock.lock()
-        if listener != nil {
+        if listener != nil || !wantsListening {
             lock.unlock()
             newListener.cancel()
             return
         }
         self.activeKey = loadedKey
         self.listener = newListener
+        self.listenerReady = false
         self._listeningPort = configuredPort
         lock.unlock()
 
@@ -465,14 +491,29 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             case .ready:
                 let assigned = newListener.port?.rawValue ?? self.configuredPort
                 self.lock.lock()
-                if self.listener === newListener {
-                    self._listeningPort = assigned
+                guard self.listener === newListener else {
+                    self.lock.unlock()
+                    return
                 }
+                self._listeningPort = assigned
+                self.listenerReady = true
+                let recovered = self._listenerFailure
+                self._listenerFailure = nil
+                let handler = self._onListenerStateChanged
                 self.lock.unlock()
-            case .failed, .cancelled:
+                if let recovered {
+                    Self.log.notice("Chrome bridge listening on 127.0.0.1:\(assigned, privacy: .public) after \(recovered.attempts, privacy: .public) failed attempt(s)")
+                }
+                handler?()
+            case .failed(let error), .waiting(let error):
+                // A listener that cannot bind does not recover by itself: drop it and bind a new one later.
+                newListener.cancel()
+                self.listenerDidFail(newListener, error: error)
+            case .cancelled:
                 self.lock.lock()
                 if self.listener === newListener {
                     self.listener = nil
+                    self.listenerReady = false
                     self._listeningPort = 0
                 }
                 self.lock.unlock()
@@ -492,7 +533,14 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         lock.lock()
         let activeListener = listener
         listener = nil
+        listenerReady = false
         _listeningPort = 0
+        wantsListening = false
+        listenerRetry?.cancel()
+        listenerRetry = nil
+        let hadListenerFailure = _listenerFailure != nil
+        _listenerFailure = nil
+        let listenerStateHandler = hadListenerFailure ? _onListenerStateChanged : nil
 
         let hadPendingPairing = !pendingPairingProfilesLocked().isEmpty
         let activeSessions = Array(sessions.values)
@@ -512,6 +560,7 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
 
         previewHandler?()
         activeListener?.cancel()
+        listenerStateHandler?()
         for session in activeSessions {
             session.cancelChallengeTimeout()
             session.connection.cancel()

@@ -574,6 +574,9 @@ extension MCPStdioServer {
                 tel.activeClients
             )
         )
+        if let problem = status.chromeBridge?.problemSummary {
+            lines.append("Chrome Bridge: NOT LISTENING. \(problem)")
+        }
         if !status.browserProfiles.isEmpty {
             lines.append(formatBrowserProfiles(status.browserProfiles))
         }

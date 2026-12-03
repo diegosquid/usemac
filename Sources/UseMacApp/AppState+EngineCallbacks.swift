@@ -91,6 +91,13 @@ extension AppState {
             }
         }
 
+        // The bridge's port was taken (or freed): `status.chromeBridge` drives the warning in Settings.
+        engine.chromeBridge.onListenerStateChanged = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.scheduleRefreshState()
+            }
+        }
+
         engine.chromeBridge.onProfilesChanged = { [weak self] profiles in
             Task { @MainActor [weak self] in
                 guard let self else { return }

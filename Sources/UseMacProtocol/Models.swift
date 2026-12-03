@@ -102,6 +102,69 @@ public struct TelemetrySummary: Codable, Equatable, Sendable {
     }
 }
 
+/// Whether the Chrome bridge's WebSocket listener (127.0.0.1:49222) is up, and why not when it isn't.
+/// The extension only ever dials that one address, so a listener that cannot bind leaves Chrome unreachable.
+public struct ChromeBridgeListenerStatus: Codable, Equatable, Sendable {
+    /// `PORT_IN_USE`: another process holds the port. `LISTEN_FAILED`: the listener failed for another reason.
+    public static let portInUseCode = "PORT_IN_USE"
+    public static let listenFailedCode = "LISTEN_FAILED"
+
+    public var host: String
+    /// The port the bridge binds (the extension's fixed port; 0 means any free port, in tests).
+    public var port: UInt16
+    /// The listener accepts connections.
+    public var listening: Bool
+    /// `PORT_IN_USE` or `LISTEN_FAILED` while the bridge cannot listen; nil otherwise.
+    public var errorCode: String?
+    /// The system's error text, e.g. "Address already in use".
+    public var errorDetail: String?
+    /// The process holding the port, e.g. "cloudflared (pid 4242)", when it could be found.
+    public var portHolder: String?
+    /// Failed bind attempts in a row; the bridge retries every `retryIntervalSeconds` until one succeeds.
+    public var failedAttempts: Int
+    public var retryIntervalSeconds: Double?
+
+    public init(
+        host: String = "127.0.0.1",
+        port: UInt16,
+        listening: Bool,
+        errorCode: String? = nil,
+        errorDetail: String? = nil,
+        portHolder: String? = nil,
+        failedAttempts: Int = 0,
+        retryIntervalSeconds: Double? = nil
+    ) {
+        self.host = host
+        self.port = port
+        self.listening = listening
+        self.errorCode = errorCode
+        self.errorDetail = errorDetail
+        self.portHolder = portHolder
+        self.failedAttempts = failedAttempts
+        self.retryIntervalSeconds = retryIntervalSeconds
+    }
+
+    public var isFailing: Bool { errorCode != nil }
+
+    /// One English sentence for the CLI, MCP status and the `EXTENSION_NOT_CONNECTED` error; nil when nothing is wrong.
+    public var problemSummary: String? {
+        guard let errorCode else { return nil }
+        let address = "\(host):\(port)"
+        let retry = retryIntervalSeconds.map { " UseMac retries every \(Self.formatSeconds($0))." } ?? ""
+        if errorCode == Self.portInUseCode {
+            let holder = portHolder.map { "by \($0)" } ?? "by another process"
+            return "The Chrome bridge cannot listen: \(address) is in use \(holder), so the extension cannot connect. "
+                + "Quit that process to free the port.\(retry)"
+        }
+        let detail = errorDetail.map { " (\($0))" } ?? ""
+        return "The Chrome bridge cannot listen on \(address)\(detail), so the extension cannot connect.\(retry)"
+    }
+
+    static func formatSeconds(_ seconds: Double) -> String {
+        seconds == seconds.rounded() ? "\(Int(seconds)) s" : String(format: "%.1f s", seconds)
+    }
+}
+
 public struct DaemonStatus: Codable, Equatable, Sendable {
     public var version: String
     /// nil when an older daemon, from before protocol versions, wrote this status.
@@ -119,6 +182,8 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
     public var browserProfiles: [BrowserProfileStatus]
     /// The Mac's screen is locked: real input and foreground bursts fail with `SCREEN_LOCKED`.
     public var screenLocked: Bool
+    /// The Chrome bridge listener; nil from an older daemon.
+    public var chromeBridge: ChromeBridgeListenerStatus?
 
     public init(
         version: String = UseMacDefaults.version,
@@ -133,7 +198,8 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         frontmostApp: AppDescriptor? = nil,
         telemetry: TelemetrySummary,
         browserProfiles: [BrowserProfileStatus] = [],
-        screenLocked: Bool = false
+        screenLocked: Bool = false,
+        chromeBridge: ChromeBridgeListenerStatus? = nil
     ) {
         self.version = version
         self.protocolVersion = protocolVersion
@@ -148,10 +214,11 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         self.telemetry = telemetry
         self.browserProfiles = browserProfiles
         self.screenLocked = screenLocked
+        self.chromeBridge = chromeBridge
     }
 
-    /// Status from an older daemon has no `protocolVersion`, `capabilities` or `screenLocked`: the first two
-    /// decode as nil and the last as not locked.
+    /// Status from an older daemon has no `protocolVersion`, `capabilities`, `screenLocked` or `chromeBridge`:
+    /// `screenLocked` decodes as not locked and the others as nil.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.version = try c.decode(String.self, forKey: .version)
@@ -167,6 +234,7 @@ public struct DaemonStatus: Codable, Equatable, Sendable {
         self.telemetry = try c.decode(TelemetrySummary.self, forKey: .telemetry)
         self.browserProfiles = try c.decode([BrowserProfileStatus].self, forKey: .browserProfiles)
         self.screenLocked = try c.decodeIfPresent(Bool.self, forKey: .screenLocked) ?? false
+        self.chromeBridge = try c.decodeIfPresent(ChromeBridgeListenerStatus.self, forKey: .chromeBridge)
     }
 }
 

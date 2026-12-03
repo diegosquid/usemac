@@ -1133,7 +1133,8 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             frontmostApp: frontmost,
             telemetry: telemetry,
             browserProfiles: chromeBridge.connectedProfiles(),
-            screenLocked: ScreenLockMonitor.isScreenLocked()
+            screenLocked: ScreenLockMonitor.isScreenLocked(),
+            chromeBridge: chromeBridge.listenerStatus()
         )
     }
 
