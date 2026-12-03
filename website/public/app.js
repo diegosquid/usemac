@@ -42,16 +42,8 @@
   const formView = document.getElementById("demoFormView");
   const submittedView = document.getElementById("demoSubmittedView");
   const cursor = document.getElementById("hudCursor");
-  const cursorPill = document.getElementById("cursorPill");
   const cursorRipple = document.getElementById("cursorRipple");
-  const statusText = document.getElementById("hudStatusText");
-  const spinner = document.getElementById("hudSpinner");
-  const stopBtn = document.getElementById("hudStopBtn");
-  const stopLabel = document.getElementById("hudStopLabel");
-  const stopIcon = document.getElementById("hudStopIcon");
   const demoToggle = document.getElementById("demoToggle");
-  const completeOverlay = document.getElementById("hudCompleteOverlay");
-  const completeLabel = document.getElementById("hudCompleteLabel");
   const menubarBadge = document.getElementById("menubarBadge");
   const menubarPulse = document.getElementById("menubarPulse");
 
@@ -87,13 +79,12 @@
     cursorRipple.classList.add("ping");
   }
 
-  function showCursor(xPct, yPct, label, click = false) {
-    if (!cursor || !cursorPill) return;
+  // The preview shows the agent's pointer and a ring on each click; no label, like the app.
+  function showCursor(xPct, yPct, click = false) {
+    if (!cursor) return;
     cursor.classList.remove("hidden");
-    cursor.classList.toggle("flip-left", xPct > 56);
     cursor.style.left = `${xPct}%`;
     cursor.style.top = `${yPct}%`;
-    cursorPill.textContent = label;
     if (click) {
       later(260, pingCursor);
     }
@@ -115,8 +106,6 @@
 
   function syncPlayState(paused) {
     if (demoToggle) demoToggle.textContent = paused ? "Play demo" : "Pause demo";
-    if (stopLabel) stopLabel.textContent = paused ? "Replay" : "Stop";
-    if (stopIcon) stopIcon.style.borderRadius = paused ? "50%" : "1.5px";
   }
 
   function setActiveStep(stepIdx, allDone = false) {
@@ -138,17 +127,16 @@
   }
 
   function resetDemo() {
-    hud?.classList.remove("is-hidden", "is-paused");
+    hud?.classList.remove("is-hidden");
+    hud?.classList.add("is-working");
     webPage?.classList.remove("loading");
     formView?.classList.remove("hidden");
     submittedView?.classList.remove("visible");
-    completeOverlay?.classList.remove("visible");
     agentReply?.classList.remove("visible");
     if (agentInputHint) agentInputHint.textContent = "Running in background…";
     menubarBadge?.classList.add("working");
     menubarPulse?.classList.remove("idle");
 
-    if (spinner) spinner.style.display = "inline-block";
     syncPlayState(false);
 
     fieldVendor?.classList.remove("focused", "filled");
@@ -190,7 +178,6 @@
       setActiveStep(0);
       hud?.classList.add("is-hidden");
       webPage?.classList.add("loading");
-      if (statusText) statusText.textContent = "Opening acme.app…";
       later(120, () => {
         if (!isPaused) hud?.classList.remove("is-hidden");
       });
@@ -205,9 +192,8 @@
       later(t, () => {
         if (isPaused) return;
         setActiveStep(1);
-        if (statusText) statusText.textContent = "Filling expense form…";
         fieldVendor?.classList.add("focused");
-        showCursor(41, 41, "Typing", true);
+        showCursor(41, 41, true);
         later(220, () => typeInto(textVendor, "Oracle Cloud", 42));
       });
       later(t + 1150, () => {
@@ -215,7 +201,7 @@
         fieldVendor?.classList.remove("focused");
         fieldVendor?.classList.add("filled");
         fieldAmount?.classList.add("focused");
-        showCursor(77, 41, "Typing", true);
+        showCursor(77, 41, true);
         later(200, () => typeInto(textAmount, "$480.00", 48));
         later(620, () => {
           if (isPaused) return;
@@ -232,8 +218,7 @@
       later(t, () => {
         if (isPaused) return;
         setActiveStep(2);
-        if (statusText) statusText.textContent = "Uploading receipt-q4.pdf…";
-        showCursor(54, 56, "Uploading", true);
+        showCursor(54, 56, true);
       });
       later(t + 560, () => {
         if (isPaused) return;
@@ -250,8 +235,7 @@
       later(t, () => {
         if (isPaused) return;
         setActiveStep(3);
-        if (statusText) statusText.textContent = "Clicking Submit expense…";
-        showCursor(82, 68, "Clicking", true);
+        showCursor(82, 68, true);
       });
       later(t + 460, () => {
         if (isPaused) return;
@@ -262,20 +246,17 @@
         hideCursor();
         formView?.classList.add("hidden");
         submittedView?.classList.add("visible");
-        if (statusText) statusText.textContent = "Verifying locally…";
       });
       later(t + 1750, () => {
         if (isPaused) return;
         setActiveStep(4, true);
-        if (spinner) spinner.style.display = "none";
-        if (statusText) statusText.textContent = "All done";
-        if (completeLabel) completeLabel.textContent = "All done";
-        completeOverlay?.classList.add("visible");
+        hud?.classList.remove("is-working");
         agentReply?.classList.add("visible");
         menubarBadge?.classList.remove("working");
         menubarPulse?.classList.add("idle");
       });
-      later(t + 3150, () => {
+      // Like the app: the preview leaves shortly after the task completes.
+      later(t + 2550, () => {
         if (isPaused) return;
         hud?.classList.add("is-hidden");
       });
@@ -288,13 +269,9 @@
   function pauseDemo() {
     isPaused = true;
     clearTimers();
-    hud?.classList.remove("is-hidden");
-    hud?.classList.add("is-paused");
-    completeOverlay?.classList.remove("visible");
+    hud?.classList.remove("is-hidden", "is-working");
     menubarBadge?.classList.remove("working");
     menubarPulse?.classList.add("idle");
-    if (spinner) spinner.style.display = "none";
-    if (statusText) statusText.textContent = "Stopped (⇧⌘⎋)";
     hideCursor();
     syncPlayState(true);
   }
@@ -325,8 +302,6 @@
     });
     menubarBadge?.classList.remove("working");
     menubarPulse?.classList.add("idle");
-    if (spinner) spinner.style.display = "none";
-    if (statusText) statusText.textContent = "Uploaded receipt-q4.pdf";
     if (agentInputHint) agentInputHint.textContent = "Demo paused";
     hideCursor();
     syncPlayState(true);
@@ -339,8 +314,53 @@
     });
   });
 
-  stopBtn?.addEventListener("click", toggleDemo);
   demoToggle?.addEventListener("click", toggleDemo);
+
+  // Like the app, the preview can be dragged anywhere on the desktop and stays where it is dropped,
+  // snapping into a corner when dropped close to one.
+  if (hud) {
+    const SNAP = 24;
+    const EDGE = 14;
+    let drag = null;
+    hud.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || getComputedStyle(hud).position !== "absolute") return;
+      const box = hud.getBoundingClientRect();
+      drag = { id: event.pointerId, dx: event.clientX - box.left, dy: event.clientY - box.top };
+      hud.setPointerCapture(event.pointerId);
+      hud.classList.add("is-dragging");
+      event.preventDefault();
+    });
+    hud.addEventListener("pointermove", (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const area = hud.offsetParent?.getBoundingClientRect();
+      if (!area) return;
+      const maxX = area.width - hud.offsetWidth - EDGE;
+      const maxY = area.height - hud.offsetHeight - EDGE;
+      let x = Math.min(Math.max(event.clientX - area.left - drag.dx, EDGE), maxX);
+      let y = Math.min(Math.max(event.clientY - area.top - drag.dy, EDGE), maxY);
+      hud.style.left = `${x}px`;
+      hud.style.top = `${y}px`;
+      hud.style.right = "auto";
+      hud.style.bottom = "auto";
+    });
+    const endDrag = (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      drag = null;
+      hud.classList.remove("is-dragging");
+      const area = hud.offsetParent?.getBoundingClientRect();
+      if (!area) return;
+      const maxX = area.width - hud.offsetWidth - EDGE;
+      const maxY = area.height - hud.offsetHeight - EDGE;
+      const x = hud.offsetLeft;
+      const y = hud.offsetTop;
+      if (x - EDGE < SNAP) hud.style.left = `${EDGE}px`;
+      if (maxX - x < SNAP) hud.style.left = `${maxX}px`;
+      if (y - EDGE < SNAP) hud.style.top = `${EDGE}px`;
+      if (maxY - y < SNAP) hud.style.top = `${maxY}px`;
+    };
+    hud.addEventListener("pointerup", endDrag);
+    hud.addEventListener("pointercancel", endDrag);
+  }
 
   const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   if (prefersReducedMotion) {

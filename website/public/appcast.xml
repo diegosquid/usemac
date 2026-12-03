@@ -6,6 +6,32 @@
     <description>Official automatic updates for UseMac (macOS 15+ Apple Silicon).</description>
     <language>en</language>
     <item>
+      <title>Version 1.4.0</title>
+      <sparkle:version>80</sparkle:version>
+      <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <pubDate>Thu, 03 Dec 2026 21:46:14 GMT</pubDate>
+      <description><![CDATA[
+        <h3>What's New in UseMac 1.4.0</h3>
+        <ul>
+          <li><strong>A steady live preview.</strong> A Chrome preview now keeps one card for the agent's whole piece of work on a tab, including while it thinks between steps, and leaves calmly when the work is done.</li>
+          <li><strong>The tab pill no longer blinks.</strong> The pill in Chrome stays put while the preview streams.</li>
+          <li><strong>Go to the tab from the preview.</strong> The preview's close button now takes you to the tab or app it shows, and the preview stays open.</li>
+          <li><strong>Put the preview wherever you like.</strong> Drag it from anywhere and it stays where you drop it, even while the agent works.</li>
+          <li><strong>Tasks work with two Chrome profiles.</strong> A task's commands now reach the right profile when more than one is connected.</li>
+          <li><strong>A new bridge port.</strong> UseMac and Chrome now talk on port 23222, which other apps are not handed by the system. If another app holds the port, UseMac says which one and keeps trying.</li>
+        </ul>
+        <p>After updating, reload the UseMac Browser Bridge from Settings → Chrome Extension.</p>
+      ]]></description>
+      <enclosure
+        url="https://usemac.app/downloads/usemac-1.4.0-arm64.dmg"
+        sparkle:edSignature="upB2Ig6p947ol5mmWZ7VI8XNIJYZMBb12Zw1PYkcZeL0q31DGbWseh+chPz2REqP4LBfUHCRZP+57UIyUlDKAQ=="
+        length="15019062"
+        type="application/octet-stream"
+        sparkle:os="macos"
+      />
+    </item>
+    <item>
       <title>Version 1.3.0</title>
       <sparkle:version>79</sparkle:version>
       <sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>
