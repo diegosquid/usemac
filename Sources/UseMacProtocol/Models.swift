@@ -2,8 +2,8 @@ import Foundation
 import Darwin
 
 public enum UseMacDefaults {
-    public static let version = "1.3.0"
-    public static let buildNumber = "79"
+    public static let version = "1.4.0"
+    public static let buildNumber = "80"
     /// Version of the agent-facing protocol (socket methods and fields, error codes, CLI exit codes, MCP tool
     /// names). Bump it only for a breaking change; additive changes keep it. See docs/COMPATIBILITY.md.
     public static let protocolVersion = 1

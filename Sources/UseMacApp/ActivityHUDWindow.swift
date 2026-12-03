@@ -1,20 +1,20 @@
 import AppKit
 import Combine
+import UseMacEngine
 import UseMacProtocol
 import SwiftUI
 
 public final class ActivityHUDPanel: NSPanel {
-    public var isProgrammaticSnap: Bool = false
-    public var onUserDragEnded: ((CGPoint) -> Void)?
-    public var onPreviewDoubleClicked: (() -> Void)?
+    /// How far the mouse has to move with the button down before the press becomes a drag.
+    private static let dragThreshold: CGFloat = 3
 
-    private var didDragDuringMouseDown: Bool = false
-    private var mouseDownScreenLoc: CGPoint = .zero
-    private var mouseDownClickCount: Int = 0
-    private var pendingClickCheck: Bool = false
-    private var lastCleanClickUptime: TimeInterval = 0
-    private var lastCleanClickLoc: CGPoint = .zero
-    private var moveSamples: [(origin: CGPoint, time: TimeInterval)] = []
+    public var onUserDragEnded: (() -> Void)?
+    /// True while the mouse is down on the preview, so a resize does not yank it back mid-drag.
+    public private(set) var isUserDragging: Bool = false
+
+    private var mouseDownLocation: CGPoint = .zero
+    private var mouseDownOrigin: CGPoint = .zero
+    private var isMovingWindow = false
 
     public init(contentRect: NSRect) {
         super.init(
@@ -31,109 +31,62 @@ public final class ActivityHUDPanel: NSPanel {
         backgroundColor = .clear
         // ActivityHUDView draws its own soft shadow into a transparent margin (hudShadowInset).
         hasShadow = false
-        isMovableByWindowBackground = true
+        // The panel moves itself (see sendEvent): a window-server drag only starts on bare background, so the preview's
+        // buttons and tab cards could not be grabbed, and it ends without telling the app where the preview went.
+        isMovableByWindowBackground = false
         hidesOnDeactivate = false
-
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleWindowDidMove(_:)),
-            name: NSWindow.didMoveNotification,
-            object: self
-        )
-    }
-
-    deinit {
-        NotificationCenter.default.removeObserver(self)
     }
 
     public override var canBecomeKey: Bool { false }
     public override var canBecomeMain: Bool { false }
 
+    /// A press anywhere on the preview can drag it. Until the mouse moves past `dragThreshold` the press goes to the
+    /// view under it as usual (buttons, tab cards); once it does, the panel follows the mouse and the press is
+    /// released away from the view, so the button under it does not fire.
     public override func sendEvent(_ event: NSEvent) {
-        if event.type == .leftMouseDown {
-            isProgrammaticSnap = false
-            didDragDuringMouseDown = false
-            mouseDownScreenLoc = NSEvent.mouseLocation
-            mouseDownClickCount = event.clickCount
-            pendingClickCheck = true
-            moveSamples.removeAll(keepingCapacity: true)
-            moveSamples.append((origin: frame.origin, time: ProcessInfo.processInfo.systemUptime))
-
+        switch event.type {
+        case .leftMouseDown:
+            mouseDownLocation = NSEvent.mouseLocation
+            mouseDownOrigin = frame.origin
+            isMovingWindow = false
+            isUserDragging = true
             super.sendEvent(event)
-
-            if didDragDuringMouseDown {
-                pendingClickCheck = false
-                lastCleanClickUptime = 0
-                let velocity = computeReleaseVelocity()
-                onUserDragEnded?(velocity)
-            } else if (NSEvent.pressedMouseButtons & 1) == 0, pendingClickCheck {
-                pendingClickCheck = false
-                handlePotentialCleanClick(at: NSEvent.mouseLocation)
-            }
-            return
-        }
-
-        if event.type == .leftMouseUp {
-            super.sendEvent(event)
-            if pendingClickCheck {
-                pendingClickCheck = false
-                if !didDragDuringMouseDown {
-                    handlePotentialCleanClick(at: NSEvent.mouseLocation)
+        case .leftMouseDragged where isUserDragging:
+            let location = NSEvent.mouseLocation
+            let dx = location.x - mouseDownLocation.x
+            let dy = location.y - mouseDownLocation.y
+            if !isMovingWindow {
+                guard hypot(dx, dy) >= Self.dragThreshold else {
+                    super.sendEvent(event)
+                    return
                 }
+                isMovingWindow = true
             }
-            return
+            setFrameOrigin(CGPoint(x: mouseDownOrigin.x + dx, y: mouseDownOrigin.y + dy))
+        case .leftMouseUp where isUserDragging:
+            isUserDragging = false
+            guard isMovingWindow else {
+                super.sendEvent(event)
+                return
+            }
+            isMovingWindow = false
+            if let release = NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: CGPoint(x: -10_000, y: -10_000),
+                modifierFlags: event.modifierFlags,
+                timestamp: event.timestamp,
+                windowNumber: event.windowNumber,
+                context: nil,
+                eventNumber: event.eventNumber,
+                clickCount: event.clickCount,
+                pressure: 0
+            ) {
+                super.sendEvent(release)
+            }
+            onUserDragEnded?()
+        default:
+            super.sendEvent(event)
         }
-
-        super.sendEvent(event)
-    }
-
-    private func handlePotentialCleanClick(at loc: CGPoint) {
-        guard hypot(loc.x - mouseDownScreenLoc.x, loc.y - mouseDownScreenLoc.y) < 4.5 else {
-            lastCleanClickUptime = 0
-            return
-        }
-        let now = ProcessInfo.processInfo.systemUptime
-        let withinInterval = (now - lastCleanClickUptime) <= max(0.35, NSEvent.doubleClickInterval)
-        let withinRadius = hypot(loc.x - lastCleanClickLoc.x, loc.y - lastCleanClickLoc.y) < 10.0
-        if mouseDownClickCount >= 2 || (withinInterval && withinRadius) {
-            lastCleanClickUptime = 0
-            onPreviewDoubleClicked?()
-        } else {
-            lastCleanClickUptime = now
-            lastCleanClickLoc = loc
-        }
-    }
-
-    @objc private func handleWindowDidMove(_ notification: Notification) {
-        guard !isProgrammaticSnap else { return }
-        didDragDuringMouseDown = true
-
-        let now = ProcessInfo.processInfo.systemUptime
-        moveSamples.append((origin: frame.origin, time: now))
-        moveSamples = Array(
-            moveSamples
-                .filter { now - $0.time <= 0.18 }
-                .suffix(6)
-        )
-    }
-
-    private func computeReleaseVelocity() -> CGPoint {
-        let now = ProcessInfo.processInfo.systemUptime
-        let recent = moveSamples.filter { now - $0.time <= 0.18 }
-        guard recent.count >= 2, let first = recent.first, let last = recent.last else {
-            return .zero
-        }
-        let dt = last.time - first.time
-        guard dt > 0.005 else {
-            return .zero
-        }
-        let rawVX = (last.origin.x - first.origin.x) / dt
-        let rawVY = (last.origin.y - first.origin.y) / dt
-        let maxSpeed: CGFloat = 3600
-        return CGPoint(
-            x: min(max(rawVX, -maxSpeed), maxSpeed),
-            y: min(max(rawVY, -maxSpeed), maxSpeed)
-        )
     }
 }
 
@@ -165,12 +118,7 @@ public final class ActivityHUDController {
         let initialSize = Self.targetSize(for: appState, on: initialScreen)
         let initialRect: NSRect
         if let initialScreen {
-            initialRect = Self.frame(
-                for: appState.hudCorner,
-                size: initialSize,
-                on: initialScreen,
-                margin: Self.edgeMargin
-            )
+            initialRect = Self.frame(for: appState, size: initialSize, on: initialScreen)
         } else {
             initialRect = NSRect(origin: .zero, size: initialSize)
                 .insetBy(dx: -hudShadowInset, dy: -hudShadowInset)
@@ -184,18 +132,8 @@ public final class ActivityHUDController {
         self.hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         self.panel.contentView = hostingView
 
-        self.panel.onUserDragEnded = { [weak self] velocity in
-            self?.handleUserDragEnded(velocity: velocity)
-        }
-        self.panel.onPreviewDoubleClicked = { [weak appState] in
-            guard let appState else { return }
-            if ProcessInfo.processInfo.systemUptime - appState.lastControlTapUptime > 0.25 {
-                if let handoff = appState.activeHumanHandoff {
-                    appState.focusVerifiedHandoffTarget(handoff.target)
-                } else {
-                    appState.activateFrontHUDTarget(dismissAfter: true)
-                }
-            }
+        self.panel.onUserDragEnded = { [weak self] in
+            self?.handleUserDragEnded()
         }
 
         appState.onShowHUD = { [weak self] in
@@ -260,12 +198,7 @@ public final class ActivityHUDController {
         let wasVisible = panel.isVisible
         if !wasVisible {
             if let screen = currentScreen() {
-                let targetFrame = Self.frame(
-                    for: appState.hudCorner,
-                    size: Self.targetSize(for: appState, on: screen),
-                    on: screen,
-                    margin: Self.edgeMargin
-                )
+                let targetFrame = Self.frame(for: appState, size: Self.targetSize(for: appState, on: screen), on: screen)
                 setPanelFrame(targetFrame, animated: false)
             }
             panel.alphaValue = 0.0
@@ -313,50 +246,30 @@ public final class ActivityHUDController {
         }
     }
 
+    /// Moves the preview to its saved place (`corner` plus the saved offset) at its current size.
     public func snap(to corner: HUDCorner, animated: Bool = true) {
-        guard let screen = currentScreen() else { return }
-        let targetFrame = Self.frame(
-            for: corner,
-            size: Self.targetSize(for: appState, on: screen),
-            on: screen,
-            margin: Self.edgeMargin
-        )
+        // Never pull the preview out from under the user's mouse.
+        guard !panel.isUserDragging, let screen = currentScreen() else { return }
+        let targetFrame = Self.frame(for: appState, size: Self.targetSize(for: appState, on: screen), on: screen)
         setPanelFrame(targetFrame, animated: animated)
     }
 
     // MARK: - Drag & Geometry
 
-    private func handleUserDragEnded(velocity: CGPoint) {
-        let projectedCenter = CGPoint(
-            x: panel.frame.midX + velocity.x * 0.14,
-            y: panel.frame.midY + velocity.y * 0.14
-        )
-        let currentCenter = CGPoint(x: panel.frame.midX, y: panel.frame.midY)
-        let screen = NSScreen.screens.first(where: { $0.frame.contains(projectedCenter) })
-            ?? NSScreen.screens.first(where: { $0.frame.contains(currentCenter) })
+    /// The preview stays where it was dropped, moved back on screen if part of it went off. A drop near a corner snaps to it.
+    private func handleUserDragEnded() {
+        let hud = panelFrame
+        let center = CGPoint(x: hud.midX, y: hud.midY)
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) })
+            ?? NSScreen.screens.first(where: { $0.frame.intersects(hud) })
             ?? NSScreen.main
-            ?? NSScreen.screens.first
-        guard let screen else { return }
-
-        let size = Self.targetSize(for: appState, on: screen)
-        var bestCorner = appState.hudCorner
-        var bestDistSq = CGFloat.greatestFiniteMagnitude
-        var bestFrame = Self.frame(for: bestCorner, size: size, on: screen, margin: Self.edgeMargin)
-
-        for corner in HUDCorner.allCases {
-            let candidate = Self.frame(for: corner, size: size, on: screen, margin: Self.edgeMargin)
-            let dx = projectedCenter.x - candidate.midX
-            let dy = projectedCenter.y - candidate.midY
-            let distSq = dx * dx + dy * dy
-            if distSq < bestDistSq {
-                bestDistSq = distSq
-                bestCorner = corner
-                bestFrame = candidate
-            }
-        }
-
-        appState.setHUDCorner(bestCorner, snapWindow: false)
-        setPanelFrame(bestFrame, animated: true)
+            ?? NSScreen.screens.first else { return }
+        let area = Self.placementArea(on: screen)
+        let anchor = HUDPlacement.anchor(for: hud, in: area)
+        appState.setHUDCorner(anchor.corner, offset: anchor.offset, snapWindow: false)
+        let target = HUDPlacement.frame(corner: anchor.corner, offset: anchor.offset, size: hud.size, in: area)
+            .insetBy(dx: -hudShadowInset, dy: -hudShadowInset)
+        setPanelFrame(target, animated: true)
     }
 
     private func setPanelFrame(_ targetFrame: NSRect, animated: Bool) {
@@ -367,20 +280,14 @@ public final class ActivityHUDController {
             && abs(current.height - targetFrame.height) < 0.5
         guard !unchanged else { return }
 
-        panel.isProgrammaticSnap = true
         if animated {
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.22
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panel.animator().setFrame(targetFrame, display: true)
-            }, completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.panel.isProgrammaticSnap = false
-                }
             })
         } else {
             panel.setFrame(targetFrame, display: true)
-            panel.isProgrammaticSnap = false
         }
     }
 
@@ -411,34 +318,15 @@ public final class ActivityHUDController {
         return panel.screen ?? NSScreen.main ?? NSScreen.screens.first
     }
 
-    /// The panel's frame for a HUD of `size` in `corner`: the HUD sits `margin` from the screen's edges, and the panel
-    /// reaches `hudShadowInset` past it on every side for the shadow.
-    private static func frame(
-        for corner: HUDCorner,
-        size: NSSize,
-        on screen: NSScreen,
-        margin: CGFloat
-    ) -> NSRect {
-        let visible = screen.visibleFrame
-        let x: CGFloat
-        let y: CGFloat
+    /// The screen area the preview stays inside: the visible frame, `edgeMargin` in from every edge.
+    private static func placementArea(on screen: NSScreen) -> NSRect {
+        screen.visibleFrame.insetBy(dx: edgeMargin, dy: edgeMargin)
+    }
 
-        switch corner {
-        case .topLeading:
-            x = visible.minX + margin
-            y = visible.maxY - margin - size.height
-        case .topTrailing:
-            x = visible.maxX - margin - size.width
-            y = visible.maxY - margin - size.height
-        case .bottomLeading:
-            x = visible.minX + margin
-            y = visible.minY + margin
-        case .bottomTrailing:
-            x = visible.maxX - margin - size.width
-            y = visible.minY + margin
-        }
-
-        return NSRect(x: x, y: y, width: size.width, height: size.height)
+    /// The panel's frame for a HUD of `size` at the saved place: the saved corner plus the saved offset, kept on
+    /// screen. The panel reaches `hudShadowInset` past the HUD on every side for the shadow.
+    private static func frame(for appState: AppState, size: NSSize, on screen: NSScreen) -> NSRect {
+        HUDPlacement.frame(corner: appState.hudCorner, offset: appState.hudOffset, size: size, in: placementArea(on: screen))
             .insetBy(dx: -hudShadowInset, dy: -hudShadowInset)
     }
 }
