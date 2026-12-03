@@ -574,6 +574,12 @@ extension MCPStdioServer {
                 tel.activeClients
             )
         )
+        if let problem = status.chromeBridge?.problemSummary {
+            lines.append("Chrome Bridge: NOT LISTENING. \(problem)")
+        }
+        for note in status.chromeBridge?.legacyProblemSummaries ?? [] {
+            lines.append("Chrome Bridge (legacy port): \(note)")
+        }
         if !status.browserProfiles.isEmpty {
             lines.append(formatBrowserProfiles(status.browserProfiles))
         }
@@ -596,7 +602,10 @@ extension MCPStdioServer {
                 : ""
             let sourcePart = profile.extensionSource.map { ", source=\($0)" } ?? ""
             let browserPart = profile.browserName.map { ", browser=\($0)" } ?? ""
-            lines.append("  - \(profile.profileName)\(emailPart) [v\(profile.extensionVersion), tabs=\(profile.tabCount)\(streamPart)\(outdatedPart)\(sourcePart)\(browserPart)]")
+            let legacyPart = profile.bridgePort == UseMacDefaults.legacyExtensionPort
+                ? ", legacy port \(UseMacDefaults.legacyExtensionPort)"
+                : ""
+            lines.append("  - \(profile.profileName)\(emailPart) [v\(profile.extensionVersion), tabs=\(profile.tabCount)\(streamPart)\(outdatedPart)\(sourcePart)\(browserPart)\(legacyPart)]")
             if let note = profile.extensionNote {
                 lines.append("    \(note) Tell the user; reloading the extension stops every agent's browser work.")
             }

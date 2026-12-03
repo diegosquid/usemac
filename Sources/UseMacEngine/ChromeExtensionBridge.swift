@@ -115,7 +115,14 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     let encoder = JSONEncoder()
     let decoder = JSONDecoder()
 
-    private var listener: NWListener?
+    /// One listener per port: the extension's port first, then the legacy ports older extensions dial.
+    /// Their fields are guarded by `lock`.
+    let listenerSlots: [ListenerSlot]
+    /// `start()` was called and `stop()` was not: a listener that fails is retried until one binds.
+    var wantsListening = false
+    var _listenerRetryInterval: TimeInterval = ChromeExtensionBridge.defaultListenerRetryInterval
+    var _onListenerStateChanged: (@Sendable () -> Void)?
+    var _portHolderLookup: @Sendable (UInt16) -> String? = { PortHolderLookup.describe(port: $0) }
     private var activeKey: BridgeKey?
     var sessions: [String: ExtensionSession] = [:]
     var sessionOrder: [String] = []
@@ -298,12 +305,19 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         }
     }
 
+    /// `legacyPorts`: extra ports to listen on for extensions that dial an older port (the app passes 49222).
+    /// They are ignored when `port` is 0 (any free port, in tests).
     public init(
         port: UInt16 = UseMacDefaults.defaultExtensionPort,
+        legacyPorts: [UInt16] = [],
         pairingStore: BridgePairingStore = BridgePairingStore(),
         bundledExtension: BundledChromeExtension? = BundledChromeExtension.locate()
     ) {
         self.configuredPort = port
+        var seen: Set<UInt16> = [port]
+        let legacy = port == 0 ? [] : legacyPorts.filter { $0 != 0 && seen.insert($0).inserted }
+        self.listenerSlots = [ListenerSlot(port: port, isLegacy: false)]
+            + legacy.map { ListenerSlot(port: $0, isLegacy: true) }
         self.pairingStore = pairingStore
         self.bundledExtension = bundledExtension
     }
@@ -394,18 +408,101 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         return pendingPairingProfilesLocked()
     }
 
+    /// Starts listening on 127.0.0.1:`configuredPort` and on each legacy port. When a port cannot be bound (another
+    /// process holds it, see docs/BRIDGE-PROTOCOL.md), the failure shows in `listenerStatus()` and the bridge retries
+    /// that port every `listenerRetryInterval` until `stop()`.
     public func start() {
         lock.lock()
-        if listener != nil {
+        wantsListening = true
+        lock.unlock()
+        for slot in listenerSlots {
+            startListener(slot)
+        }
+    }
+
+    func startListener(_ slot: ListenerSlot) {
+        lock.lock()
+        slot.retry?.cancel()
+        slot.retry = nil
+        if slot.listener != nil || !wantsListening {
             lock.unlock()
             return
         }
         lock.unlock()
 
-        guard let loadedKey = try? pairingStore.loadOrCreateKey() else {
+        let loadedKey: BridgeKey
+        let newListener: NWListener
+        do {
+            loadedKey = try pairingStore.loadOrCreateKey()
+            newListener = try NWListener(using: makeListenerParameters(port: slot.port))
+        } catch {
+            listenerDidFail(slot, listener: nil, error: error)
             return
         }
 
+        lock.lock()
+        if slot.listener != nil || !wantsListening {
+            lock.unlock()
+            newListener.cancel()
+            return
+        }
+        self.activeKey = loadedKey
+        slot.listener = newListener
+        slot.ready = false
+        if !slot.isLegacy {
+            self._listeningPort = configuredPort
+        }
+        lock.unlock()
+
+        newListener.stateUpdateHandler = { [weak self, weak newListener] state in
+            guard let self, let newListener else { return }
+            switch state {
+            case .ready:
+                let assigned = newListener.port?.rawValue ?? slot.port
+                self.lock.lock()
+                guard slot.listener === newListener else {
+                    self.lock.unlock()
+                    return
+                }
+                if !slot.isLegacy {
+                    self._listeningPort = assigned
+                }
+                slot.ready = true
+                let recovered = slot.failure
+                slot.failure = nil
+                let handler = self._onListenerStateChanged
+                self.lock.unlock()
+                if let recovered {
+                    Self.log.notice("Chrome bridge listening on 127.0.0.1:\(assigned, privacy: .public) after \(recovered.attempts, privacy: .public) failed attempt(s)")
+                }
+                handler?()
+            case .failed(let error), .waiting(let error):
+                // A listener that cannot bind does not recover by itself: drop it and bind a new one later.
+                newListener.cancel()
+                self.listenerDidFail(slot, listener: newListener, error: error)
+            case .cancelled:
+                self.lock.lock()
+                if slot.listener === newListener {
+                    slot.listener = nil
+                    slot.ready = false
+                    if !slot.isLegacy {
+                        self._listeningPort = 0
+                    }
+                }
+                self.lock.unlock()
+            default:
+                break
+            }
+        }
+
+        newListener.newConnectionHandler = { [weak self, weak newListener] connection in
+            self?.acceptConnection(connection, bridgePort: newListener?.port?.rawValue ?? slot.port)
+        }
+
+        newListener.start(queue: queue)
+    }
+
+    private func makeListenerParameters(port: UInt16) -> NWParameters {
         let originLog = self.originLog
         let wsOptions = NWProtocolWebSocket.Options()
         wsOptions.autoReplyPing = true
@@ -433,66 +530,34 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         parameters.allowLocalEndpointReuse = true
         parameters.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
 
-        let nwPort: NWEndpoint.Port = configuredPort == 0
+        let nwPort: NWEndpoint.Port = port == 0
             ? .any
-            : (NWEndpoint.Port(rawValue: configuredPort) ?? .any)
+            : (NWEndpoint.Port(rawValue: port) ?? .any)
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: NWEndpoint.Host("127.0.0.1"),
             port: nwPort
         )
-
-        let newListener: NWListener
-        do {
-            newListener = try NWListener(using: parameters)
-        } catch {
-            return
-        }
-
-        lock.lock()
-        if listener != nil {
-            lock.unlock()
-            newListener.cancel()
-            return
-        }
-        self.activeKey = loadedKey
-        self.listener = newListener
-        self._listeningPort = configuredPort
-        lock.unlock()
-
-        newListener.stateUpdateHandler = { [weak self, weak newListener] state in
-            guard let self, let newListener else { return }
-            switch state {
-            case .ready:
-                let assigned = newListener.port?.rawValue ?? self.configuredPort
-                self.lock.lock()
-                if self.listener === newListener {
-                    self._listeningPort = assigned
-                }
-                self.lock.unlock()
-            case .failed, .cancelled:
-                self.lock.lock()
-                if self.listener === newListener {
-                    self.listener = nil
-                    self._listeningPort = 0
-                }
-                self.lock.unlock()
-            default:
-                break
-            }
-        }
-
-        newListener.newConnectionHandler = { [weak self] connection in
-            self?.acceptConnection(connection)
-        }
-
-        newListener.start(queue: queue)
+        return parameters
     }
 
     public func stop() {
         lock.lock()
-        let activeListener = listener
-        listener = nil
+        var activeListeners: [NWListener] = []
+        var hadListenerFailure = false
+        for slot in listenerSlots {
+            if let active = slot.listener {
+                activeListeners.append(active)
+            }
+            slot.listener = nil
+            slot.ready = false
+            slot.retry?.cancel()
+            slot.retry = nil
+            hadListenerFailure = hadListenerFailure || slot.failure != nil
+            slot.failure = nil
+        }
         _listeningPort = 0
+        wantsListening = false
+        let listenerStateHandler = hadListenerFailure ? _onListenerStateChanged : nil
 
         let hadPendingPairing = !pendingPairingProfilesLocked().isEmpty
         let activeSessions = Array(sessions.values)
@@ -511,7 +576,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         lock.unlock()
 
         previewHandler?()
-        activeListener?.cancel()
+        activeListeners.forEach { $0.cancel() }
+        listenerStateHandler?()
         for session in activeSessions {
             session.cancelChallengeTimeout()
             session.connection.cancel()

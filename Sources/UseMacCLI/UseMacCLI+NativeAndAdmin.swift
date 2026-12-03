@@ -68,9 +68,14 @@ extension UseMacCLI {
             let title = front.windowTitle.map { " — \($0)" } ?? ""
             print("Frontmost app: \(front.name) (pid \(front.pid))\(title)")
         }
-        if !s.browserProfiles.isEmpty {
+        if let problem = s.chromeBridge?.problemSummary {
+            print("Chrome Bridge: NOT LISTENING. \(problem)")
+        } else if !s.browserProfiles.isEmpty {
             let names = s.browserProfiles.map(\.profileName).joined(separator: ", ")
             print("Chrome Bridge: \(s.browserProfiles.count) connected profile(s) (\(names))")
+        }
+        for note in s.chromeBridge?.legacyProblemSummaries ?? [] {
+            print("Chrome Bridge (legacy port): \(note)")
         }
         print(String(
             format: "Telemetry: reqs=%d | actions=%d | hot-cache=%d | clients=%d | avg-observe=%.2f ms | rtt=%.2f ms",

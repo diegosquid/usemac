@@ -212,6 +212,8 @@ In Chrome, `browser_open` and `browser_act` intercept JavaScript dialogs (`alert
 | `RESTRICTED_PAGE` | Chrome extension cannot script this page (`chrome://`, Web Store). | Switch to hybrid native Chrome flow above. |
 | `CAPTURE_TOO_SMALL` | Captured window is too small to trust (helper strip/hidden). | Do not rely on image; observe or target the main window. |
 | `EXTENSION_NOT_CONNECTED` | No paired Chrome extension connected (or `profile` mismatch). | Check `browser_status` or ask user to open Chrome. |
+| `PORT_IN_USE` | `status` → `chromeBridge.errorCode`, not a call error: another process holds bridge port 127.0.0.1:23222, so Chrome can't connect (`portHolder` names it). In `legacyPorts` (49222): only pre-1.4.0 extensions are cut off. | Tell user which process to quit; UseMac retries every 5 s. |
+| `LISTEN_FAILED` | Same field: bridge couldn't listen for another reason (`errorDetail`). | Tell user; restarting UseMac usually clears it. |
 | `EXTENSION_NOT_PAIRED` | Extension connected but unpaired. | Ask user to copy `umk_…` key from **Settings → Chrome Extension** into popup. |
 | `EXTENSION_TIMEOUT` | Extension timed out; running batch cancelled. | Call `browser_status` or `browser_observe` before retrying. |
 | `EXTENSION_RELOAD_UNSUPPORTED` | Extension predates remote reload. | Ask user to reload once in `chrome://extensions`. |

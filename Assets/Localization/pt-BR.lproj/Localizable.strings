@@ -249,6 +249,17 @@
 "Copy Path" = "Copiar Caminho";
 "Waiting for the pairing key" = "Aguardando a chave de pareamento";
 "Not paired" = "Não pareado";
+"Chrome can't connect" = "O Chrome não consegue se conectar";
+"Port %@ is in use by %@. Quit it to let Chrome connect; UseMac keeps retrying." = "A porta %@ está em uso por %@. Encerre esse processo para o Chrome se conectar; o UseMac continua tentando.";
+"Port %@ is in use by another app. Quit it to let Chrome connect; UseMac keeps retrying." = "A porta %@ está em uso por outro app. Encerre esse app para o Chrome se conectar; o UseMac continua tentando.";
+"UseMac couldn't listen on port %@ (%@). It keeps retrying." = "O UseMac não conseguiu escutar na porta %@ (%@). Ele continua tentando.";
+"Port in use" = "Porta em uso";
+"Not listening" = "Sem escuta";
+"Older extensions can't connect" = "Extensões antigas não conseguem se conectar";
+"Extensions before 1.4.0 only use port %@, and %@ holds it. Reload or update the extension in Chrome." = "Extensões anteriores à 1.4.0 só usam a porta %@, e %@ está com ela. Recarregue ou atualize a extensão no Chrome.";
+"Extensions before 1.4.0 only use port %@, and another app holds it. Reload or update the extension in Chrome." = "Extensões anteriores à 1.4.0 só usam a porta %@, e outro app está com ela. Recarregue ou atualize a extensão no Chrome.";
+"Extensions before 1.4.0 only use port %@, and UseMac couldn't listen on it (%@). Reload or update the extension in Chrome." = "Extensões anteriores à 1.4.0 só usam a porta %@, e o UseMac não conseguiu escutar nela (%@). Recarregue ou atualize a extensão no Chrome.";
+"Port %@ blocked" = "Porta %@ bloqueada";
 "On-Device Vision" = "Visão no Dispositivo";
 "Built into macOS on Apple Neural Engine. Instant text recognition and local verification with zero setup or downloads." = "Integrado ao macOS no Apple Neural Engine. Reconhecimento de texto instantâneo e verificação local, sem configuração nem downloads.";
 "Ready" = "Pronto";

@@ -1,7 +1,22 @@
 // Shared worker state, tab sessions, command queues, and cancellation.
 
-const WS_URL = "ws://127.0.0.1:49222/usemac-bridge";
-const BRIDGE_ENDPOINT = "127.0.0.1:49222";
+// The UseMac app listens on 23222. Apps before 1.4.0 listen only on 49222, the legacy port, which sits in macOS's
+// ephemeral range where other apps can be given it. The extension dials 23222 first and falls back to 49222
+// (docs/BRIDGE-PROTOCOL.md, Transport).
+const BRIDGE_HOST = "127.0.0.1";
+const BRIDGE_PORTS = Object.freeze([23222, 49222]);
+const BRIDGE_PATH = "/usemac-bridge";
+// A server on a bridge port that accepts the WebSocket but answers `hello` with neither `challenge` nor
+// `pairing_required` within this time is not UseMac: the extension closes it and tries the next port.
+const HANDSHAKE_TIMEOUT_MS = 5000;
+
+function bridgeEndpoint(port) {
+  return `${BRIDGE_HOST}:${port}`;
+}
+
+function bridgeURL(port) {
+  return `ws://${bridgeEndpoint(port)}${BRIDGE_PATH}`;
+}
 const PROTOCOL_VERSION = 2;
 // Reported to the UseMac app in the hello message; read from the manifest so it never goes stale.
 const EXTENSION_VERSION = (() => {
@@ -60,6 +75,9 @@ const state = {
   nextReconnectAllowedAt: 0,
   reconnectAttempts: 0,
   reconnectTimer: null,
+  portIndex: 0, // index in BRIDGE_PORTS of the port the next connect dials
+  connectedPort: null, // the port of the open socket, for the popup
+  handshakeTimeoutMs: HANDSHAKE_TIMEOUT_MS, // tests shorten it
   pingTimer: null,
   lastPongAt: 0,
   profileName: "Chrome",

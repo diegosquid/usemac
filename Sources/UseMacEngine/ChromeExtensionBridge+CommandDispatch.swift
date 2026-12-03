@@ -91,6 +91,7 @@ extension ChromeExtensionBridge {
                 let readyCount = readySessionsLocked().count
                 let hasPairingRequired = sessions.values.contains { $0.isPairingRequired }
                 let port = _listeningPort == 0 ? configuredPort : _listeningPort
+                let listenerFailing = primaryListenerFailingLocked
                 lock.unlock()
 
                 if readyCount == 0 && hasPairingRequired {
@@ -105,7 +106,9 @@ extension ChromeExtensionBridge {
                 }
 
                 let msg: String
-                if readyCount == 0 {
+                if readyCount == 0, listenerFailing, let problem = listenerStatus().problemSummary {
+                    msg = problem
+                } else if readyCount == 0 {
                     msg = "No Chrome extension connected on 127.0.0.1:\(port). Install/load UseMac Browser Bridge in Chrome."
                 } else {
                     msg = "No Chrome extension profile matched '\(profileQuery ?? "")'"

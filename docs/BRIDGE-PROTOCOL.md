@@ -6,7 +6,33 @@ Contract between the Chrome extension (`Extension/`) and the daemon bridge
 ## Transport
 
 - WebSocket, text frames, one JSON object per frame.
-- The extension is the client and connects to `ws://127.0.0.1:49222/usemac-bridge`.
+- The extension is the client and connects to `ws://127.0.0.1:23222/usemac-bridge`. If nothing answers there, it
+  connects to the legacy port at once: `ws://127.0.0.1:49222/usemac-bridge`.
+  - "Nothing answers" means the connection is refused or closes, or the server sends neither `challenge` nor
+    `pairing_required` within 5 s of the extension's `hello`.
+  - It waits (backoff 1.5 s × 1.4ⁿ, at most 30 s) only after both ports failed.
+  - A failed `serverProof` or an `auth_failed` on one port still lets it try the other. The 30 s key-mismatch
+    pause starts only once every port has been tried.
+  - Each new cycle, and each cycle after a session with UseMac ends, starts at 23222.
+- Since 1.4.0 the daemon listens on both ports:
+  - 23222 for current extensions;
+  - 49222 for extensions before 1.4.0, which dial nothing else.
+  Each profile in `browser_status` reports the port it connected on (`bridgePort`). The 49222 listener will be
+  removed once no profile uses it.
+- Why 23222: it is unassigned at IANA, and below every range where ports are handed out at random:
+  - macOS's ephemeral range, 49152–65535;
+  - Linux's, 32768–60999, from which Docker Desktop and OrbStack publish container ports on the Mac;
+  - Kubernetes NodePorts, 30000–32767.
+  49222 sits in macOS's ephemeral range, so while UseMac was not running a `cloudflared` tunnel was given it, on
+  2026-12-03.
+- When the daemon cannot bind a port, it keeps running and tries that port again every 5 seconds until it is free.
+  It reports the failure, with the process holding the port when `lsof` can find it, in:
+  - the status's `chromeBridge` field;
+  - `usemac status` and `usemac browser status`;
+  - the app's Chrome Extension settings.
+  How it is reported depends on the port:
+  - 23222 taken: `PORT_IN_USE`, an error. The `EXTENSION_NOT_CONNECTED` message says it too.
+  - 49222 taken: a note in `chromeBridge.legacyPorts`, because only older extensions are cut off.
 - The daemon binds `127.0.0.1` only and accepts the WebSocket upgrade only when the `Origin` header starts with
   `chrome-extension://`. Authentication below, not the port, is what proves each side to the other.
 - Builds that know the Chrome Web Store ID (Info.plist `UseMacChromeExtensionID`, or `USEMAC_CHROME_EXTENSION_ID`)
