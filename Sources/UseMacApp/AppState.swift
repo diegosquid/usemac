@@ -110,6 +110,7 @@ public struct OverlayTargetWindow: Equatable {
 public final class AppState: ObservableObject {
     enum DefaultsKeys {
         static let hudCorner = "usemac.hud.corner"
+        static let hudOffset = "usemac.hud.offset"
         static let hudCollapsed = "usemac.hud.collapsed"
         static let autoShowHUDOnActivity = "usemac.hud.autoShowOnActivity"
         static let hudStreamMode = "usemac.hud.streamMode"
@@ -200,6 +201,8 @@ public final class AppState: ObservableObject {
     @Published public var activeTargetApp: AppDescriptor?
     @Published public var streamStatus: LiveStreamStatus = .idle
     @Published public var hudCorner: HUDCorner
+    /// How far the preview sits inward from `hudCorner`, where the user dropped it.
+    @Published public var hudOffset: CGSize
     @Published public var hudStreamMode: HUDStreamMode
     @Published public var isHUDCollapsed: Bool
     @Published public var isHUDLarge: Bool
@@ -343,6 +346,8 @@ public final class AppState: ObservableObject {
         self.isOnboardingDismissed = savedOnboardingDismissed
         self.visionStatus = engineService.localVision.currentStatus()
         self.hudCorner = savedCorner
+        let savedOffset = (defaults.array(forKey: DefaultsKeys.hudOffset) as? [Double]) ?? []
+        self.hudOffset = savedOffset.count == 2 ? CGSize(width: max(0, savedOffset[0]), height: max(0, savedOffset[1])) : .zero
         self.hudStreamMode = savedStreamMode
         self.isHUDCollapsed = false
         self.isHUDLarge = savedLarge

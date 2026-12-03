@@ -271,8 +271,11 @@ private struct CollapsedMicroPill: View {
                 appState.markControlTap()
                 appState.toggleHUDCollapsed()
             }
-            PreviewControl(systemName: "xmark", help: String(localized: "Hide HUD (⌥Space)")) {
-                appState.dismissAllHUDCards()
+            if appState.canActivateFrontHUDTarget {
+                PreviewControl(systemName: "arrow.up.forward.app", help: appState.frontHUDTargetHelp) {
+                    appState.markControlTap()
+                    appState.activateFrontHUDTarget(dismissAfter: false)
+                }
             }
         }
         .padding(.leading, 10)
@@ -446,8 +449,11 @@ private struct LivePreviewPanel: View {
             appState.markControlTap()
             appState.toggleHUDCollapsed()
         }
-        PreviewControl(systemName: "xmark", help: String(localized: "Close Preview (⌥Space)")) {
-            appState.dismissAllHUDCards()
+        if appState.canActivateFrontHUDTarget {
+            PreviewControl(systemName: "arrow.up.forward.app", help: appState.frontHUDTargetHelp) {
+                appState.markControlTap()
+                appState.activateFrontHUDTarget(dismissAfter: false)
+            }
         }
     }
 
