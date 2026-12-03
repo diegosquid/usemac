@@ -990,15 +990,23 @@ button:focus-visible,
   bottom: 72px;
   width: 310px;
   max-width: calc(100% - 40px);
-  border-radius: 16px;
+  border-radius: 14px;
   padding: 1px;
-  background: rgba(255, 255, 255, 0.38);
+  background: rgba(255, 255, 255, 0.22);
   box-shadow:
-    0 24px 58px rgba(4, 10, 28, 0.56),
-    0 3px 10px rgba(0, 0, 0, 0.3);
+    0 18px 44px rgba(4, 10, 28, 0.5),
+    0 2px 8px rgba(0, 0, 0, 0.26);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
   opacity: 1;
   transform: translateY(0) scale(1);
   transition: opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1), transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), background 0.3s ease;
+}
+
+.usemac-hud.is-dragging {
+  cursor: grabbing;
 }
 
 .usemac-hud.is-hidden {
@@ -1007,30 +1015,25 @@ button:focus-visible,
   pointer-events: none;
 }
 
-.usemac-hud.is-paused {
-  background: rgba(239, 68, 68, 0.55);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.52), 0 0 22px rgba(239, 68, 68, 0.18);
-}
-
 .hud-surface {
   position: relative;
-  border-radius: 15px;
+  border-radius: 13px;
   overflow: hidden;
   isolation: isolate;
-  clip-path: inset(0 round 15px);
+  clip-path: inset(0 round 13px);
   background: #ffffff;
-  height: 198px;
+  height: 193px;
   color: #0f172a;
 }
 
-/* True 640x412 Chrome + Web App scaled smoothly down into 308x198! */
+/* The tab's page alone (no browser frame), 480x300 scaled into the 308x193 card */
 .hud-viewport-scale {
   position: absolute;
   top: 0;
   left: 0;
-  width: 640px;
-  height: 412px;
-  transform: scale(0.48125);
+  width: 480px;
+  height: 300px;
+  transform: scale(0.6417);
   transform-origin: top left;
   display: flex;
   flex-direction: column;
@@ -1043,121 +1046,6 @@ button:focus-visible,
 }
 
 /* Miniature Real Chrome Tab Strip + Blue 'UseMac' Tab Group */
-.mini-chrome-tabs {
-  height: 30px;
-  padding: 5px 10px 0;
-  background: #dfe3ea;
-  display: flex;
-  align-items: flex-end;
-  gap: 5px;
-  font-size: 10.5px;
-  color: #475569;
-  user-select: none;
-}
-
-.mc-group-pill {
-  align-self: center;
-  margin-bottom: 3px;
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: #2563eb;
-  color: #ffffff;
-  font-size: 9.5px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-}
-
-.mc-tab {
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 7px 7px 0 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 10.5px;
-  font-weight: 500;
-  color: #64748b;
-  max-width: 190px;
-  white-space: nowrap;
-}
-
-.mc-tab.active {
-  background: #ffffff;
-  color: #0f172a;
-  font-weight: 600;
-  border-top: 2px solid #2563eb;
-  box-shadow: 0 -1px 4px rgba(15, 23, 42, 0.06);
-}
-
-.mc-favicon {
-  width: 11px;
-  height: 11px;
-  border-radius: 3px;
-  background: linear-gradient(135deg, #0f172a 0%, #3b8cf5 100%);
-  flex-shrink: 0;
-}
-
-.mc-x {
-  opacity: 0.5;
-  margin-left: 4px;
-  font-size: 12px;
-}
-
-.mc-plus {
-  align-self: center;
-  margin-bottom: 3px;
-  margin-left: 2px;
-  font-size: 14px;
-  color: #64748b;
-}
-
-.mini-chrome-bar {
-  height: 30px;
-  padding: 0 10px;
-  background: #ffffff;
-  border-bottom: 1px solid #e2e8f0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.mc-nav-icons {
-  font-size: 12px;
-  color: #94a3b8;
-  letter-spacing: 1px;
-}
-
-.mc-omnibox {
-  flex: 1;
-  height: 21px;
-  padding: 0 10px;
-  border-radius: 999px;
-  background: #f1f5f9;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 10.5px;
-  color: #64748b;
-}
-
-.mc-omnibox strong {
-  color: #0f172a;
-  font-weight: 600;
-}
-
-.mc-avatar-dot {
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #3b82f6;
-  color: #ffffff;
-  font-size: 9.5px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
 /* Real Full SaaS Web App Layout inside Chrome Tab */
 .mini-webapp {
   flex: 1;
@@ -1166,22 +1054,11 @@ button:focus-visible,
   overflow: hidden;
 }
 
-.mw-sidebar {
-  width: 124px;
-  background: #f8fafc;
-  border-right: 1px solid #e2e8f0;
-  padding: 14px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  flex-shrink: 0;
-}
-
 .mw-brand {
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 0 6px;
+  padding: 0;
   font-size: 13px;
   font-weight: 800;
   letter-spacing: -0.02em;
@@ -1194,26 +1071,6 @@ button:focus-visible,
   border-radius: 5px;
   background: linear-gradient(135deg, #0f172a 0%, #3b8cf5 100%);
   display: inline-block;
-}
-
-.mw-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 11px;
-  font-weight: 500;
-  color: #64748b;
-}
-
-.mw-nav span {
-  padding: 6px 8px;
-  border-radius: 7px;
-}
-
-.mw-nav span.active {
-  background: #e0f2fe;
-  color: #0369a1;
-  font-weight: 700;
 }
 
 .mw-main {
@@ -1230,11 +1087,13 @@ button:focus-visible,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   padding-bottom: 8px;
   border-bottom: 1px solid #f1f5f9;
 }
 
 .mw-crumb {
+  flex: 1;
   font-size: 12px;
   color: #64748b;
 }
@@ -1430,44 +1289,10 @@ button:focus-visible,
   box-shadow: 0 0 0 3px rgba(59, 140, 245, 0.25);
 }
 
-.mw-recent {
-  border-radius: 8px;
-  border: 1px solid #f1f5f9;
-  background: #f8fafc;
-  padding: 7px 11px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 10px;
-  color: #64748b;
-}
-
-.mw-recent-head {
-  display: flex;
-  justify-content: space-between;
-  font-weight: 700;
-  color: #94a3b8;
-  text-transform: uppercase;
-  font-size: 8.5px;
-  letter-spacing: 0.05em;
-}
-
-.mw-recent-row {
-  display: flex;
-  justify-content: space-between;
-  color: #475569;
-}
-
-.mw-paid {
-  color: #16a34a;
-  font-family: var(--font-mono);
-  font-weight: 600;
-}
-
 .app-submitted {
   position: absolute;
   inset: 38px 0 0;
-  padding-bottom: 50px;
+  padding-bottom: 24px;
   background: #ffffff;
   display: flex;
   flex-direction: column;
@@ -1528,42 +1353,21 @@ button:focus-visible,
   opacity: 0;
 }
 
-.hud-cursor.flip-left .cursor-pill {
-  order: -1;
-  margin-left: 0;
-  margin-right: 4px;
-  margin-top: -4px;
-}
-
 .cursor-arrow {
   width: 13px;
   height: 16px;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.3));
 }
 
-.cursor-pill {
-  margin-top: 9px;
-  margin-left: -2px;
-  padding: 2.5px 7px;
-  border-radius: 999px;
-  background: rgba(12, 15, 22, 0.9);
-  color: #ffffff;
-  font-size: 0.57rem;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 5px 12px rgba(0, 0, 0, 0.26);
-}
-
 .cursor-ripple {
   position: absolute;
   left: -6px;
   top: -6px;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
-  border: 2px solid var(--glacier);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.38);
   opacity: 0;
   transform: scale(0.4);
   pointer-events: none;
@@ -1579,130 +1383,60 @@ button:focus-visible,
 }
 
 /* Compact HUD Footer Pills */
-.hud-footer {
+/* OpenAI-Style Frosted White Completion Overlay + Pastel Mint Check */
+/* Hover controls, like the app: minimize to the pill, go to the tab */
+.hud-controls {
   position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 8px;
+  top: 6px;
+  right: 6px;
   z-index: 14;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.hud-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 10px 5px 8px;
+  gap: 1px;
+  padding: 2px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  box-shadow: 0 5px 14px rgba(15, 23, 42, 0.12);
-  font-size: 0.64rem;
-  font-weight: 650;
-  color: #111827;
-  max-width: 72%;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.hud-spinner {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  border: 1.6px solid rgba(15, 23, 42, 0.15);
-  border-top-color: #334155;
-  animation: spin 0.8s linear infinite;
-  flex-shrink: 0;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-.hud-stop-btn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
-  border: 1px solid rgba(15, 23, 42, 0.1);
-  box-shadow: 0 5px 14px rgba(15, 23, 42, 0.12);
-  color: #1f2937;
-  font-family: var(--font-sans);
-  font-size: 0.64rem;
-  font-weight: 650;
-  cursor: pointer;
-  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
-}
-
-.hud-stop-btn:hover {
-  background: #111318;
-  color: #ffffff;
-  border-color: #111318;
-}
-
-.hud-stop-square {
-  width: 6px;
-  height: 6px;
-  border-radius: 1.5px;
-  background: currentColor;
-}
-
-/* OpenAI-Style Frosted White Completion Overlay + Pastel Mint Check */
-.hud-complete-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 20;
-  border-radius: 16px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  background: rgba(255, 255, 255, 0.8);
-  backdrop-filter: blur(12px) saturate(140%);
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  background: rgba(246, 247, 249, 0.82);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  border: 0.5px solid rgba(15, 23, 42, 0.14);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
   opacity: 0;
+  transform: translateY(-2px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
   pointer-events: none;
-  transition: opacity 0.35s ease;
 }
 
-.hud-complete-overlay.visible {
+.usemac-hud:hover .hud-controls {
   opacity: 1;
+  transform: translateY(0);
 }
 
-.mint-check-badge {
-  width: 44px;
-  height: 44px;
+.hud-control {
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
-  background: var(--mint-bg);
-  border: 1.5px solid var(--mint-ring);
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--mint-ink);
-  box-shadow: 0 8px 22px rgba(22, 163, 74, 0.18);
-  transform: scale(0.84);
-  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  color: rgba(15, 23, 42, 0.74);
 }
 
-.hud-complete-overlay.visible .mint-check-badge {
-  transform: scale(1);
+/* The quiet line at the bottom while the agent works */
+.hud-activity {
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  z-index: 14;
+  width: 22px;
+  height: 1.5px;
+  margin-left: -11px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.38);
+  opacity: 0;
+  transition: opacity 0.16s ease-out;
 }
 
-.hud-complete-label {
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  color: #0f172a;
+.usemac-hud.is-working .hud-activity {
+  opacity: 1;
 }
 
 .stage-caption {
@@ -2754,8 +2488,11 @@ button:focus-visible,
   .term-window { width: 100%; max-width: none; height: auto; }
   .usemac-hud {
     position: relative;
-    right: auto;
-    bottom: auto;
+    right: auto !important;
+    bottom: auto !important;
+    left: auto !important;
+    top: auto !important;
+    cursor: default;
     width: 100%;
     max-width: 310px;
     margin: 16px auto 0;
