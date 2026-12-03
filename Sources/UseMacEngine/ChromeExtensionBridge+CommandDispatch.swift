@@ -31,6 +31,13 @@ extension ChromeExtensionBridge {
             return ordered.first
         }
 
+        // 0. Exact match on the extension instance key. Task tabs are recorded under `ownershipKey` (the instance id
+        // when the extension sends one), and the task scope aims later commands at that key; it is also the only
+        // identity that tells apart two profiles with the same name.
+        if let keyed = ordered.first(where: { $0.instanceId == query }) {
+            return keyed
+        }
+
         let lower = query.lowercased()
 
         // 1. Exact case-insensitive match on profileName
