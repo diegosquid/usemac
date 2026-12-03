@@ -74,8 +74,9 @@ final class ApprovalNotifier: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: ApprovalNotificationText.enabledDefaultsKey)
         guard let center = notificationCenter() else { return }
         if enabled {
-            // The first time it is needed: asks only while macOS hasn't recorded an answer yet.
-            center.requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in
+            // The first time it is needed: asks only while macOS hasn't recorded an answer yet. The handlers here are
+            // @Sendable because the center calls them on a background queue (a @MainActor closure would trap there).
+            center.requestAuthorization(options: [.alert, .sound]) { @Sendable [weak self] _, _ in
                 Task { @MainActor [weak self] in
                     self?.refreshAuthorization()
                 }
@@ -90,7 +91,7 @@ final class ApprovalNotifier: ObservableObject {
             authorization = .unavailable
             return
         }
-        center.getNotificationSettings { [weak self] settings in
+        center.getNotificationSettings { @Sendable [weak self] settings in
             let status = settings.authorizationStatus
             Task { @MainActor [weak self] in
                 self?.authorization = ApprovalNotifier.authorization(for: status)
@@ -151,7 +152,7 @@ final class ApprovalNotifier: ObservableObject {
 
     /// Asks for permission the first time (macOS shows its own alert once), then posts if the notice still applies.
     private func post(_ content: ApprovalNotificationContent, identifier: String, center: UNUserNotificationCenter) {
-        center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+        center.requestAuthorization(options: [.alert, .sound]) { @Sendable [weak self] granted, _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.refreshAuthorization()
