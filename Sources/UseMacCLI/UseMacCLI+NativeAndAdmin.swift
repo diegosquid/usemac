@@ -74,6 +74,9 @@ extension UseMacCLI {
             let names = s.browserProfiles.map(\.profileName).joined(separator: ", ")
             print("Chrome Bridge: \(s.browserProfiles.count) connected profile(s) (\(names))")
         }
+        for note in s.chromeBridge?.legacyProblemSummaries ?? [] {
+            print("Chrome Bridge (legacy port): \(note)")
+        }
         print(String(
             format: "Telemetry: reqs=%d | actions=%d | hot-cache=%d | clients=%d | avg-observe=%.2f ms | rtt=%.2f ms",
             s.telemetry.totalRequests,

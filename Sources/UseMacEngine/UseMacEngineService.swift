@@ -173,7 +173,9 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         }
         self.auditEntries = auditStore?.recentEntries() ?? []
         let pairingStore = bridgeKeyDirectory.map { BridgePairingStore(directory: $0) } ?? BridgePairingStore()
-        self.chromeBridge = ChromeExtensionBridge(port: extensionPort, pairingStore: pairingStore)
+        // The app's own port also opens the legacy port, for extensions before 1.4.0; any other port (tests) does not.
+        let legacyPorts = extensionPort == UseMacDefaults.defaultExtensionPort ? [UseMacDefaults.legacyExtensionPort] : []
+        self.chromeBridge = ChromeExtensionBridge(port: extensionPort, legacyPorts: legacyPorts, pairingStore: pairingStore)
         self.actionExecutor = ActionExecutor(
             axIndexer: axIndexer,
             workspaceMonitor: workspaceMonitor,

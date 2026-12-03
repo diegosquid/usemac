@@ -150,6 +150,17 @@ function scheduleReconnect(overrideDelayMs = null) {
   }, delay);
 }
 
+// Moves to the next port of BRIDGE_PORTS and says whether there was one. After the last port it starts over at the
+// first and returns false: the whole cycle failed, so the caller waits (backoff) before dialing again.
+function advanceBridgePort() {
+  if (state.portIndex < BRIDGE_PORTS.length - 1) {
+    state.portIndex += 1;
+    return true;
+  }
+  state.portIndex = 0;
+  return false;
+}
+
 function cancelDisconnectedSessionWork() {
   revokeRecorder(null, "bridge_disconnected");
   handleCancel(null, null).catch(() => {});
@@ -157,7 +168,8 @@ function cancelDisconnectedSessionWork() {
 }
 
 function enterKeyMismatch(socket) {
-  if (socket && state.ws === socket) {
+  const wasCurrent = Boolean(socket && state.ws === socket);
+  if (wasCurrent) {
     try {
       socket.onopen = null;
       socket.onmessage = null;
@@ -174,11 +186,21 @@ function enterKeyMismatch(socket) {
   state.handshakeKeyBytes = null;
   state.awaitingAuthResult = false;
   stopPingTimer();
-  state.nextReconnectAllowedAt = Date.now() + KEY_MISMATCH_RETRY_MS;
   if (state.reconnectTimer) {
     clearTimeout(state.reconnectTimer);
     state.reconnectTimer = null;
   }
+  // A failed proof only rules out this port's server: the app may be on the other port (a stranger on the legacy
+  // port cannot stop the extension from reaching UseMac). The pause comes once every port has been tried.
+  if (wasCurrent) {
+    state.connectedPort = null;
+    if (advanceBridgePort()) {
+      state.nextReconnectAllowedAt = 0;
+      scheduleReconnect(0);
+      return;
+    }
+  }
+  state.nextReconnectAllowedAt = Date.now() + KEY_MISMATCH_RETRY_MS;
   scheduleReconnect(KEY_MISMATCH_RETRY_MS);
 }
 
@@ -238,6 +260,7 @@ async function handleChallenge(socket, msg) {
 function connectWS(force = false) {
   if (force) {
     state.nextReconnectAllowedAt = 0;
+    state.portIndex = 0;
   } else if (Date.now() < state.nextReconnectAllowedAt) {
     if (!state.reconnectTimer) {
       scheduleReconnect(Math.max(1000, state.nextReconnectAllowedAt - Date.now()));
@@ -278,12 +301,25 @@ function connectWS(force = false) {
   }
 
   state.wsState = "connecting";
+  const port = BRIDGE_PORTS[state.portIndex] ?? BRIDGE_PORTS[0];
+  // Set once this port's server answers the handshake (`challenge`, `pairing_required`, ...): it speaks the bridge
+  // protocol. A socket closed before that moves on to the next port at once.
+  let heardFromServer = false;
+  let handshakeTimer = null;
+  const stopHandshakeTimer = () => {
+    if (handshakeTimer) {
+      clearTimeout(handshakeTimer);
+      handshakeTimer = null;
+    }
+  };
   let socket;
   try {
-    socket = new WebSocket(WS_URL);
+    socket = new WebSocket(bridgeURL(port));
   } catch (_) {
     state.wsState = "disconnected";
-    if (state.authState === "key_mismatch") {
+    if (advanceBridgePort()) {
+      scheduleReconnect(0);
+    } else if (state.authState === "key_mismatch") {
       state.nextReconnectAllowedAt = Date.now() + KEY_MISMATCH_RETRY_MS;
       scheduleReconnect(KEY_MISMATCH_RETRY_MS);
     } else {
@@ -297,9 +333,17 @@ function connectWS(force = false) {
   socket.onopen = () => {
     if (state.ws !== socket) return;
     state.wsState = "connected";
-    state.reconnectAttempts = 0;
+    state.connectedPort = port;
     state.lastPongAt = Date.now();
     startPingTimer();
+    handshakeTimer = setTimeout(() => {
+      handshakeTimer = null;
+      if (state.ws === socket && !heardFromServer) {
+        try {
+          socket.close();
+        } catch (_) {}
+      }
+    }, state.handshakeTimeoutMs);
     sendHello(socket);
   };
 
@@ -310,6 +354,12 @@ function connectWS(force = false) {
       msg = JSON.parse(event.data);
     } catch (_) {
       return;
+    }
+
+    if (!heardFromServer && ["challenge", "pairing_required", "auth_failed", "ready"].includes(msg.type)) {
+      heardFromServer = true;
+      stopHandshakeTimer();
+      state.reconnectAttempts = 0;
     }
 
     if (msg.type === "pong") {
@@ -392,15 +442,31 @@ function connectWS(force = false) {
   };
 
   socket.onclose = () => {
+    stopHandshakeTimer();
     if (state.ws !== socket) return;
     state.ws = null;
     state.wsState = "disconnected";
+    state.connectedPort = null;
     cancelDisconnectedSessionWork();
     state.pendingClientNonce = null;
     state.handshakeKeyBytes = null;
     state.awaitingAuthResult = false;
     stopPingTimer();
-    if (state.authState === "key_mismatch") {
+    // Refused, or a server that never answered the handshake: try the next port right away. After a session with
+    // UseMac ended (the app quit or restarted), start over at the first port.
+    let tryNextPort = false;
+    if (heardFromServer) {
+      state.portIndex = 0;
+    } else {
+      tryNextPort = advanceBridgePort();
+    }
+    if (tryNextPort) {
+      if (state.authState !== "key_mismatch") {
+        state.authState = state.hasKey ? "authenticating" : "unpaired";
+      }
+      state.nextReconnectAllowedAt = 0;
+      scheduleReconnect(0);
+    } else if (state.authState === "key_mismatch") {
       state.nextReconnectAllowedAt = Date.now() + KEY_MISMATCH_RETRY_MS;
       scheduleReconnect(KEY_MISMATCH_RETRY_MS);
     } else {

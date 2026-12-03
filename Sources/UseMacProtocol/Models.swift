@@ -28,7 +28,12 @@ public enum UseMacDefaults {
         let base = (NSTemporaryDirectory() as NSString).standardizingPath
         return (base as NSString).appendingPathComponent("usemac-captures")
     }()
-    public static let defaultExtensionPort: UInt16 = 49222
+    /// The Chrome bridge's port. Below 30000 on purpose: macOS hands out 49152–65535 to any app asking for a free
+    /// port, Docker and OrbStack publish container ports from Linux's 32768–60999, Kubernetes NodePorts use
+    /// 30000–32767, and 23222 is unassigned at IANA (checked 2026-12-03). See docs/BRIDGE-PROTOCOL.md.
+    public static let defaultExtensionPort: UInt16 = 23222
+    /// The port extensions before 1.4.0 dial. The bridge listens on it too until those extensions are gone.
+    public static let legacyExtensionPort: UInt16 = 49222
     public static let defaultAppcastURL = "https://usemac.app/appcast.xml"
 
     /// Set this to the 32-character Chrome Web Store ID once approved (or via Info.plist key `UseMacChromeExtensionID`).
@@ -102,8 +107,9 @@ public struct TelemetrySummary: Codable, Equatable, Sendable {
     }
 }
 
-/// Whether the Chrome bridge's WebSocket listener (127.0.0.1:49222) is up, and why not when it isn't.
-/// The extension only ever dials that one address, so a listener that cannot bind leaves Chrome unreachable.
+/// Whether the Chrome bridge's WebSocket listener (127.0.0.1:23222) is up, and why not when it isn't.
+/// Extensions dial that address first and then the legacy 49222; older extensions dial only 49222, which the
+/// bridge also listens on (`legacyPorts`).
 public struct ChromeBridgeListenerStatus: Codable, Equatable, Sendable {
     /// `PORT_IN_USE`: another process holds the port. `LISTEN_FAILED`: the listener failed for another reason.
     public static let portInUseCode = "PORT_IN_USE"
@@ -123,6 +129,8 @@ public struct ChromeBridgeListenerStatus: Codable, Equatable, Sendable {
     /// Failed bind attempts in a row; the bridge retries every `retryIntervalSeconds` until one succeeds.
     public var failedAttempts: Int
     public var retryIntervalSeconds: Double?
+    /// The legacy listener(s) for older extensions (49222). Empty in their own entries and from older daemons.
+    public var legacyPorts: [ChromeBridgeListenerStatus]
 
     public init(
         host: String = "127.0.0.1",
@@ -132,7 +140,8 @@ public struct ChromeBridgeListenerStatus: Codable, Equatable, Sendable {
         errorDetail: String? = nil,
         portHolder: String? = nil,
         failedAttempts: Int = 0,
-        retryIntervalSeconds: Double? = nil
+        retryIntervalSeconds: Double? = nil,
+        legacyPorts: [ChromeBridgeListenerStatus] = []
     ) {
         self.host = host
         self.port = port
@@ -142,9 +151,44 @@ public struct ChromeBridgeListenerStatus: Codable, Equatable, Sendable {
         self.portHolder = portHolder
         self.failedAttempts = failedAttempts
         self.retryIntervalSeconds = retryIntervalSeconds
+        self.legacyPorts = legacyPorts
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.host = try c.decodeIfPresent(String.self, forKey: .host) ?? "127.0.0.1"
+        self.port = try c.decode(UInt16.self, forKey: .port)
+        self.listening = try c.decode(Bool.self, forKey: .listening)
+        self.errorCode = try c.decodeIfPresent(String.self, forKey: .errorCode)
+        self.errorDetail = try c.decodeIfPresent(String.self, forKey: .errorDetail)
+        self.portHolder = try c.decodeIfPresent(String.self, forKey: .portHolder)
+        self.failedAttempts = try c.decodeIfPresent(Int.self, forKey: .failedAttempts) ?? 0
+        self.retryIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .retryIntervalSeconds)
+        self.legacyPorts = try c.decodeIfPresent([ChromeBridgeListenerStatus].self, forKey: .legacyPorts) ?? []
     }
 
     public var isFailing: Bool { errorCode != nil }
+
+    /// A legacy listener that cannot bind only cuts off older extensions, so it is a note, not an error:
+    /// one sentence per failing legacy port, empty when they all listen.
+    public var legacyProblemSummaries: [String] {
+        legacyPorts.compactMap(\.legacyProblemSummary)
+    }
+
+    /// This entry, read as a legacy port: one sentence when it cannot listen, nil when it can.
+    public var legacyProblemSummary: String? {
+        guard let errorCode else { return nil }
+        let address = "\(host):\(port)"
+        let retry = retryIntervalSeconds.map { " UseMac retries every \(Self.formatSeconds($0))." } ?? ""
+        let cause: String
+        if errorCode == Self.portInUseCode {
+            cause = "\(address) is in use \(portHolder.map { "by \($0)" } ?? "by another process")"
+        } else {
+            cause = "UseMac cannot listen on \(address)\(errorDetail.map { " (\($0))" } ?? "")"
+        }
+        return "Older Chrome extensions, which only dial port \(port), cannot connect: \(cause). "
+            + "Updating the extension fixes it.\(retry)"
+    }
 
     /// One English sentence for the CLI, MCP status and the `EXTENSION_NOT_CONNECTED` error; nil when nothing is wrong.
     public var problemSummary: String? {
@@ -161,7 +205,7 @@ public struct ChromeBridgeListenerStatus: Codable, Equatable, Sendable {
     }
 
     static func formatSeconds(_ seconds: Double) -> String {
-        seconds == seconds.rounded() ? "\(Int(seconds)) s" : String(format: "%.1f s", seconds)
+        String(format: "%g s", seconds)
     }
 }
 

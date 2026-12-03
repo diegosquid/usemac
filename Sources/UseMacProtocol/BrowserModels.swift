@@ -26,6 +26,8 @@ public struct BrowserProfileStatus: Codable, Equatable, Identifiable, Sendable {
     /// bundle ID. Google Chrome when UseMac can't tell. Apps that predate the fields send neither.
     public var browserName: String?
     public var browserBundleId: String?
+    /// The bridge port this profile connected on: 23222, or the legacy 49222 for extensions before 1.4.0.
+    public var bridgePort: UInt16?
 
     public init(
         id: String,
@@ -43,7 +45,8 @@ public struct BrowserProfileStatus: Codable, Equatable, Identifiable, Sendable {
         extensionReloadable: Bool? = nil,
         extensionNote: String? = nil,
         browserName: String? = nil,
-        browserBundleId: String? = nil
+        browserBundleId: String? = nil,
+        bridgePort: UInt16? = nil
     ) {
         self.id = id
         self.profileName = profileName
@@ -61,6 +64,7 @@ public struct BrowserProfileStatus: Codable, Equatable, Identifiable, Sendable {
         self.extensionNote = extensionNote
         self.browserName = browserName
         self.browserBundleId = browserBundleId
+        self.bridgePort = bridgePort
     }
 }
 

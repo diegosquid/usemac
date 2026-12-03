@@ -689,6 +689,10 @@ public struct ControlCenterView: View {
                 chromeBridgeProblemRow(bridge)
                 InsetDivider(leading: 18)
             }
+            ForEach(appState.status.chromeBridge?.legacyPorts.filter(\.isFailing) ?? [], id: \.port) { legacy in
+                chromeBridgeLegacyRow(legacy)
+                InsetDivider(leading: 18)
+            }
 
             codexRow(
                 title: String(localized: "Pairing key"),
@@ -789,6 +793,27 @@ public struct ControlCenterView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .background(UseMacTheme.statusRed.opacity(0.06))
+    }
+
+    /// A legacy port (49222) cannot be bound: only extensions older than 1.4.0, which dial nothing else, are cut off.
+    private func chromeBridgeLegacyRow(_ legacy: ChromeBridgeListenerStatus) -> some View {
+        let port = String(legacy.port)
+        let subtitle: String
+        if legacy.errorCode == ChromeBridgeListenerStatus.portInUseCode, let holder = legacy.portHolder {
+            subtitle = String(localized: "Extensions before 1.4.0 only use port \(port), and \(holder) holds it. Reload or update the extension in Chrome.")
+        } else if legacy.errorCode == ChromeBridgeListenerStatus.portInUseCode {
+            subtitle = String(localized: "Extensions before 1.4.0 only use port \(port), and another app holds it. Reload or update the extension in Chrome.")
+        } else {
+            let detail = legacy.errorDetail ?? ""
+            subtitle = String(localized: "Extensions before 1.4.0 only use port \(port), and UseMac couldn't listen on it (\(detail)). Reload or update the extension in Chrome.")
+        }
+        return codexRow(
+            title: String(localized: "Older extensions can't connect"),
+            subtitle: subtitle,
+            subtitleLineLimit: nil
+        ) {
+            StatusDot(color: UseMacTheme.statusAmber, label: String(localized: "Port \(port) blocked"))
+        }
     }
 
     private var visionGroup: some View {

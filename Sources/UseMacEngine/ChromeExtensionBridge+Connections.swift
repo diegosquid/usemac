@@ -35,9 +35,13 @@ extension ChromeExtensionBridge {
 
         var ownershipKey: String { instanceId ?? profileName }
 
-        init(id: String, connection: NWConnection) {
+        /// The bridge port the extension dialed (the legacy 49222 for extensions before 1.4.0).
+        let bridgePort: UInt16
+
+        init(id: String, connection: NWConnection, bridgePort: UInt16) {
             self.id = id
             self.connection = connection
+            self.bridgePort = bridgePort
             self.authState = .awaitingHello
             self.profileName = "Chrome"
             self.extensionVersion = "0.1.0"
@@ -83,7 +87,8 @@ extension ChromeExtensionBridge {
                 extensionReloadable: health?.reloadable,
                 extensionNote: health?.note,
                 browserName: browser.appName,
-                browserBundleId: browser.bundleId
+                browserBundleId: browser.bundleId,
+                bridgePort: bridgePort
             )
         }
     }
@@ -107,9 +112,9 @@ extension ChromeExtensionBridge {
 
     // MARK: - Connection Management
 
-    func acceptConnection(_ connection: NWConnection) {
+    func acceptConnection(_ connection: NWConnection, bridgePort: UInt16) {
         let sessionId = UUID().uuidString
-        let session = ExtensionSession(id: sessionId, connection: connection)
+        let session = ExtensionSession(id: sessionId, connection: connection, bridgePort: bridgePort)
 
         connection.stateUpdateHandler = { [weak self] state in
             guard let self else { return }

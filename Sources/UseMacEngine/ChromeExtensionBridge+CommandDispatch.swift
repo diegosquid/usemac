@@ -91,7 +91,7 @@ extension ChromeExtensionBridge {
                 let readyCount = readySessionsLocked().count
                 let hasPairingRequired = sessions.values.contains { $0.isPairingRequired }
                 let port = _listeningPort == 0 ? configuredPort : _listeningPort
-                let listenerFailing = _listenerFailure != nil
+                let listenerFailing = primaryListenerFailingLocked
                 lock.unlock()
 
                 if readyCount == 0 && hasPairingRequired {

@@ -99,7 +99,7 @@ function renderStatus(state) {
   renderTabs(tabs);
   renderExtensionNotice(authState === "ready" ? state?.extensionStatus : null);
 
-  endpointMeta.textContent = state?.endpoint || "127.0.0.1:49222";
+  endpointMeta.textContent = state?.endpoint || "127.0.0.1:23222";
   reconnectBtn.hidden = authState === "ready";
 }
 

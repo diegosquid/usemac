@@ -71,6 +71,7 @@ extension UseMacCLI {
         if options.json {
             // On stderr, so stdout stays the profiles array.
             if let problem = res.status?.chromeBridge?.problemSummary { writeStderr("Chrome bridge NOT LISTENING: \(problem)\n") }
+            for note in res.status?.chromeBridge?.legacyProblemSummaries ?? [] { writeStderr("Chrome bridge legacy port: \(note)\n") }
             if let profiles = res.browserProfiles {
                 printEncodableJSON(profiles)
                 return 0
@@ -82,6 +83,9 @@ extension UseMacCLI {
         let profiles = res.browserProfiles ?? []
         if let problem = res.status?.chromeBridge?.problemSummary {
             print("Chrome bridge NOT LISTENING: \(problem)")
+        }
+        for note in res.status?.chromeBridge?.legacyProblemSummaries ?? [] {
+            print("Chrome bridge legacy port: \(note)")
         }
         print(String(format: "[%@] %d connected Chrome profile(s) (%.2f ms):", mode.rawValue, profiles.count, rttMs))
         if profiles.isEmpty, res.status?.chromeBridge?.isFailing == true {
@@ -110,6 +114,9 @@ extension UseMacCLI {
         var parts: [String] = []
         if profile.extensionOutdated == true {
             parts.append("outdated (app ships \(profile.bundledExtensionVersion ?? "a newer version"))")
+        }
+        if profile.bridgePort == UseMacDefaults.legacyExtensionPort {
+            parts.append("via legacy port \(UseMacDefaults.legacyExtensionPort)")
         }
         switch profile.extensionSource {
         case "app": parts.append("from UseMac.app")

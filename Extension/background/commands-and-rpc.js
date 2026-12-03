@@ -1406,7 +1406,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           hasKey: state.hasKey,
           profileName: state.profileName,
           tabs,
-          endpoint: BRIDGE_ENDPOINT,
+          endpoint: bridgeEndpoint(state.connectedPort ?? BRIDGE_PORTS[0]),
           extensionStatus: state.authState === "ready" ? state.appExtensionStatus || null : null
         });
       } catch (_) {
@@ -1416,7 +1416,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           hasKey: state.hasKey,
           profileName: state.profileName,
           tabs: [],
-          endpoint: BRIDGE_ENDPOINT
+          endpoint: bridgeEndpoint(state.connectedPort ?? BRIDGE_PORTS[0])
         });
       }
     })();

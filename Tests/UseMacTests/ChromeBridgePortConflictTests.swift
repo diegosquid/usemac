@@ -4,9 +4,10 @@ import XCTest
 @testable import UseMacEngine
 import UseMacProtocol
 
-/// The bridge's port (49222 in the app) is in macOS's ephemeral range, so another process can hold it when UseMac
-/// starts. These tests hold a port with a plain BSD listener, as such a process would, and check that the bridge
-/// reports it and binds as soon as the port is free.
+/// Another process can hold one of the bridge's ports when UseMac starts (the legacy 49222 is in macOS's ephemeral
+/// range, where the kernel hands ports out to anyone). These tests hold a port with a plain BSD listener, as such a
+/// process would, and check that the bridge reports it, binds as soon as the port is free, and keeps the extension's
+/// own port (23222) and the legacy port apart.
 final class ChromeBridgePortConflictTests: XCTestCase {
     private var keyDirectory: URL!
 
@@ -115,6 +116,94 @@ final class ChromeBridgePortConflictTests: XCTestCase {
         XCTAssertTrue(bridgeStatus.problemSummary?.contains("is in use by another process") == true)
     }
 
+    // MARK: - Two ports
+
+    func testTheAppListensOnTheLegacyPortToo() {
+        let directory = keyDirectory!
+        func slots(port: UInt16) -> [UInt16] {
+            UseMacEngineService(
+                socketPath: "/tmp/usemac-port-\(UUID().uuidString.prefix(8)).sock",
+                extensionPort: port,
+                bridgeKeyDirectory: directory,
+                skillStore: SkillStore(storageURL: directory.appendingPathComponent("skills.json")),
+                sessionTraces: SessionTraceStore(directory: directory.appendingPathComponent("traces"))
+            ).chromeBridge.listenerSlots.map(\.port)
+        }
+        XCTAssertEqual(UseMacDefaults.defaultExtensionPort, 23222)
+        XCTAssertEqual(slots(port: UseMacDefaults.defaultExtensionPort), [23222, 49222])
+        XCTAssertEqual(slots(port: 0), [0], "tests that ask for any port get no legacy listener")
+        XCTAssertEqual(slots(port: 40123), [40123])
+
+        let bridge = ChromeExtensionBridge(port: 0, legacyPorts: [49222], pairingStore: BridgePairingStore(directory: directory))
+        XCTAssertEqual(bridge.listenerSlots.map(\.port), [0])
+        let same = ChromeExtensionBridge(port: 23222, legacyPorts: [23222, 0, 49222, 49222],
+                                         pairingStore: BridgePairingStore(directory: directory))
+        XCTAssertEqual(same.listenerSlots.map(\.port), [23222, 49222])
+    }
+
+    func testATakenLegacyPortIsANoteAndTheMainPortStillWorks() async throws {
+        let mainPort = try PortBlocker.freePort()
+        let blocker = try PortBlocker(reuseAddress: true)
+        let bridge = makeBridge(port: mainPort, legacyPorts: [blocker.port])
+        bridge.start()
+        defer { bridge.stop() }
+
+        let settled = await waitForBridgeCondition(timeoutMs: 3000) {
+            let status = bridge.listenerStatus()
+            return status.listening && status.legacyPorts.first?.isFailing == true
+        }
+        XCTAssertTrue(settled)
+        let status = bridge.listenerStatus()
+        XCTAssertNil(status.errorCode)
+        XCTAssertNil(status.problemSummary, "a taken legacy port is not an error")
+        XCTAssertEqual(bridge.listeningPort, mainPort)
+        let legacy = try XCTUnwrap(status.legacyPorts.first)
+        XCTAssertEqual(legacy.port, blocker.port)
+        XCTAssertEqual(legacy.errorCode, ChromeBridgeListenerStatus.portInUseCode)
+        XCTAssertEqual(status.legacyProblemSummaries, [
+            "Older Chrome extensions, which only dial port \(blocker.port), cannot connect: 127.0.0.1:\(blocker.port) "
+                + "is in use by holder-stub (pid 4242). Updating the extension fixes it. UseMac retries every 0.05 s."
+        ])
+
+        // Commands still say only that no extension is connected, not that the bridge is down.
+        let response = await bridge.tabs(BrowserTabsParams())
+        XCTAssertEqual(response.error?.code, "EXTENSION_NOT_CONNECTED")
+        XCTAssertFalse(response.error?.message.contains("cannot listen") == true, response.error?.message ?? "")
+
+        blocker.close()
+        let recovered = await waitForBridgeCondition(timeoutMs: 3000) {
+            bridge.listenerStatus().legacyPorts.first?.listening == true
+        }
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(bridge.listenerStatus().legacyProblemSummaries, [])
+        XCTAssertEqual(bridge.listeningPort, mainPort, "the legacy port never stands in for the main one")
+    }
+
+    func testProfilesReportThePortTheyConnectedOn() async throws {
+        let mainPort = try PortBlocker.freePort()
+        let legacyPort = try PortBlocker.freePort()
+        let bridge = makeBridge(port: mainPort, legacyPorts: [legacyPort])
+        bridge.start()
+        defer { bridge.stop() }
+        let listening = await waitForBridgeCondition(timeoutMs: 3000) {
+            let status = bridge.listenerStatus()
+            return status.listening && status.legacyPorts.allSatisfy(\.listening)
+        }
+        XCTAssertTrue(listening)
+
+        let key = try BridgePairingStore(directory: keyDirectory).loadOrCreateKey()
+        let current = try await connectAuthenticatedMockExtension(port: mainPort, key: key, profileName: "Current")
+        defer { current.cancel(with: .goingAway, reason: nil) }
+        let older = try await connectAuthenticatedMockExtension(port: legacyPort, key: key, profileName: "Older")
+        defer { older.cancel(with: .goingAway, reason: nil) }
+
+        let both = await waitForBridgeCondition(timeoutMs: 3000) { bridge.connectedProfiles().count == 2 }
+        XCTAssertTrue(both)
+        let ports = Dictionary(uniqueKeysWithValues: bridge.connectedProfiles().map { ($0.profileName, $0.bridgePort) })
+        XCTAssertEqual(ports["Current"], mainPort)
+        XCTAssertEqual(ports["Older"], legacyPort)
+    }
+
     // MARK: - Status encoding
 
     func testStatusFromAnOlderDaemonHasNoBridgeStatus() throws {
@@ -138,6 +227,31 @@ final class ChromeBridgePortConflictTests: XCTestCase {
         )
         let encoded = try JSONEncoder().encode(status)
         XCTAssertEqual(try JSONDecoder().decode(DaemonStatus.self, from: encoded), status)
+
+        var withLegacy = bridge
+        withLegacy.legacyPorts = [ChromeBridgeListenerStatus(port: 49222, listening: true)]
+        let legacyEncoded = try JSONEncoder().encode(withLegacy)
+        XCTAssertEqual(try JSONDecoder().decode(ChromeBridgeListenerStatus.self, from: legacyEncoded), withLegacy)
+        // The first daemons that reported the bridge (fix/bridge-port-in-use) sent no `legacyPorts`.
+        var bridgeObject = try XCTUnwrap(JSONSerialization.jsonObject(with: legacyEncoded) as? [String: Any])
+        bridgeObject.removeValue(forKey: "legacyPorts")
+        let withoutLegacy = try JSONDecoder().decode(
+            ChromeBridgeListenerStatus.self, from: JSONSerialization.data(withJSONObject: bridgeObject)
+        )
+        XCTAssertEqual(withoutLegacy.legacyPorts, [])
+
+        // Profiles from daemons before 1.4.0 have no `bridgePort`.
+        let profile = BrowserProfileStatus(id: "a", profileName: "Chrome", extensionVersion: "1.3.0", tabCount: 1,
+                                           bridgePort: 49222)
+        var profileObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(profile)) as? [String: Any]
+        )
+        XCTAssertEqual(profileObject["bridgePort"] as? Int, 49222)
+        profileObject.removeValue(forKey: "bridgePort")
+        let oldProfile = try JSONDecoder().decode(
+            BrowserProfileStatus.self, from: JSONSerialization.data(withJSONObject: profileObject)
+        )
+        XCTAssertNil(oldProfile.bridgePort)
 
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         object.removeValue(forKey: "chromeBridge")
@@ -215,8 +329,10 @@ final class ChromeBridgePortConflictTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func makeBridge(port: UInt16) -> ChromeExtensionBridge {
-        let bridge = ChromeExtensionBridge(port: port, pairingStore: BridgePairingStore(directory: keyDirectory))
+    private func makeBridge(port: UInt16, legacyPorts: [UInt16] = []) -> ChromeExtensionBridge {
+        let bridge = ChromeExtensionBridge(
+            port: port, legacyPorts: legacyPorts, pairingStore: BridgePairingStore(directory: keyDirectory)
+        )
         bridge.listenerRetryInterval = 0.05
         bridge.portHolderLookup = { _ in "holder-stub (pid 4242)" }
         return bridge
@@ -269,6 +385,13 @@ private final class PortBlocker {
 
     deinit {
         close()
+    }
+
+    /// A loopback port nothing listens on right now (the kernel picks it; it is released before returning).
+    static func freePort() throws -> UInt16 {
+        let blocker = try PortBlocker(reuseAddress: false)
+        defer { blocker.close() }
+        return blocker.port
     }
 
     func close() {

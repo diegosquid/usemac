@@ -6,6 +6,14 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The Chrome bridge moved to port 23222.** The old port, 49222, is in the range macOS hands out to any app that asks for a free port, so another app (a `cloudflared` tunnel, for one) could take it while UseMac was not running. Chrome then could not reach UseMac. The extension now dials 23222 first and falls back to 49222. UseMac listens on both ports for now, so older extensions keep working until they update.
+
+### Fixed
+
+- **A taken bridge port is no longer silent.** When another process holds a bridge port, UseMac keeps trying it every 5 seconds. It says so in `usemac status`, `usemac browser status`, the error agents get and Settings → Chrome Extension, naming the process holding the port when it can.
+
 ## [1.3.0] - 2026-12-02
 
 ### Changed
