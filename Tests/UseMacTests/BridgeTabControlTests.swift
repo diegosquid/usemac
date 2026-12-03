@@ -232,14 +232,15 @@ final class BridgeTabControlTests: XCTestCase {
             return payload
         }
 
+        // Forged requestId from another extension is dropped; untagged frame while executing is dropped.
         try await sendBridgeJSON(activity(betaId, "started"), on: alpha)
         try await sendBridgeJSON(frame(betaId), on: alpha)
         try await sendBridgeJSON(activity(alphaId, "started"), on: alpha)
         try await sendBridgeJSON(frame(nil), on: alpha)
+        // Human-facing preview accepts frames even when the tab indicator pill is on screen (no pill blinking!).
         var framedWithIndicator = frame(alphaId)
         framedWithIndicator["indicator"] = true
         try await sendBridgeJSON(framedWithIndicator, on: alpha)
-        try await sendBridgeJSON(frame(alphaId), on: alpha)
         try await sendBridgeJSON(activity(betaId, "started"), on: beta)
         try await sendBridgeJSON(activity(betaId, "blocked"), on: beta)
         try await sendBridgeJSON(frame(betaId), on: beta)
@@ -250,9 +251,13 @@ final class BridgeTabControlTests: XCTestCase {
         let active = bridge.browserPreviewActivities()
         let alphaOperation = try XCTUnwrap(active.keys.first { $0.extensionInstanceId == "alpha" })
         let betaOperation = try XCTUnwrap(active.keys.first { $0.extensionInstanceId == "beta" })
+        XCTAssertEqual(active[alphaOperation]?.phase, .executing)
         XCTAssertEqual(active[alphaOperation]?.isBlockedByUser, false)
         XCTAssertEqual(active[betaOperation]?.isBlockedByUser, true)
+        XCTAssertEqual(bridge.latestFrame(profileQuery: "Alpha", tabId: tabId)?.showsIndicator, true,
+                       "vision cache still knows the frame showed the indicator")
 
+        // Tab removal immediately invalidates the alpha session and ignores subsequent frames for it.
         try await sendBridgeJSON(["type": "tab_url", "tabId": tabId, "removed": true], on: alpha)
         try await sendBridgeJSON(activity(alphaId, "started"), on: alpha)
         try await sendBridgeJSON(frame(alphaId), on: alpha)
@@ -262,9 +267,153 @@ final class BridgeTabControlTests: XCTestCase {
         XCTAssertNotNil(bridge.browserPreviewActivity(for: betaOperation))
         XCTAssertEqual(frames.snapshot().count, 2)
 
+        // A normal response transitions the work session from `.executing` to `.waiting` (agent thinking between
+        // commands) so the preview stays steady instead of turning off between tool calls!
         try await sendBridgeJSON(["type": "response", "id": betaId, "ok": true], on: beta)
         _ = await betaOpen.value
-        XCTAssertTrue(bridge.browserPreviewActivities().isEmpty, "a response also retires a request without an ended event")
+        XCTAssertEqual(bridge.browserPreviewActivity(for: betaOperation)?.phase, .waiting)
+        XCTAssertEqual(bridge.browserPreviewActivity(for: betaOperation)?.isBlockedByUser, false)
+
+        // Live screencast frames (`requestId: nil`) continue updating the preview while `.waiting`.
+        try await sendBridgeJSON(frame(nil), on: beta)
+        let receivedWaitingFrame = await waitForBridgeCondition { frames.snapshot().count >= 3 }
+        XCTAssertTrue(receivedWaitingFrame)
+
+        // A follow-up command on the same tab reuses the EXACT SAME sessionId (zero flicker!).
+        let betaFollowUp = Task { await bridge.observe(BrowserObserveParams(profile: "Beta", tabId: tabId)) }
+        var followUpCommand = try await receiveBridgeJSON(from: beta)
+        if (followUpCommand["command"] as? String) == "tabs", let tabsId = followUpCommand["id"] as? String {
+            try await sendBridgeJSON([
+                "type": "response",
+                "id": tabsId,
+                "ok": true,
+                "profileName": "Beta",
+                "tabId": tabId,
+                "tabs": [["tabId": tabId, "title": "Beta", "url": "https://example.com/beta", "active": true, "usemac": true]]
+            ], on: beta)
+            followUpCommand = try await receiveBridgeJSON(from: beta)
+        }
+        XCTAssertEqual(followUpCommand["command"] as? String, "observe")
+        let followUpId = try XCTUnwrap(followUpCommand["id"] as? String)
+        try await sendBridgeJSON(activity(followUpId, "started"), on: beta)
+        let resumed = await waitForBridgeCondition { bridge.browserPreviewActivity(for: betaOperation)?.phase == .executing }
+        XCTAssertTrue(resumed, "follow-up command continues the same preview session")
+        XCTAssertFalse(bridge.retirePreviewSession(betaOperation, endTabControlIfIdle: true),
+                       "cannot retire while executing")
+
+        try await sendBridgeJSON(activity(followUpId, "ended"), on: beta)
+        try await sendBridgeJSON(["type": "response", "id": followUpId, "ok": true], on: beta)
+        _ = await betaFollowUp.value
+        XCTAssertEqual(bridge.browserPreviewActivity(for: betaOperation)?.phase, .waiting)
+
+        // Idle retirement removes the session and sends a targeted idle `tab_control` ended for that tab only.
+        XCTAssertTrue(bridge.retirePreviewSession(betaOperation, endTabControlIfIdle: true))
+        XCTAssertTrue(bridge.browserPreviewActivities().isEmpty)
+        let idleControl = try await receiveBridgeJSON(from: beta)
+        XCTAssertEqual(idleControl["type"] as? String, "tab_control")
+        XCTAssertEqual(idleControl["state"] as? String, "ended")
+        XCTAssertEqual(idleControl["tabId"] as? Int, tabId)
+        XCTAssertEqual(idleControl["reason"] as? String, "idle")
+    }
+
+    func testTaskCompleteFinishesPreviewSessionOnExistingUserTabWithoutClosingIt() async throws {
+        let keyDir = makeTemporaryBridgeKeyDirectory()
+        defer { try? FileManager.default.removeItem(at: keyDir) }
+
+        let service = UseMacEngineService(
+            socketPath: "/tmp/usemac-tabctl-\(UUID().uuidString.prefix(8)).sock",
+            extensionPort: 0,
+            bridgeKeyDirectory: keyDir
+        )
+        service.chromeBridge.baseCommandTimeoutSeconds = 3
+        service.chromeBridge.start()
+        defer { service.chromeBridge.stop() }
+
+        let port = await waitForListeningPort(of: service.chromeBridge)
+        let key = try XCTUnwrap(service.bridgePairingKeyText().flatMap(BridgeKey.init(text:)))
+        let wsTask = try await connectAuthenticatedMockExtension(
+            port: port, key: key, profileName: "Work", instanceId: "work", capabilities: ["tab_activity"]
+        )
+        defer { wsTask.cancel(with: .goingAway, reason: nil) }
+        let ready = await waitForBridgeCondition { service.chromeBridge.connectedProfiles().first?.profileName == "Work" }
+        XCTAssertTrue(ready)
+
+        let received = Received()
+        let responder = Task {
+            while !Task.isCancelled {
+                guard let obj = try? await receiveBridgeJSON(from: wsTask) else { break }
+                received.append(obj)
+                guard (obj["type"] as? String) == "request", let id = obj["id"] as? String else { continue }
+                let tabId = (obj["tabId"] as? Int) ?? 77
+                let command = obj["command"] as? String
+                if command == "tabs" {
+                    try? await sendBridgeJSON([
+                        "type": "response",
+                        "id": id,
+                        "ok": true,
+                        "tabId": 77,
+                        "profileName": "Work",
+                        "tabs": [
+                            ["tabId": 77, "title": "Trello", "url": "https://trello.com/b/123", "active": true, "usemac": false]
+                        ]
+                    ], on: wsTask)
+                    continue
+                }
+                if command == "observe" {
+                    try? await sendBridgeJSON(["type": "tab_activity", "tabId": tabId, "requestId": id, "state": "started"], on: wsTask)
+                    try? await sendBridgeJSON(["type": "tab_activity", "tabId": tabId, "requestId": id, "state": "ended"], on: wsTask)
+                }
+                try? await sendBridgeJSON([
+                    "type": "response",
+                    "id": id,
+                    "ok": true,
+                    "tabId": tabId,
+                    "profileName": "Work",
+                    "url": "https://trello.com/b/123",
+                    "title": "Trello",
+                    "snapshot": [
+                        "app": ["pid": 0, "name": "Chrome (Work)", "isActive": false, "isHidden": false],
+                        "timestampMs": 1,
+                        "latencyMs": 1,
+                        "fromHotCache": false,
+                        "elements": []
+                    ],
+                    "error": NSNull()
+                ], on: wsTask)
+            }
+        }
+        defer { responder.cancel() }
+
+        _ = await service.handle(RPCRequest(method: .taskStart, taskStart: TaskStartParams(summary: "Trello", taskId: "task-trello")))
+        let obs = await service.handle(RPCRequest(
+            method: .browserObserve,
+            browserObserve: BrowserObserveParams(profile: "Work", tabId: 77),
+            taskId: "task-trello"
+        ))
+        XCTAssertTrue(obs.ok, "\(String(describing: obs.error))")
+
+        // Preview session stays `.waiting` on existing user tab 77 after observe finishes.
+        let waiting = await waitForBridgeCondition {
+            service.chromeBridge.browserPreviewActivities().values.first?.phase == .waiting
+        }
+        XCTAssertTrue(waiting)
+        let session = try XCTUnwrap(service.chromeBridge.browserPreviewActivities().values.first)
+        XCTAssertEqual(session.operation.tabId, 77)
+        XCTAssertEqual(session.taskId, "task-trello")
+
+        // Completing the task marks the existing user tab's preview session as `.completed` and sends `tab_control` ended,
+        // without issuing `close_owned_tabs` (since UseMac did not open tab 77).
+        _ = await service.handle(RPCRequest(
+            method: .taskComplete,
+            taskComplete: TaskCompleteParams(summary: "Done", taskId: "task-trello")
+        ))
+        XCTAssertEqual(service.chromeBridge.browserPreviewActivity(for: session.operation)?.phase, .completed)
+        let sentEnded = await waitForBridgeCondition {
+            received.ofType("tab_control").contains { ($0["state"] as? String) == "ended" }
+        }
+        XCTAssertTrue(sentEnded)
+        let closeCommands = received.ofType("request").filter { ($0["command"] as? String) == "close_owned_tabs" }
+        XCTAssertTrue(closeCommands.isEmpty, "never closes a user tab the task did not open")
     }
 
     func testFramesThatShowTheIndicatorAreNotReusableScreenshots() async throws {

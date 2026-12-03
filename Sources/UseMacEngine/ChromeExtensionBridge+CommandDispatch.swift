@@ -31,6 +31,13 @@ extension ChromeExtensionBridge {
             return ordered.first
         }
 
+        // 0. Exact match on the extension instance key. Task tabs are recorded under `ownershipKey` (the instance id
+        // when the extension sends one), and the task scope aims later commands at that key; it is also the only
+        // identity that tells apart two profiles with the same name.
+        if let keyed = ordered.first(where: { $0.instanceId == query }) {
+            return keyed
+        }
+
         let lower = query.lowercased()
 
         // 1. Exact case-insensitive match on profileName
@@ -183,7 +190,7 @@ extension ChromeExtensionBridge {
     ) {
         lock.lock()
         let entry = pendingRequests.removeValue(forKey: requestId)
-        let previewHandler = entry == nil ? nil : endPreviewRequestLocked(requestId, sessionId: sessionId)
+        let previewHandler = entry == nil ? nil : endPreviewRequestLocked(requestId, sessionId: sessionId, terminateSession: sendCancel)
         let cancelConnection: NWConnection?
         if entry != nil && sendCancel, let session = sessions[sessionId], session.isReady {
             cancelConnection = session.connection
@@ -220,7 +227,11 @@ extension ChromeExtensionBridge {
             lock.unlock()
             return
         }
-        let previewHandler = endPreviewRequestLocked(id, sessionId: sessionId)
+        let previewHandler = endPreviewRequestLocked(
+            id,
+            sessionId: sessionId,
+            terminateSession: Self.shouldTerminatePreview(on: response)
+        )
         lock.unlock()
 
         previewHandler?()

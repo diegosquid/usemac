@@ -262,26 +262,33 @@ extension AppState {
         }
 
         if item.kind == .taskComplete {
+            if hudDeck.contains(where: { $0.browserOperation != nil }) {
+                reconcileBrowserPreview()
+            }
             syncFrontCardToUI()
             if hudDeck.isEmpty {
                 hasCompletedHUDAction = item.success && !engine.isKillSwitchTripped()
             }
             if isAgentBusy {
-                scheduleTaskIdleSettle(hasExplicitTask: hudDeck.contains { $0.taskId != nil && $0.isBusy })
+                scheduleTaskIdleSettle(hasExplicitTask: hudDeck.contains { !$0.isBrowser && $0.taskId != nil && $0.isBusy })
             } else {
                 taskIdleSettleTask?.cancel()
                 taskIdleSettleTask = nil
                 scheduleCaptionClearIfIdle(delaySeconds: Self.activityIndicatorHoldSeconds)
             }
             pulseActivityIndicator()
-            if item.success && !engine.isKillSwitchTripped() {
+            if item.success && !engine.isKillSwitchTripped(), hudDeck.contains(where: { !$0.isBrowser }) {
                 // Keep the final menu-bar pulse visible even when the preview's check would close sooner.
                 scheduleCompletionAutoClose(delaySeconds: isAgentBusy ? 1.85 : Self.activityIndicatorHoldSeconds)
             }
+        } else if (item.kind == .actionComplete || item.kind == .observe || item.kind == .screenshot),
+                  let taskId = item.taskId,
+                  hudDeck.contains(where: { $0.browserOperation != nil && $0.taskId == taskId }) {
+            reconcileBrowserPreview()
         }
 
         let hasStreamTarget = (pairedApp != nil || activeTargetApp != nil || hudStreamMode == .fullDisplay || isBrowserStreamActive || showingFrozenBrowserFrame || !hudDeck.isEmpty)
-        if autoShowHUDOnActivity && !isHUDVisible && hasStreamTarget && !suppressNativeChromePreview && !engine.isKillSwitchTripped() && status.policy != .paused {
+        if autoShowHUDOnActivity && !isHUDVisible && !isHUDFadingOut && hasStreamTarget && !suppressNativeChromePreview && !engine.isKillSwitchTripped() && status.policy != .paused {
             let recentlyDismissed = lastUserDismissDate.map { Date().timeIntervalSince($0) < 4.0 } ?? false
             switch item.kind {
             case .taskStart:
@@ -290,8 +297,13 @@ extension AppState {
                 if !recentlyDismissed {
                     showHUD(manual: false)
                 }
-            case .actionStep, .actionComplete, .taskComplete:
+            case .actionStep, .actionComplete:
                 if !dismissedDuringActiveRun && !recentlyDismissed {
+                    showHUD(manual: false)
+                }
+            case .taskComplete:
+                // Never pop the preview back open purely because a browser task finished.
+                if !isChromeBridgeActivity && hudDeck.contains(where: { !$0.isBrowser }) && !dismissedDuringActiveRun && !recentlyDismissed {
                     showHUD(manual: false)
                 }
             case .highlight, .policyOrSafety:

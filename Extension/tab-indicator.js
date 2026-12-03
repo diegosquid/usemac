@@ -42,7 +42,7 @@ let tabIndicatorHeartbeat = null;
 // self-contained: it is sent as source text.
 function usemacTabIndicatorPage(cmd) {
   const KEY = "__usemacTabIndicator";
-  const VERSION = 8;
+  const VERSION = 9;
   let ctl = globalThis[KEY];
   if (!ctl || ctl.version !== VERSION) {
     if (ctl && typeof ctl.destroy === "function") {
@@ -75,8 +75,8 @@ function usemacTabIndicatorPage(cmd) {
         animation-duration: var(--lease, 12000ms); animation-timing-function: linear; animation-fill-mode: forwards; }
       .frame[data-lease="a"] { animation-name: usemac-lease-a; }
       .frame[data-lease="b"] { animation-name: usemac-lease-b; }
-      @keyframes usemac-lease-a { from { visibility: visible; } to { visibility: hidden; } }
-      @keyframes usemac-lease-b { from { visibility: visible; } to { visibility: hidden; } }
+      @keyframes usemac-lease-a { 0%, 99% { visibility: visible; } 100% { visibility: hidden; } }
+      @keyframes usemac-lease-b { 0%, 99% { visibility: visible; } 100% { visibility: hidden; } }
       .edge { display: none; position: absolute; }
       .edge.top { top: 0; left: 0; right: 0; height: 3px; }
       .edge.bottom { bottom: 0; left: 0; right: 0; height: 3px; }
@@ -540,7 +540,7 @@ function usemacTabIndicatorPage(cmd) {
 const TAB_INDICATOR_PAGE_SOURCE = usemacTabIndicatorPage.toString();
 // Tiny dispatcher used once TAB_INDICATOR_PAGE_SOURCE has bootstrapped __usemacTabIndicator in a contextId.
 const TAB_INDICATOR_FAST_CALL_SOURCE =
-  "function(cmd){const c=globalThis.__usemacTabIndicator;return c&&c.version===8?c.apply(cmd||{}):{__usemacUnbootstrapped:true};}";
+  "function(cmd){const c=globalThis.__usemacTabIndicator;return c&&c.version===9?c.apply(cmd||{}):{__usemacUnbootstrapped:true};}";
 
 // --- Extension side -------------------------------------------------------------------------------------------------
 
@@ -569,6 +569,9 @@ function tabIndicatorState(session) {
       mounted: false,
       everMounted: false,
       shown: false,
+      lastHiddenAt: 0,
+      renderInFlight: false,
+      renderRetryTimer: null,
       pill: null,
       token: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""),
       renderQueued: false,
@@ -655,7 +658,7 @@ async function waitIfTabUserPaused(tabId, cancelToken) {
 }
 
 function clearTabIndicatorTimers(ind) {
-  for (const key of ["stoppedTimer", "inertTimer"]) {
+  for (const key of ["stoppedTimer", "inertTimer", "renderRetryTimer"]) {
     if (ind[key]) clearTimeout(ind[key]);
     ind[key] = null;
   }
@@ -669,6 +672,7 @@ function markTabControlled(tabId) {
   const ind = tabIndicatorState(session);
   if (ind.controlled || ind.stopped) return;
   ind.controlled = true;
+  if (session.streaming) applyCapturePump(tabId, session);
   scheduleTabIndicatorRender(tabId);
 }
 
@@ -724,6 +728,22 @@ function handleTabControlMessage(msg) {
     return;
   }
   if (msg?.state === "ended") {
+    // Targeted idle end for a single tab: remove the pill and pause background polling without disturbing other tabs,
+    // an active command, a recording, a human handoff, or CDP emulation.
+    if (Number.isInteger(msg.tabId) && msg.reason === "idle") {
+      const tabId = msg.tabId;
+      const session = state.tabSessions.get(tabId);
+      if (!session || session.activity || session.privateHandoff || state.recorder?.tabId === tabId) return;
+      const ind = session.tabIndicator;
+      stopCapturePump(session);
+      if (!ind || (!ind.controlled && !ind.stopped)) return;
+      ind.controlled = false;
+      ind.stopped = false;
+      cancelTabIndicatorUserPause(tabId, ind);
+      clearTabIndicatorTimers(ind);
+      scheduleTabIndicatorRender(tabId);
+      return;
+    }
     const keep = new Set((Array.isArray(msg.keepTabIds) ? msg.keepTabIds : []).map(Number));
     clearEndedTabEmulations(keep).catch(() => {});
     for (const [tabId, session] of state.tabSessions) {
@@ -737,6 +757,9 @@ function handleTabControlMessage(msg) {
         resetIdleTimer(tabId);
       }
       if (ind) ind.humanHandoff = false;
+      if (!session.activity && !session.privateHandoff && state.recorder?.tabId !== tabId) {
+        stopCapturePump(session);
+      }
       if (!ind || (!ind.controlled && !ind.stopped)) continue;
       ind.controlled = false;
       ind.stopped = false;
@@ -757,7 +780,14 @@ function scheduleTabIndicatorRender(tabId) {
   ind.renderChain = ind.renderChain
     .then(async () => {
       ind.renderQueued = false;
-      await renderTabIndicatorNow(tabId, session);
+      // While a render runs the page may already paint (or still show) the pill before its report comes back:
+      // captures wait for it and frames count as possibly showing the indicator.
+      ind.renderInFlight = true;
+      try {
+        await renderTabIndicatorNow(tabId, session);
+      } finally {
+        ind.renderInFlight = false;
+      }
     })
     .catch(() => {});
 }
@@ -779,7 +809,14 @@ async function renderTabIndicatorNow(tabId, session) {
   const visible = wanted ? await isTabVisibleToUser(tabId) : false;
   if (!current()) return;
   if (!wanted) {
+    if (ind.renderRetryTimer) {
+      clearTimeout(ind.renderRetryTimer);
+      ind.renderRetryTimer = null;
+    }
+    const wasShown = ind.shown;
     if (ind.mounted) await callTabIndicatorPage(tabId, session, { op: "remove" }, { create: false });
+    // The grace window starts once the removal has reached the page, not when it was requested.
+    if (wasShown) ind.lastHiddenAt = Date.now();
     ind.mounted = false;
     ind.shown = false;
     ind.pill = null;
@@ -801,20 +838,39 @@ async function renderTabIndicatorNow(tabId, session) {
       token: ind.token,
       inert: ind.inert
     });
-    applyTabIndicatorReport(ind, result);
+    applyTabIndicatorReport(ind, result, { expectVisible: visible });
+    if (visible && !ind.shown && !ind.stopped && !ind.renderRetryTimer) {
+      // A busy page or early navigation commit can reject one render call: retry quickly so the pill never vanishes.
+      ind.renderRetryTimer = setTimeout(() => {
+        ind.renderRetryTimer = null;
+        if (state.tabSessions.get(tabId) === session && session.attached && (ind.controlled || ind.recording) && !ind.stopped) {
+          scheduleTabIndicatorRender(tabId);
+        }
+      }, 250);
+    } else if (ind.shown && ind.renderRetryTimer) {
+      clearTimeout(ind.renderRetryTimer);
+      ind.renderRetryTimer = null;
+    }
   }
   updateTabIndicatorHeartbeat();
 }
 
-function applyTabIndicatorReport(ind, result) {
+function applyTabIndicatorReport(ind, result, { expectVisible = false } = {}) {
   if (!result) {
-    ind.shown = false;
-    ind.pill = null;
+    // Keep the previous shown/mounted state on a transient timeout while the tab is still expected to be visible,
+    // so the heartbeat keeps running and renews the lease on the next tick instead of letting the pill expire.
+    if (!expectVisible) {
+      if (ind.shown) ind.lastHiddenAt = Date.now();
+      ind.shown = false;
+      ind.pill = null;
+    }
     return;
   }
+  const wasShown = ind.shown;
   ind.mounted = Boolean(result.mounted);
   if (ind.mounted) ind.everMounted = true;
   ind.shown = Boolean(result.shown);
+  if (wasShown && !ind.shown) ind.lastHiddenAt = Date.now();
   ind.pill = result.pill || null;
 }
 
@@ -822,7 +878,8 @@ function applyTabIndicatorReport(ind, result) {
 function updateTabIndicatorHeartbeat() {
   let any = false;
   for (const session of state.tabSessions.values()) {
-    if (session.attached && session.tabIndicator?.shown && !session.tabIndicator.stopped) {
+    const ind = session.tabIndicator;
+    if (session.attached && ind?.shown && !ind.stopped && (ind.controlled || ind.recording)) {
       any = true;
       break;
     }
@@ -830,7 +887,8 @@ function updateTabIndicatorHeartbeat() {
   if (any && !tabIndicatorHeartbeat) {
     tabIndicatorHeartbeat = setInterval(() => {
       for (const [tabId, session] of state.tabSessions) {
-        if (session.attached && session.tabIndicator?.shown && !session.tabIndicator.stopped) {
+        const ind = session.tabIndicator;
+        if (session.attached && ind?.shown && !ind.stopped && (ind.controlled || ind.recording)) {
           scheduleTabIndicatorRender(tabId);
         }
       }
@@ -968,14 +1026,18 @@ async function tabIndicatorBeforeDetach(tabId, session) {
   updateTabIndicatorHeartbeat();
 }
 
-// Serialize captures that share the same overlay. A failed hide cannot be certified for the live preview.
+// Serialize explicit agent screenshot captures that hide the overlay. Only hides when the pill is actually shown on screen.
 async function withTabIndicatorHidden(tabId, capture, { requireClean = false } = {}) {
   const session = state.tabSessions.get(tabId);
   const ind = session?.tabIndicator;
-  if (!ind?.everMounted && !ind?.mounted) return capture();
+  // `renderQueued` drops back to false when a render starts, so an in-flight render must also wait for the chain.
+  if (!ind || (!ind.shown && !ind.renderQueued && !ind.renderInFlight && !(requireClean && ind.mounted))) {
+    return capture();
+  }
   const pending = ind.captureChain.then(async () => {
     await ind.renderChain;
     if (state.tabSessions.get(tabId) !== session || !session.attached || session.privateHandoff) throw CANCELLED_ERROR;
+    if (!ind.shown && (!requireClean || !ind.mounted)) return capture();
     if (!requireClean && !ind.mounted && ind.contextId == null) return capture();
     const hidden = await callTabIndicatorPage(tabId, session, {
       op: "capture", hidden: true, preview: requireClean
@@ -1020,10 +1082,16 @@ async function tabIndicatorBeforeAgentPointer(tabId, method, params) {
   await callTabIndicatorPage(tabId, session, { op: "inert", inert: true }, { create: false });
 }
 
-// Screencast frames can arrive after an overlay change. Once a tab may have painted the indicator, only an
-// explicit clean capture is suitable for preview or vision.
+// Screencast frames can arrive slightly after an overlay hides. Flag frames while the pill is shown (or within
+// a brief grace window after hiding) so agent vision/diff never reuses pixels that might contain the pill,
+// without ever hiding the pill during live preview streaming.
+const TAB_INDICATOR_HIDE_GRACE_MS = 250;
 function tabIndicatorFrameFlag(tabId) {
-  return state.tabSessions.get(tabId)?.tabIndicator?.everMounted ? true : undefined;
+  const ind = state.tabSessions.get(tabId)?.tabIndicator;
+  if (!ind) return undefined;
+  if (ind.shown || ind.renderInFlight) return true;
+  if (ind.lastHiddenAt && Date.now() - ind.lastHiddenAt < TAB_INDICATOR_HIDE_GRACE_MS) return true;
+  return undefined;
 }
 
 function handleTabIndicatorBinding(tabId, session, params) {

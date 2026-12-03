@@ -336,7 +336,7 @@ test("frames that show the indicator are flagged, so the app's vision does not r
   assert.equal("indicator" in frames.filter((f) => f.tabId === HIDDEN).at(-1), false);
 });
 
-test("the live preview captures clean pixels and ignores repaints from restoring the browser indicator", async (t) => {
+test("live preview streams directly without hiding or blinking the visible tab pill, while still flagging frames for vision", async (t) => {
   const { sb, pages } = withSandbox(t, {
     fallback(tabId, method, _params, fakePages) {
       if (method === "Page.captureScreenshot") return { data: fakePages.page(tabId).shown ? "painted" : "clean" };
@@ -345,22 +345,158 @@ test("the live preview captures clean pixels and ignores repaints from restoring
   await observe(sb, VISIBLE);
   const page = pages.page(VISIBLE);
   await waitFor(() => page.shown && sb.eval("!state.tabSessions.get(31).captureInFlight"), "the indicator to show");
+  const captureHidesBefore = page.calls.filter((c) => c?.op === "capture" && c.hidden === true).length;
+
   const requestId = "preview-test";
   await sb.call("startTabActivity", VISIBLE, requestId);
   const preview = () => sb.sent.filter((frame) => frame.type === "frame" && frame.requestId === requestId);
-  await waitFor(() => preview().length === 1 && page.shown, "a clean start frame and restored indicator");
-  assert.equal(preview()[0].jpegBase64, "clean");
-  assert.equal(preview()[0].indicator, false);
+  await waitFor(() => preview().length >= 1 && page.shown, "a start frame while pill stays visible");
+  assert.equal(preview()[0].jpegBase64, "painted");
+  assert.equal(preview()[0].indicator, true, "flagged so agent vision never reuses a frame with the pill");
 
-  const cast = (sessionId, timestamp) => sb.debuggerEvent(VISIBLE, "Page.screencastFrame", {
-    data: "painted", sessionId, metadata: { timestamp: timestamp / 1000 }
+  // Screencast frames on a visible tab forward directly without calling withTabIndicatorHidden or blinking the pill.
+  sb.debuggerEvent(VISIBLE, "Page.screencastFrame", {
+    data: "cast-1", sessionId: 1, metadata: { timestamp: Date.now() / 1000 }
   });
-  cast(1, Date.now());
-  assert.equal(sb.eval("state.tabSessions.get(31).previewDebounceTimer"), null, "our own repaint schedules nothing");
-  await waitFor(() => sb.eval("Date.now() > state.tabSessions.get(31).ignorePreviewRepaintsUntil"), "the repaint window to end");
-  cast(2, Date.now());
-  await waitFor(() => preview().length === 2 && page.shown, "a clean refresh from a page repaint");
-  assert.ok(preview().every((frame) => frame.jpegBase64 === "clean" && frame.indicator === false));
+  sb.debuggerEvent(VISIBLE, "Page.screencastFrame", {
+    data: "cast-2", sessionId: 2, metadata: { timestamp: Date.now() / 1000 }
+  });
+  const castFrames = preview().filter((f) => f.jpegBase64.startsWith("cast-"));
+  assert.equal(castFrames.length, 2);
+  assert.ok(castFrames.every((frame) => frame.indicator === true));
+  const captureHidesAfter = page.calls.filter((c) => c?.op === "capture" && c.hidden === true).length;
+  assert.equal(captureHidesAfter, captureHidesBefore, "live preview never hides or blinks the pill");
+  assert.equal(page.shown, true);
+});
+
+test("an agent capture during an in-flight render waits for the pill and hides it", async (t) => {
+  const shownAtCapture = [];
+  const { sb, pages } = withSandbox(t, {
+    fallback: (tabId, method, _params, fakePages) => {
+      if (method === "Page.captureScreenshot" && tabId === VISIBLE) {
+        shownAtCapture.push(fakePages.page(VISIBLE).shown);
+        return { data: JPEG };
+      }
+      return undefined;
+    }
+  });
+  await observe(sb, VISIBLE);
+  const page = pages.page(VISIBLE);
+  await waitFor(() => page.shown, "the indicator to show");
+  await sb.deliver({ type: "tab_control", state: "ended", tabId: VISIBLE, reason: "idle" });
+  await waitFor(() => page.host === null && !indicator(sb, VISIBLE).shown, "the idle end to remove the pill");
+
+  // The page paints the pill as soon as the render reaches it, but its report comes back late (a busy page).
+  sb.eval(`
+    const __origCall = callTabIndicatorPage;
+    callTabIndicatorPage = async (tabId, session, cmd, opts) => {
+      const result = await __origCall(tabId, session, cmd, opts);
+      if (cmd?.op === "render") await new Promise((resolve) => setTimeout(resolve, 60));
+      return result;
+    };
+  `);
+  shownAtCapture.length = 0;
+  await observe(sb, VISIBLE, { includeScreenshot: true });
+  assert.ok(shownAtCapture.length >= 1, "observe captured a screenshot");
+  assert.deepEqual(shownAtCapture.filter((shown) => shown === true), [], JSON.stringify(shownAtCapture));
+  await waitFor(() => page.shown, "the indicator to come back after the capture");
+});
+
+test("frames count as showing the indicator while a removal is in flight and for the grace window after it lands", async (t) => {
+  const { sb, pages } = withSandbox(t);
+  await observe(sb, VISIBLE);
+  const page = pages.page(VISIBLE);
+  await waitFor(() => page.shown, "the indicator to show");
+  const flag = () => sb.eval(`tabIndicatorFrameFlag(${VISIBLE})`);
+
+  // A slow page: the removal takes longer than the grace window to reach it.
+  sb.eval(`
+    const __origCall = callTabIndicatorPage;
+    callTabIndicatorPage = async (tabId, session, cmd, opts) => {
+      if (cmd?.op === "remove") await new Promise((resolve) => setTimeout(resolve, 350));
+      return __origCall(tabId, session, cmd, opts);
+    };
+  `);
+  await sb.deliver({ type: "tab_control", state: "ended", tabId: VISIBLE, reason: "idle" });
+  await waitFor(() => sb.eval(`state.tabSessions.get(${VISIBLE}).tabIndicator.renderInFlight`), "the removal to start");
+  await sleep(300);
+  assert.equal(page.shown, true, "the pill is still on the page");
+  assert.equal(flag(), true, "flagged while the removal has not landed");
+
+  await waitFor(() => page.host === null, "the removal to land");
+  assert.equal(flag(), true, "flagged during the grace window after the removal");
+  await sleep(300);
+  assert.equal(flag(), undefined, "plain once the grace window has passed");
+});
+
+test("targeted idle tab_control ended removes only that tab's pill and stops its pump without touching active commands or other tabs", async (t) => {
+  const { sb, pages } = withSandbox(t);
+  await observe(sb, VISIBLE);
+  await observe(sb, HIDDEN);
+  const visiblePage = pages.page(VISIBLE);
+  await waitFor(() => visiblePage.shown, "the visible indicator to show");
+  assert.equal(sb.eval(`Boolean(state.tabSessions.get(${HIDDEN})?.capturePumpTimer)`), true);
+
+  // Targeted idle end on HIDDEN stops its background pump and control without disturbing VISIBLE.
+  await sb.deliver({ type: "tab_control", state: "ended", tabId: HIDDEN, reason: "idle" });
+  await waitFor(() => !indicator(sb, HIDDEN).controlled, "hidden tab control to end");
+  assert.equal(sb.eval(`Boolean(state.tabSessions.get(${HIDDEN})?.capturePumpTimer)`), false);
+  assert.equal(sb.attached.has(HIDDEN), true, "debugger stays attached for fast follow-ups");
+  assert.equal(visiblePage.shown, true, "other tabs keep their indicator");
+
+  // While a command is actively executing on VISIBLE, a racing idle end is ignored.
+  const waitForStep = holdActWaitStep(sb);
+  const pending = command(sb, {
+    command: "act", tabId: VISIBLE, returnObservation: false, steps: [{ action: "wait", ms: 1 }]
+  });
+  await waitForStep();
+  await sb.deliver({ type: "tab_control", state: "ended", tabId: VISIBLE, reason: "idle" });
+  await sleep(30);
+  assert.equal(visiblePage.shown, true, "active operation ignores stale idle end");
+  sb.eval("releaseActWaitStep()");
+  await pending;
+
+  // Once idle, targeted idle end removes VISIBLE's pill without detaching the debugger.
+  await sb.deliver({ type: "tab_control", state: "ended", tabId: VISIBLE, reason: "idle" });
+  await waitFor(() => visiblePage.host === null, "visible pill removed on idle");
+  assert.equal(sb.attached.has(VISIBLE), true, "debugger stays warm");
+
+  // A new command on HIDDEN resumes both control and its capture pump.
+  await observe(sb, HIDDEN);
+  assert.equal(indicator(sb, HIDDEN).controlled, true);
+  assert.equal(sb.eval(`Boolean(state.tabSessions.get(${HIDDEN})?.capturePumpTimer)`), true);
+});
+
+test("heartbeat survives a transient CDP timeout without dropping the pill", async (t) => {
+  let dropRenderOnce = false;
+  const { sb, pages } = withSandbox(t, {
+    timing: { leaseMs: 1200, heartbeatMs: 120, cdpTimeoutMs: 40 },
+    fallback() {
+      return undefined;
+    }
+  });
+  await observe(sb, VISIBLE);
+  const page = pages.page(VISIBLE);
+  await waitFor(() => page.shown, "the indicator to show");
+
+  // Simulate one failed/timed-out render call on a busy page.
+  const originalCall = sb.eval("callTabIndicatorPage");
+  sb.eval(`
+    const __origCall = callTabIndicatorPage;
+    let __failedOnce = false;
+    callTabIndicatorPage = async (tabId, session, cmd, opts) => {
+      if (!__failedOnce && cmd?.op === "render") {
+        __failedOnce = true;
+        return null;
+      }
+      return __origCall(tabId, session, cmd, opts);
+    };
+  `);
+  await sleep(400);
+  assert.equal(page.shown, true, "pill stays mounted and renewed across a transient timeout");
+  assert.equal(Boolean(sb.eval("tabIndicatorHeartbeat")), true, "heartbeat kept running");
+  assert.ok(originalCall !== undefined);
+  void dropRenderOnce;
 });
 
 test("the agent's own pointer passes through the pill to the page", async (t) => {

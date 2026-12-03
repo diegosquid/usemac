@@ -4,6 +4,14 @@ import XCTest
 @testable import UseMacProtocol
 
 final class Wave2EngineIntegrationTests: XCTestCase {
+    /// Commands a mock extension received. @unchecked: every access holds `lock`.
+    private final class ReceivedCommands: @unchecked Sendable {
+        private let lock = NSLock()
+        private var items: [(command: String, tabId: Int?)] = []
+        func append(_ command: String, tabId: Int?) { lock.lock(); items.append((command, tabId)); lock.unlock() }
+        func snapshot() -> [(command: String, tabId: Int?)] { lock.lock(); defer { lock.unlock() }; return items }
+    }
+
     private func withBridgeEngine(
         _ body: (UseMacEngineService, UInt16, BridgeKey) async throws -> Void
     ) async throws {
@@ -139,6 +147,63 @@ final class Wave2EngineIntegrationTests: XCTestCase {
             XCTAssertTrue(engine.taskTabs.ownedTabIds(forProfile: "Chrome").isEmpty)
             let completion = engine.completeTaskInline(TaskCompleteParams(keepTabs: true), taskId: taskId)
             XCTAssertEqual(completion.ownTabIds, [73])
+        }
+    }
+
+    /// The task records its tab under the extension's instance key, and the task scope aims a later command at that
+    /// key. With two profiles connected the key has to pick its own profile, not fall through name matching.
+    func testTaskCommandWithoutProfileReachesTheProfileThatOpenedItsTab() async throws {
+        try await withBridgeEngine { engine, port, key in
+            let personalInstance = "0123456789abcdef0123456789abcdef"
+            let workInstance = "fedcba9876543210fedcba9876543210"
+            let personal = try openMockExtensionSocket(port: port)
+            defer { personal.cancel(with: .goingAway, reason: nil) }
+            let work = try openMockExtensionSocket(port: port)
+            defer { work.cancel(with: .goingAway, reason: nil) }
+            _ = try await receiveReady(on: personal, key: key, profile: "Chrome", instanceId: personalInstance)
+            _ = try await receiveReady(on: work, key: key, profile: "DL Tecnologia", instanceId: workInstance)
+            let bothReady = await waitForBridgeCondition { engine.chromeBridge.connectedProfiles().count == 2 }
+            XCTAssertTrue(bothReady)
+            engine.chromeBridge.baseCommandTimeoutSeconds = 3
+            let taskId = engine.startTaskInline(TaskStartParams(), explicitTaskId: nil)
+
+            // The "DL Tecnologia" extension answers every command: `open` creates tab 73, the rest echo their tab with an
+            // empty page snapshot.
+            let commands = ReceivedCommands()
+            let responder = Task {
+                while !Task.isCancelled {
+                    guard let request = try? await receiveBridgeJSON(from: work) else { return }
+                    if await answerTabsLookup(request, on: work, profileName: "DL Tecnologia") { continue }
+                    guard (request["type"] as? String) == "request", let id = request["id"] as? String else { continue }
+                    let command = request["command"] as? String ?? ""
+                    commands.append(command, tabId: request["tabId"] as? Int)
+                    try? await sendBridgeJSON([
+                        "type": "response", "id": id, "ok": true,
+                        "tabId": command == "open" ? 73 : (request["tabId"] as? Int ?? 73), "createdTab": command == "open",
+                        "profileName": "DL Tecnologia", "url": "https://example.com/", "title": "Example",
+                        "snapshot": [
+                            "app": ["pid": 0, "name": "Chrome (DL Tecnologia)", "isActive": false, "isHidden": false],
+                            "timestampMs": 1000, "latencyMs": 1.0, "fromHotCache": false, "elements": [Any]()
+                        ]
+                    ], on: work)
+                }
+            }
+            defer { responder.cancel() }
+
+            let opened = await engine.handle(RPCRequest(
+                method: .browserOpen,
+                browserOpen: BrowserOpenParams(url: "https://example.com/", profile: "DL Tecnologia", taskId: taskId)
+            ))
+            XCTAssertTrue(opened.ok, opened.error?.message ?? "")
+            XCTAssertEqual(commands.snapshot().first?.command, "open")
+
+            let observed = await engine.handle(RPCRequest(
+                method: .browserObserve, browserObserve: BrowserObserveParams(), taskId: taskId
+            ))
+            XCTAssertNotEqual(observed.error?.code, "EXTENSION_NOT_CONNECTED", observed.error?.message ?? "")
+            XCTAssertTrue(observed.ok, observed.error?.message ?? "")
+            let observe = commands.snapshot().first { $0.command == "observe" }
+            XCTAssertEqual(observe?.tabId, 73, "observe should reach the task's tab in the profile that opened it")
         }
     }
 

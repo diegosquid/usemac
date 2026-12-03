@@ -85,7 +85,9 @@ extension ChromeExtensionBridge {
     public func focusPreviewTab(_ operation: BrowserPreviewOperation) async -> String? {
         let bundleId: String? = lock.withLock {
             guard let session = sessions[operation.connectionId], session.isReady,
-                  previewOperationLocked(session: session, tabId: operation.tabId, requestId: operation.requestId) == operation
+                  let activity = session.previewActivities[operation.tabId],
+                  activity.operation == operation,
+                  isPreviewSessionValidLocked(session: session, activity: activity)
             else { return nil }
             return session.browser.bundleId
         }
