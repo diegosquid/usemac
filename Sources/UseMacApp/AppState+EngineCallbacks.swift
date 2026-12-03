@@ -147,43 +147,151 @@ extension AppState {
         let front = hudDeck.first?.browserOperation
         let privacyAllowed = !engine.isKillSwitchTripped() && engine.getGovernancePolicy() != .paused
 
-        // A card leaves when its operation ends, but a quick action would make the preview flash: fade in, fade out.
-        // So a card whose operation ended normally is held for a moment (PreviewCardLifecycle). Anything else (stop,
-        // pause, a tab that turned private or reserved, a lost session) takes its card down at once.
+        // A browser card stays on for the entire agent work session on that tab (executing commands AND thinking
+        // between tool calls) until:
+        // - explicit `task_complete` (brief calm exit hold, then fade out with the page still on it),
+        // - idle timeout with no commands or in-flight task work (retire session + remove Chrome pill, then fade out),
+        // - or an immediate stop/pause/handoff/close/disconnect (card leaves at once, zero linger).
         var leaveNowIds: Set<String> = []
-        var expiredIds: Set<String> = []
-        var shortestHold: TimeInterval?
-        var wentIdle = false
+        var expiringCards: [(cardId: String, operation: BrowserPreviewOperation, endTabControlIfIdle: Bool)] = []
+        var shortestWake: TimeInterval?
+        var deckOperations: Set<BrowserPreviewOperation> = []
+
         for index in hudDeck.indices {
             guard let operation = hudDeck[index].browserOperation else { continue }
+            deckOperations.insert(operation)
             guard privacyAllowed else { leaveNowIds.insert(hudDeck[index].id); continue }
-            if active[operation] != nil { continue }
-            guard engine.chromeBridge.browserPreviewMayLinger(after: operation) else {
+            guard let activity = active[operation] else {
+                if isHUDFadingOut && active.isEmpty && engine.chromeBridge.browserPreviewMayLinger(after: operation) {
+                    // Already fading out cleanly after session retirement; let performHideHUD clear the deck at fade end.
+                    continue
+                }
+                // Removed from bridge: tab closed, debugger detached, human handoff, blocked site, or disconnected.
                 leaveNowIds.insert(hudDeck[index].id)
                 continue
             }
-            let endedAt = hudDeck[index].browserOperationEndedAt ?? now
-            let remaining = PreviewCardLifecycle.browserCardLingerRemaining(
-                shownAt: hudDeck[index].firstShownAt, endedAt: endedAt, now: now
-            )
-            guard remaining > 0 else { expiredIds.insert(hudDeck[index].id); continue }
-            if hudDeck[index].browserOperationEndedAt == nil {
-                hudDeck[index].browserOperationEndedAt = now
-                hudDeck[index].isBusy = false
-                wentIdle = true
+
+            if let taskId = activity.taskId, !taskId.isEmpty {
+                hudDeck[index].taskId = taskId
             }
-            shortestHold = min(shortestHold ?? remaining, remaining)
+            if let agent = activity.agentName, !agent.isEmpty {
+                hudDeck[index].agentName = agent
+            }
+            if hudDeck[index].isBrowserInputBlocked != activity.isBlockedByUser {
+                hudDeck[index].isBrowserInputBlocked = activity.isBlockedByUser
+                if activity.isBlockedByUser {
+                    hudDeck[index].cursorPoint = nil
+                    if index == 0 { clearOverlay() }
+                }
+            }
+
+            let heartbeat = engine.taskHeartbeat(for: activity.taskId, now: now)
+            let hasExplicitTask = activity.taskId != nil && heartbeat?.isRunning == true
+            let hasInFlightTask = heartbeat?.hasInFlightRequests == true
+            let effectiveLastActivity = max(
+                activity.lastEndedAt ?? activity.lastActivityAt,
+                heartbeat?.lastActivityAt ?? .distantPast
+            )
+            if effectiveLastActivity > hudDeck[index].lastActivityDate {
+                hudDeck[index].lastActivityDate = effectiveLastActivity
+            }
+
+            let verdict = PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: activity.isExecuting,
+                isCompleted: activity.isCompleted,
+                hasExplicitTask: hasExplicitTask,
+                hasInFlightTaskRequest: hasInFlightTask,
+                shownAt: hudDeck[index].firstShownAt,
+                lastActivityAt: effectiveLastActivity,
+                completedAt: activity.completedAt,
+                now: now
+            )
+
+            switch verdict {
+            case .executing:
+                hudDeck[index].isBusy = true
+                hudDeck[index].isCompleted = false
+                hudDeck[index].browserOperationEndedAt = nil
+                if !activity.isExecuting && hasInFlightTask {
+                    // Kept alive by an in-flight request elsewhere in the same task: re-check soon in case it finishes.
+                    shortestWake = min(shortestWake ?? 2.0, 2.0)
+                }
+            case .hold(let remaining, let isBusy):
+                hudDeck[index].isBusy = isBusy
+                hudDeck[index].isCompleted = activity.isCompleted
+                hudDeck[index].browserOperationEndedAt = activity.completedAt ?? activity.lastEndedAt
+                shortestWake = min(shortestWake ?? remaining, remaining)
+            case .expireIdle:
+                if isHUDManuallyPinned {
+                    if hudDeck[index].isBusy {
+                        hudDeck[index].isBusy = false
+                        engine.chromeBridge.endIdleTabControlIfNotExecuting(operation)
+                    }
+                } else {
+                    expiringCards.append((hudDeck[index].id, operation, true))
+                }
+            case .expireCompleted:
+                expiringCards.append((hudDeck[index].id, operation, false))
+            }
         }
+
+        // Also track active bridge sessions not currently in the HUD deck (e.g. user dismissed the preview or a fast
+        // command ended before producing a frame) so their idle timeout still retires them and clears the Chrome pill.
+        for (operation, activity) in active where !deckOperations.contains(operation) {
+            let heartbeat = engine.taskHeartbeat(for: activity.taskId, now: now)
+            let hasExplicitTask = activity.taskId != nil && heartbeat?.isRunning == true
+            let hasInFlightTask = heartbeat?.hasInFlightRequests == true
+            let effectiveLastActivity = max(
+                activity.lastEndedAt ?? activity.lastActivityAt,
+                heartbeat?.lastActivityAt ?? .distantPast
+            )
+            let verdict = PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: activity.isExecuting,
+                isCompleted: activity.isCompleted,
+                hasExplicitTask: hasExplicitTask,
+                hasInFlightTaskRequest: hasInFlightTask,
+                shownAt: activity.startedAt,
+                lastActivityAt: effectiveLastActivity,
+                completedAt: activity.completedAt,
+                now: now
+            )
+            switch verdict {
+            case .executing:
+                if !activity.isExecuting && hasInFlightTask {
+                    shortestWake = min(shortestWake ?? 2.0, 2.0)
+                }
+            case .hold(let remaining, _):
+                shortestWake = min(shortestWake ?? remaining, remaining)
+            case .expireIdle:
+                engine.chromeBridge.retirePreviewSession(operation, endTabControlIfIdle: true, notify: false)
+            case .expireCompleted:
+                engine.chromeBridge.retirePreviewSession(operation, endTabControlIfIdle: false, notify: false)
+            }
+        }
+
+        var expiredIds: Set<String> = []
+        for entry in expiringCards {
+            // Race guard: if a new command resumed executing on this tab just before retirement, keep the card.
+            if engine.chromeBridge.retirePreviewSession(
+                entry.operation,
+                endTabControlIfIdle: entry.endTabControlIfIdle,
+                notify: false
+            ) {
+                expiredIds.insert(entry.cardId)
+            }
+        }
+
         browserLingerTask?.cancel()
         browserLingerTask = nil
-        if let shortestHold {
+        if let shortestWake {
             browserLingerTask = Task { @MainActor [weak self] in
-                // A hair past the due time, so the card is due when this runs.
-                try? await Task.sleep(for: .seconds(shortestHold + 0.02))
+                // A hair past the due time, so the session is due when this runs.
+                try? await Task.sleep(for: .seconds(shortestWake + 0.05))
                 guard !Task.isCancelled else { return }
                 self?.reconcileBrowserPreview()
             }
         }
+
         let leavingIds = leaveNowIds.union(expiredIds)
         if !leavingIds.isEmpty {
             // The last card leaves in the normal course (nothing private, stopped or paused): fade the preview out with
@@ -192,6 +300,7 @@ extension AppState {
             if leaveNowIds.isEmpty, !hudDeck.contains(where: { !leavingIds.contains($0.id) }),
                isHUDVisible, !isHUDManuallyPinned, !status.killSwitchTripped, status.policy != .paused {
                 isAgentBusy = false
+                clearActivityIndicator()
                 clearOverlay()
                 hideHUD(userInitiated: false)
                 return
@@ -203,18 +312,15 @@ extension AppState {
                 removeLeaving()
             }
         }
-        if !leavingIds.isEmpty || wentIdle {
-            isAgentBusy = hudDeck.contains(where: \.isBusy)
+
+        let nowBusy = hudDeck.contains(where: \.isBusy)
+        isAgentBusy = nowBusy
+        if nowBusy {
+            pulseActivityIndicator()
+        } else if !leavingIds.isEmpty {
+            clearActivityIndicator()
         }
-        for index in hudDeck.indices {
-            guard let operation = hudDeck[index].browserOperation, let activity = active[operation] else { continue }
-            guard hudDeck[index].isBrowserInputBlocked != activity.isBlockedByUser else { continue }
-            hudDeck[index].isBrowserInputBlocked = activity.isBlockedByUser
-            if activity.isBlockedByUser {
-                hudDeck[index].cursorPoint = nil
-                if index == 0 { clearOverlay() }
-            }
-        }
+
         guard let front, front != hudDeck.first?.browserOperation else { return }
         clearOverlay()
         videoSink.reset()
@@ -263,14 +369,19 @@ extension AppState {
         upsertHUDCard(
             id: id, isBrowser: true, browserProfile: frame.profileName, browserTabId: operation.tabId,
             browserUrl: frame.url, browserOperation: operation, title: title, previewImage: image,
-            sourceBounds: bounds, isBusy: true, isBrowserInputBlocked: activity.isBlockedByUser,
-            taskId: activity.taskId, agentName: activity.agentName,
+            sourceBounds: bounds, isBusy: !activity.isCompleted, isBrowserInputBlocked: activity.isBlockedByUser,
+            isCompleted: activity.isCompleted, taskId: activity.taskId, agentName: activity.agentName,
             refreshAgentActivity: firstFrame
         )
         if firstFrame {
-            isAgentBusy = true
-            pulseActivityIndicator()
+            isAgentBusy = hudDeck.contains(where: \.isBusy)
+            if !activity.isCompleted {
+                pulseActivityIndicator()
+            }
             deckCardDidRecordActivity(cardId: id)
+            // Arm the session timer immediately if the operation already transitioned to `.waiting` or `.completed`
+            // before its first frame finished decoding.
+            reconcileBrowserPreview()
         }
         if hudDeck.first?.browserOperation == operation {
             showingFrozenBrowserFrame = true
@@ -279,7 +390,7 @@ extension AppState {
             videoSink.pushCGImage(image, sourceBounds: bounds, sourceName: title)
         }
         let recentlyDismissed = lastUserDismissDate.map { Date().timeIntervalSince($0) < 4 } ?? false
-        if autoShowHUDOnActivity && !isHUDVisible && !recentlyDismissed {
+        if autoShowHUDOnActivity && (!isHUDVisible || isHUDFadingOut) && !recentlyDismissed {
             showHUD(manual: false)
         }
     }

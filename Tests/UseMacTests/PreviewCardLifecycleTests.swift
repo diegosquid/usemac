@@ -9,7 +9,7 @@ final class PreviewCardLifecycleTests: XCTestCase {
 
     func testGhostCardLeaves() {
         let ghost = PreviewCardLifecycle.Card(
-            isBrowser: false, isBusy: true, lastActivity: now.addingTimeInterval(-20)
+            isBrowser: false, isBusy: true, lastActivity: now.addingTimeInterval(-30)
         )
         XCTAssertEqual(PreviewCardLifecycle.sweep(ghost, now: now), .remove)
     }
@@ -17,7 +17,7 @@ final class PreviewCardLifecycleTests: XCTestCase {
     func testPinnedCardStaysButLosesTheBusyDotWhenItTimesOut() {
         var card = PreviewCardLifecycle.Card(
             isBrowser: false, isFront: true, hasPreview: true, isBusy: true,
-            lastActivity: now.addingTimeInterval(-60), hasExplicitTask: true, isPinned: true
+            lastActivity: now.addingTimeInterval(-90), hasExplicitTask: true, isPinned: true
         )
         XCTAssertEqual(PreviewCardLifecycle.sweep(card, now: now), .settle)
         card.isBusy = false
@@ -31,21 +31,29 @@ final class PreviewCardLifecycleTests: XCTestCase {
         XCTAssertEqual(PreviewCardLifecycle.sweep(tab, now: now), .keep)
     }
 
-    func testAdHocFrontCardTimesOutAtTwentySecondsEvenWithAPreview() {
+    func testAdHocFrontCardTimesOutAtThirtySecondsEvenWithAPreview() {
         let front = PreviewCardLifecycle.Card(
             isBrowser: false, isFront: true, hasPreview: true, isBusy: true, lastActivity: now
         )
-        XCTAssertEqual(PreviewCardLifecycle.sweep(front, now: now.addingTimeInterval(19)), .keep)
-        XCTAssertEqual(PreviewCardLifecycle.sweep(front, now: now.addingTimeInterval(20)), .remove)
+        XCTAssertEqual(PreviewCardLifecycle.sweep(front, now: now.addingTimeInterval(29)), .keep)
+        XCTAssertEqual(PreviewCardLifecycle.sweep(front, now: now.addingTimeInterval(30)), .remove)
     }
 
-    func testExplicitTaskStaysAtThirtySecondsAndTimesOutAtSixty() {
+    func testExplicitTaskStaysAtSixtySecondsAndTimesOutAtNinety() {
         let front = PreviewCardLifecycle.Card(
             isBrowser: true, isFront: true, hasPreview: true, isBusy: true, lastActivity: now, hasExplicitTask: true
         )
-        XCTAssertEqual(PreviewCardLifecycle.sweep(front, now: now.addingTimeInterval(30)), .keep)
-        XCTAssertEqual(PreviewCardLifecycle.sweep(front, now: now.addingTimeInterval(60)), .remove)
-        XCTAssertEqual(PreviewCardLifecycle.sweep(front, now: now.addingTimeInterval(61)), .remove)
+        XCTAssertEqual(PreviewCardLifecycle.sweep(front, now: now.addingTimeInterval(60)), .keep)
+        XCTAssertEqual(PreviewCardLifecycle.sweep(front, now: now.addingTimeInterval(90)), .remove)
+        XCTAssertEqual(PreviewCardLifecycle.sweep(front, now: now.addingTimeInterval(91)), .remove)
+    }
+
+    func testInFlightRequestPreventsIdleTimeout() {
+        let running = PreviewCardLifecycle.Card(
+            isBrowser: false, isFront: true, hasPreview: true, isBusy: true,
+            lastActivity: now.addingTimeInterval(-120), hasExplicitTask: false, hasInFlightRequest: true
+        )
+        XCTAssertEqual(PreviewCardLifecycle.sweep(running, now: now), .keep)
     }
 
     func testCardOfAnAppThatQuitLeavesEvenInFrontAndPinned() {
@@ -60,7 +68,7 @@ final class PreviewCardLifecycleTests: XCTestCase {
 
     func testQuietBrowserPlaceholderLeaves() {
         let placeholder = PreviewCardLifecycle.Card(
-            isBrowser: true, isBusy: true, lastActivity: now.addingTimeInterval(-60), hasExplicitTask: true
+            isBrowser: true, isBusy: true, lastActivity: now.addingTimeInterval(-90), hasExplicitTask: true
         )
         XCTAssertEqual(PreviewCardLifecycle.sweep(placeholder, now: now), .remove)
     }
@@ -75,13 +83,13 @@ final class PreviewCardLifecycleTests: XCTestCase {
     }
 
     func testIdleTimeoutHelpersUseTheLastAgentActivityAndTaskType() {
-        XCTAssertEqual(PreviewCardLifecycle.quietSettleSeconds, 60)
-        XCTAssertEqual(PreviewCardLifecycle.idleTimeoutSeconds(hasExplicitTask: false), 20)
-        XCTAssertEqual(PreviewCardLifecycle.idleTimeoutSeconds(hasExplicitTask: true), 60)
-        XCTAssertFalse(PreviewCardLifecycle.isIdleTimedOut(lastAgentActivity: now, hasExplicitTask: false, now: now.addingTimeInterval(19)))
-        XCTAssertTrue(PreviewCardLifecycle.isIdleTimedOut(lastAgentActivity: now, hasExplicitTask: false, now: now.addingTimeInterval(20)))
-        XCTAssertFalse(PreviewCardLifecycle.isIdleTimedOut(lastAgentActivity: now, hasExplicitTask: true, now: now.addingTimeInterval(59)))
-        XCTAssertTrue(PreviewCardLifecycle.isIdleTimedOut(lastAgentActivity: now, hasExplicitTask: true, now: now.addingTimeInterval(60)))
+        XCTAssertEqual(PreviewCardLifecycle.quietSettleSeconds, 90)
+        XCTAssertEqual(PreviewCardLifecycle.idleTimeoutSeconds(hasExplicitTask: false), 30)
+        XCTAssertEqual(PreviewCardLifecycle.idleTimeoutSeconds(hasExplicitTask: true), 90)
+        XCTAssertFalse(PreviewCardLifecycle.isIdleTimedOut(lastAgentActivity: now, hasExplicitTask: false, now: now.addingTimeInterval(29)))
+        XCTAssertTrue(PreviewCardLifecycle.isIdleTimedOut(lastAgentActivity: now, hasExplicitTask: false, now: now.addingTimeInterval(30)))
+        XCTAssertFalse(PreviewCardLifecycle.isIdleTimedOut(lastAgentActivity: now, hasExplicitTask: true, now: now.addingTimeInterval(89)))
+        XCTAssertTrue(PreviewCardLifecycle.isIdleTimedOut(lastAgentActivity: now, hasExplicitTask: true, now: now.addingTimeInterval(90)))
     }
 
     // MARK: task_complete
@@ -159,6 +167,91 @@ final class PreviewCardLifecycleTests: XCTestCase {
             isBrowser: true, browserTabId: 11, appPid: 301,
             finishedTabIds: [11], finishedTabId: nil, finishedAppPid: 300, finishedAppPids: []
         ))
+    }
+
+    // MARK: Browser work session lifecycle
+
+    func testBrowserSessionStaysOnWhileExecutingAndWhileAgentThinksBetweenCommands() {
+        // Executing never times out even after a long wait.
+        XCTAssertEqual(
+            PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: true, isCompleted: false, hasExplicitTask: false,
+                shownAt: now.addingTimeInterval(-200), lastActivityAt: now.addingTimeInterval(-200),
+                completedAt: nil, now: now
+            ),
+            .executing
+        )
+        // Ad-hoc session stays busy during LLM thinking pauses up to 30s, then expires idle.
+        XCTAssertEqual(
+            PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: false, isCompleted: false, hasExplicitTask: false,
+                shownAt: now.addingTimeInterval(-15), lastActivityAt: now.addingTimeInterval(-12),
+                completedAt: nil, now: now
+            ),
+            .hold(after: 18, isBusy: true)
+        )
+        XCTAssertEqual(
+            PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: false, isCompleted: false, hasExplicitTask: false,
+                shownAt: now.addingTimeInterval(-35), lastActivityAt: now.addingTimeInterval(-30),
+                completedAt: nil, now: now
+            ),
+            .expireIdle
+        )
+        // Explicit task stays busy across longer pauses (up to 90s) and indefinitely while another request of the task is in flight.
+        XCTAssertEqual(
+            PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: false, isCompleted: false, hasExplicitTask: true,
+                shownAt: now.addingTimeInterval(-60), lastActivityAt: now.addingTimeInterval(-45),
+                completedAt: nil, now: now
+            ),
+            .hold(after: 45, isBusy: true)
+        )
+        XCTAssertEqual(
+            PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: false, isCompleted: false, hasExplicitTask: true, hasInFlightTaskRequest: true,
+                shownAt: now.addingTimeInterval(-200), lastActivityAt: now.addingTimeInterval(-200),
+                completedAt: nil, now: now
+            ),
+            .executing
+        )
+        XCTAssertEqual(
+            PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: false, isCompleted: false, hasExplicitTask: true,
+                shownAt: now.addingTimeInterval(-100), lastActivityAt: now.addingTimeInterval(-90),
+                completedAt: nil, now: now
+            ),
+            .expireIdle
+        )
+    }
+
+    func testCompletedBrowserSessionExitsCalmlyAndPromptly() {
+        // Long session finishes via task_complete: holds only the brief completed hold (0.8s), then expires completed.
+        XCTAssertEqual(
+            PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: false, isCompleted: true, hasExplicitTask: true,
+                shownAt: now.addingTimeInterval(-30), lastActivityAt: now,
+                completedAt: now, now: now
+            ),
+            .hold(after: PreviewCardLifecycle.browserCardCompletedHoldSeconds, isBusy: false)
+        )
+        XCTAssertEqual(
+            PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: false, isCompleted: true, hasExplicitTask: true,
+                shownAt: now.addingTimeInterval(-30), lastActivityAt: now.addingTimeInterval(-1),
+                completedAt: now.addingTimeInterval(-1), now: now
+            ),
+            .expireCompleted
+        )
+        // Sub-second one-shot task still honors minimum visible time (1.6s) so it never flashes.
+        XCTAssertEqual(
+            PreviewCardLifecycle.evaluateBrowserSession(
+                isExecuting: false, isCompleted: true, hasExplicitTask: true,
+                shownAt: now, lastActivityAt: now,
+                completedAt: now, now: now
+            ),
+            .hold(after: PreviewCardLifecycle.browserCardMinimumVisibleSeconds, isBusy: false)
+        )
     }
 
     // MARK: A browser card whose operation ended

@@ -192,7 +192,7 @@ extension ChromeExtensionBridge {
             lock.unlock()
             return
         }
-        let previewOperation = previewOperationLocked(session: session, tabId: payload.tabId, requestId: payload.requestId)
+        let previewOperation = previewOperationForFrameLocked(session: session, tabId: payload.tabId, requestId: payload.requestId)
         guard payload.requestId == nil || previewOperation != nil else {
             lock.unlock()
             return
@@ -239,7 +239,10 @@ extension ChromeExtensionBridge {
             profilesHandler?(snapshot)
         }
         frameHandler?(payload.tabId, jpegData, width, height, profileName, title)
-        if let previewOperation, !cached.showsIndicator { previewHandler?(previewOperation, cached) }
+        // Human-facing live preview accepts screencast frames even when the tab indicator pill is on screen,
+        // so the extension never needs to hide/blink the pill. `cached.showsIndicator` still prevents agent vision/diff
+        // from reusing indicator frames.
+        if let previewOperation { previewHandler?(previewOperation, cached) }
     }
 
     private func handleCursor(_ payload: CursorPayload, sessionId: String) {
@@ -252,7 +255,7 @@ extension ChromeExtensionBridge {
         let resolvedTabId = payload.tabId ?? session.streamingTabId
         let profileName = session.profileName
         let handler = _onBrowserCursor
-        let previewOperation = previewOperationLocked(session: session, tabId: payload.tabId, requestId: payload.requestId)
+        let previewOperation = previewOperationForCursorLocked(session: session, tabId: payload.tabId, requestId: payload.requestId)
         let previewHandler = _onBrowserPreviewCursor
         lock.unlock()
 

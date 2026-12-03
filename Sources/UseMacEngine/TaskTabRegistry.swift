@@ -74,15 +74,31 @@ public final class TaskTabRegistry: @unchecked Sendable {
         var profile: String?
     }
 
+    /// Live status of a running task for preview/card lifecycle decisions.
+    public struct TaskHeartbeat: Equatable, Sendable {
+        public let isRunning: Bool
+        public let hasInFlightRequests: Bool
+        public let lastActivityAt: Date?
+
+        public init(isRunning: Bool, hasInFlightRequests: Bool, lastActivityAt: Date?) {
+            self.isRunning = isRunning
+            self.hasInFlightRequests = hasInFlightRequests
+            self.lastActivityAt = lastActivityAt
+        }
+    }
+
     /// What `task_complete` should do.
     public struct Completion: Equatable, Sendable {
         /// The task that finished, when UseMac could tell.
         public var taskId: String?
         /// Tabs the cleanup must keep open on top of the caller's `keepTabIds`: those other running tasks own.
         public var protectedTabIds: Set<Int>
-        /// The finished task's own tabs, to mark only their preview cards as done. Nil when no task is running at all,
+        /// The finished task's own tabs (tabs UseMac opened), to close on cleanup. Nil when no task is running at all,
         /// so every card belongs to whoever finished (the behavior before tasks existed).
         public var ownTabIds: Set<Int>?
+        /// All tabs the finished task worked in (opened, leased, or recently touched — including existing user tabs),
+        /// used to finish their preview cards and tab indicator pills without closing user tabs.
+        public var touchedTabIds: Set<Int>?
         /// What the finished task did. Nil when UseMac could not tell which task finished.
         public var summary: TaskSummary?
         /// Apps the finished task used. Like `ownTabIds`, nil means no running task and an empty set matches none.
@@ -94,11 +110,13 @@ public final class TaskTabRegistry: @unchecked Sendable {
             protectedTabIds: Set<Int>,
             ownTabIds: Set<Int>?,
             summary: TaskSummary?,
-            ownAppPids: Set<Int32>? = nil
+            ownAppPids: Set<Int32>? = nil,
+            touchedTabIds: Set<Int>? = nil
         ) {
             self.taskId = taskId
             self.protectedTabIds = protectedTabIds
             self.ownTabIds = ownTabIds
+            self.touchedTabIds = touchedTabIds ?? ownTabIds
             self.summary = summary
             self.ownAppPids = ownAppPids
         }
@@ -247,6 +265,21 @@ public final class TaskTabRegistry: @unchecked Sendable {
         guard let taskId else { return nil }
         lock.lock(); defer { lock.unlock() }
         return tasks[taskId]?.agent
+    }
+
+    /// Returns live execution/activity status for a task ID.
+    public func heartbeat(for taskId: String, now: Date = Date()) -> TaskHeartbeat {
+        lock.lock()
+        let expiredTaskIds = expire(now: now)
+        defer { unlockAndClearExpiredPins(expiredTaskIds) }
+        guard let task = tasks[taskId] else {
+            return TaskHeartbeat(isRunning: false, hasInFlightRequests: false, lastActivityAt: nil)
+        }
+        return TaskHeartbeat(
+            isRunning: true,
+            hasInFlightRequests: task.inFlightRequests > 0,
+            lastActivityAt: task.lastActivityAt
+        )
     }
 
     /// Refreshes a task's idle lease without counting a request or inferring an owner.
@@ -518,18 +551,19 @@ public final class TaskTabRegistry: @unchecked Sendable {
                 tabsClosing: closing,
                 durationMs: max(0, Int((now.timeIntervalSince(task.startedAt) * 1000).rounded()))
             )
+            let touched = task.tabIds.union(task.leasedTabIds).union(task.recentTabs.map(\.tabId))
             var completion = Completion(
                 taskId: finished, protectedTabIds: allTabsLocked(), ownTabIds: task.tabIds,
-                summary: summary, ownAppPids: task.appPids
+                summary: summary, ownAppPids: task.appPids, touchedTabIds: touched
             )
             completion.tabProfiles = task.tabProfiles
             return completion
         }
         if tasks.isEmpty && Self.clean(taskId) == nil {
-            return Completion(taskId: nil, protectedTabIds: [], ownTabIds: nil, summary: nil)
+            return Completion(taskId: nil, protectedTabIds: [], ownTabIds: nil, summary: nil, touchedTabIds: nil)
         }
         // A task is running but we cannot match the completion: close nothing it owns or mark its cards done.
-        return Completion(taskId: nil, protectedTabIds: allTabsLocked(), ownTabIds: [], summary: nil, ownAppPids: [])
+        return Completion(taskId: nil, protectedTabIds: allTabsLocked(), ownTabIds: [], summary: nil, ownAppPids: [], touchedTabIds: [])
     }
 
     /// Forgets a tab that closed: it no longer belongs to its task, and requests without `tabId` stop going there.
@@ -618,6 +652,9 @@ public final class TaskTabRegistry: @unchecked Sendable {
             return tasks[id] != nil ? id : nil
         }
         if let tabId, let owner = tasks.first(where: { $0.value.tabIds.contains(tabId) })?.key {
+            return owner
+        }
+        if let tabId, let owner = tasks.first(where: { $0.value.leasedTabIds.contains(tabId) })?.key {
             return owner
         }
         return tasks.count == 1 ? tasks.keys.first : nil

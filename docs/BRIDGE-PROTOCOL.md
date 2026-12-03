@@ -139,10 +139,11 @@ Extensions that advertise `tab_activity` send this message once a command is run
 
 The state is `started`, `blocked`, `resumed` or `ended`. The extension sends `blocked` only while an operation is
 at the user-input gate. It tags the operation's `frame` and `cursor` messages with the same `requestId`.
-The daemon associates them with the authenticated connection, exact tab and pending request.
-An untagged frame can still be used by older clients. The current live preview requires a frame from a
-current operation and an extension with this capability. Sending `tab_url` with `removed: true` invalidates
-the tab even if its stream was previously detached. A disconnect invalidates every operation on that connection.
+The daemon tracks a continuous preview work session per tab across consecutive commands: `started` opens or resumes
+the session (`.executing`), `ended` / `response` transitions it to `.waiting` while the agent thinks between tool
+calls, and `task_complete` or idle expiry retires it. Untagged live `frame` messages continue updating the preview
+while the tab's work session is active (`.waiting`). Sending `tab_url` with `removed: true` invalidates the tab even
+if its stream was previously detached. A disconnect invalidates every session on that connection.
 
 ### `cancel` (new, daemon → extension)
 
@@ -365,6 +366,7 @@ world through its existing debugger connection.
 ```json
 {"type":"tab_control","state":"stopped"}
 {"type":"tab_control","state":"ended","keepTabIds":[123]}
+{"type":"tab_control","state":"ended","tabId":123,"reason":"idle"}
 {"type":"tab_control","state":"human_handoff","tabId":123,"title":"Enter the SMS code"}
 {"type":"tab_control","state":"handoff_ended","tabId":123}
 ```
@@ -374,7 +376,7 @@ No `id`, no response. Ignored before `ready`, like `cancel`.
 | `state` | Sent when | Effect |
 | --- | --- | --- |
 | `stopped` | The kill switch trips (sent right before `cancel`), or the policy becomes `paused`. | Every controlled tab's pill says "Stopped" (no Stop button) for 4 s, then the indicator goes away. A tab `cancel` detaches keeps its "Stopped" pill for those 4 s. |
-| `ended` | `task_complete`, with or without `keepTabs`. | The indicator goes away on every controlled tab except `keepTabIds`: the tabs other running tasks still own (`TaskTabRegistry`). A tab kept open with `keepTabIds` loses it too. The next agent command on a tab brings it back. |
+| `ended` | `task_complete`, with or without `keepTabs`; or with `tabId` + `reason: "idle"` when an ad-hoc / abandoned session times out. | On task completion, the indicator goes away on every controlled tab except `keepTabIds` (tabs other running tasks or active sessions own). With `tabId` + `reason: "idle"`, only that tab's indicator and background capture pump stop if no command, recording, or handoff is active, leaving the debugger attached and other tabs untouched. The next agent command on a tab brings it back. |
 | `human_handoff` | The daemon reserves this tab for the user. | Enters private mode for `tabId`: suppresses automation and preview streaming, clears captured console, and revokes recording. A visible tab shows a "Your turn" pill with the optional `title` (shown as text, at most 80 characters) and Done and Cancel (`handoff_decision`). |
 | `handoff_ended` | The user resumes or the handoff terminates. | Leaves private mode on `tabId`; ignores console events older than this transition and restores idle handling. |
 
@@ -409,10 +411,11 @@ ends that handoff only, never the emergency stop. Take over cannot be sent from 
 
 ### `frame.indicator`
 
-`frame` messages carry `"indicator": true` when a screencast frame may contain the tab indicator. The daemon
-excludes these frames from the live preview and vision. During an operation the extension sends clean captures
-when the indicator could be present, with the indicator's pixels briefly suppressed and its controls still active.
-Frames without the field (older extensions) count as plain.
+`frame` messages carry `"indicator": true` when a live preview frame may contain the tab indicator (while the pill is
+visible on screen, or within a brief grace window after hiding). The daemon excludes these frames from agent vision
+and diff baselines so agents never see the pill, while streaming them directly to the human-facing live preview so the
+pill in Chrome never blinks. Explicit agent screenshots (`observe`, `act`, `screenshot`) still hide the pill briefly
+while capturing. Frames without the field (older extensions) count as plain.
 
 
 ## Chrome recorder

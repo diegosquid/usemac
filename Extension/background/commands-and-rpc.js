@@ -1083,7 +1083,7 @@ async function executeActBatch(req, tab, session, cancelToken) {
         screenshotWidth = shot.width;
         screenshotHeight = shot.height;
         screenshotLatencyMs = Math.round((performance.now() - shotStart) * 100) / 100;
-        emitPreviewFrameData(tab.id, shot.data);
+        emitPreviewFrameData(tab.id, shot.data, { verifiedClean: true });
       }
     } catch (_) {}
   } else {

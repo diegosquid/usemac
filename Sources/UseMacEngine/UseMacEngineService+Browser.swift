@@ -620,8 +620,9 @@ extension UseMacEngineService {
             let rawData = rawShot.base64Data.flatMap { Data(base64Encoded: $0) }
                 ?? (try? Data(contentsOf: URL(fileURLWithPath: rawShot.path)))
             if let rawData {
-                if params.diffCrop == true, cachedScreenshotJPEG(forKey: targetKey) == nil, let beforeJPEG = beforeShotFrame?.jpegData {
-                    storeScreenshotJPEG(beforeJPEG, forKey: targetKey)
+                if params.diffCrop == true, cachedScreenshotJPEG(forKey: targetKey) == nil,
+                   let beforeFrame = beforeShotFrame, !beforeFrame.showsIndicator {
+                    storeScreenshotJPEG(beforeFrame.jpegData, forKey: targetKey)
                 }
                 let maxDim = max(params.viewportWidth ?? 1280, params.viewportHeight ?? 1280)
                 let quality = Double(params.quality ?? 84) / 100.0
@@ -803,7 +804,8 @@ extension UseMacEngineService {
             let effectiveAfterJPEG = afterShotJPEG ?? afterFrame?.jpegData
             let effectiveBeforeJPEG: Data? = {
                 if let before = beforeFrame?.jpegData {
-                    if afterShotJPEG != nil || beforeFrame?.capturedAt != afterFrame?.capturedAt {
+                    let indicatorMismatch = afterShotJPEG != nil && beforeFrame?.showsIndicator == true
+                    if !indicatorMismatch, (afterShotJPEG != nil || beforeFrame?.capturedAt != afterFrame?.capturedAt) {
                         return before
                     }
                 }
