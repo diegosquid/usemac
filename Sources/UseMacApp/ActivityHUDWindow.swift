@@ -6,14 +6,8 @@ import SwiftUI
 public final class ActivityHUDPanel: NSPanel {
     public var isProgrammaticSnap: Bool = false
     public var onUserDragEnded: ((CGPoint) -> Void)?
-    public var onPreviewDoubleClicked: (() -> Void)?
 
     private var didDragDuringMouseDown: Bool = false
-    private var mouseDownScreenLoc: CGPoint = .zero
-    private var mouseDownClickCount: Int = 0
-    private var pendingClickCheck: Bool = false
-    private var lastCleanClickUptime: TimeInterval = 0
-    private var lastCleanClickLoc: CGPoint = .zero
     private var moveSamples: [(origin: CGPoint, time: TimeInterval)] = []
 
     public init(contentRect: NSRect) {
@@ -53,55 +47,19 @@ public final class ActivityHUDPanel: NSPanel {
         if event.type == .leftMouseDown {
             isProgrammaticSnap = false
             didDragDuringMouseDown = false
-            mouseDownScreenLoc = NSEvent.mouseLocation
-            mouseDownClickCount = event.clickCount
-            pendingClickCheck = true
             moveSamples.removeAll(keepingCapacity: true)
             moveSamples.append((origin: frame.origin, time: ProcessInfo.processInfo.systemUptime))
 
             super.sendEvent(event)
 
             if didDragDuringMouseDown {
-                pendingClickCheck = false
-                lastCleanClickUptime = 0
                 let velocity = computeReleaseVelocity()
                 onUserDragEnded?(velocity)
-            } else if (NSEvent.pressedMouseButtons & 1) == 0, pendingClickCheck {
-                pendingClickCheck = false
-                handlePotentialCleanClick(at: NSEvent.mouseLocation)
-            }
-            return
-        }
-
-        if event.type == .leftMouseUp {
-            super.sendEvent(event)
-            if pendingClickCheck {
-                pendingClickCheck = false
-                if !didDragDuringMouseDown {
-                    handlePotentialCleanClick(at: NSEvent.mouseLocation)
-                }
             }
             return
         }
 
         super.sendEvent(event)
-    }
-
-    private func handlePotentialCleanClick(at loc: CGPoint) {
-        guard hypot(loc.x - mouseDownScreenLoc.x, loc.y - mouseDownScreenLoc.y) < 4.5 else {
-            lastCleanClickUptime = 0
-            return
-        }
-        let now = ProcessInfo.processInfo.systemUptime
-        let withinInterval = (now - lastCleanClickUptime) <= max(0.35, NSEvent.doubleClickInterval)
-        let withinRadius = hypot(loc.x - lastCleanClickLoc.x, loc.y - lastCleanClickLoc.y) < 10.0
-        if mouseDownClickCount >= 2 || (withinInterval && withinRadius) {
-            lastCleanClickUptime = 0
-            onPreviewDoubleClicked?()
-        } else {
-            lastCleanClickUptime = now
-            lastCleanClickLoc = loc
-        }
     }
 
     @objc private func handleWindowDidMove(_ notification: Notification) {
@@ -186,16 +144,6 @@ public final class ActivityHUDController {
 
         self.panel.onUserDragEnded = { [weak self] velocity in
             self?.handleUserDragEnded(velocity: velocity)
-        }
-        self.panel.onPreviewDoubleClicked = { [weak appState] in
-            guard let appState else { return }
-            if ProcessInfo.processInfo.systemUptime - appState.lastControlTapUptime > 0.25 {
-                if let handoff = appState.activeHumanHandoff {
-                    appState.focusVerifiedHandoffTarget(handoff.target)
-                } else {
-                    appState.activateFrontHUDTarget(dismissAfter: true)
-                }
-            }
         }
 
         appState.onShowHUD = { [weak self] in

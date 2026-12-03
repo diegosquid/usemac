@@ -128,9 +128,19 @@ extension AppState {
         }
     }
 
-    public func dismissAllHUDCards() {
-        markControlTap()
-        hideHUD(userInitiated: true)
+    /// Whether the preview's "go to" button has somewhere to go: the tab or app it shows, or the one that needs the user.
+    public var canActivateFrontHUDTarget: Bool {
+        if activeHumanHandoff != nil { return true }
+        if let front = hudDeck.first {
+            if front.isBrowser { return front.browserOperation != nil }
+            if front.appDescriptor != nil { return true }
+        }
+        return pairedApp != nil || activeTargetApp != nil
+    }
+
+    public var frontHUDTargetHelp: String {
+        let isBrowser = activeHumanHandoff.map { $0.target.kind == .browser } ?? (hudDeck.first?.isBrowser ?? false)
+        return isBrowser ? String(localized: "Go to Tab") : String(localized: "Go to App")
     }
 
     public func activateFrontHUDTarget(dismissAfter: Bool = true) {
