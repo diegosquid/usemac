@@ -469,9 +469,12 @@ extension AppState {
         }
     }
 
-    public func setHUDCorner(_ corner: HUDCorner, snapWindow: Bool = true) {
+    /// Places the preview `offset` inward from `corner`. Picking a corner in Settings puts it right in that corner.
+    public func setHUDCorner(_ corner: HUDCorner, offset: CGSize = .zero, snapWindow: Bool = true) {
         hudCorner = corner
+        hudOffset = offset
         UserDefaults.standard.set(corner.rawValue, forKey: DefaultsKeys.hudCorner)
+        UserDefaults.standard.set([Double(offset.width), Double(offset.height)], forKey: DefaultsKeys.hudOffset)
         if snapWindow {
             onSnapHUDCorner?(corner)
         }

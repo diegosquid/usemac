@@ -20,6 +20,7 @@ final class HUDPromptDock {
         self.hud = hud
 
         appState.$hudCorner.map { _ in () }
+            .merge(with: appState.$hudOffset.map { _ in () })
             .merge(with: appState.$isHUDVisible.map { _ in () })
             .merge(with: appState.$isHUDCollapsed.map { _ in () })
             .merge(with: NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).map { _ in () })
@@ -72,7 +73,11 @@ final class HUDPromptDock {
             ? (besidePreview ? previewFrame.maxY + gap : visible.minY)
             : (besidePreview ? previewFrame.minY - gap : visible.maxY) - total
         let y = min(max(preferredY, visible.minY), max(visible.minY, visible.maxY - total))
-        let x = trailing ? visible.maxX - Self.width : visible.minX
+        // Line up with the preview's outer edge wherever the user put it; without a preview, use the screen's edge.
+        let alignedX = hud.isVisible
+            ? (trailing ? previewFrame.maxX - Self.width : previewFrame.minX)
+            : (trailing ? visible.maxX - Self.width : visible.minX)
+        let x = min(max(alignedX, visible.minX), max(visible.minX, visible.maxX - Self.width))
         var edge = bottom ? y : y + total
         let layout = zip(visiblePanels, heights).map { entry, height in
             let (id, panel) = entry
