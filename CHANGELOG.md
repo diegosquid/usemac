@@ -6,12 +6,17 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-03
+
 ### Changed
 
+- **A steady live preview.** A Chrome preview card now follows the agent's whole piece of work on a tab instead of each command. Consecutive commands keep one card, and it stays live while the agent thinks between calls. It leaves 0.8 s after `task_complete`, after 30 s without commands (90 s for a task started with `usemac start`), or at once on a stop, a pause, a handoff, a closed tab or a lost connection.
+- **The tab pill no longer blinks.** The live preview stopped hiding the pill in Chrome to take its pictures, so the pill stays put while the preview streams. The preview card now shows the pill, and agents' screenshots still never do. The pill is also redrawn after a navigation and recovers from a page that misses one update, and it leaves a tab the agent stopped using once that tab's preview times out.
 - **The Chrome bridge moved to port 23222.** The old port, 49222, is in the range macOS hands out to any app that asks for a free port, so another app (a `cloudflared` tunnel, for one) could take it while UseMac was not running. Chrome then could not reach UseMac. The extension now dials 23222 first and falls back to 49222. UseMac listens on both ports for now, so older extensions keep working until they update.
 
 ### Fixed
 
+- **Tasks work with two Chrome profiles connected.** A task's commands without `--profile` failed with `EXTENSION_NOT_CONNECTED` once more than one Chrome profile was connected. They now reach the profile where the task opened its tab.
 - **A taken bridge port is no longer silent.** When another process holds a bridge port, UseMac keeps trying it every 5 seconds. It says so in `usemac status`, `usemac browser status`, the error agents get and Settings → Chrome Extension, naming the process holding the port when it can.
 
 ## [1.3.0] - 2026-12-02
