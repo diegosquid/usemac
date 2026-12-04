@@ -4,7 +4,7 @@ import UseMacProtocol
 extension UseMacCLI {
     static func handleBrowser(args: [String], options: GlobalOptions) async throws -> Int32 {
         guard let subcommand = args.first else {
-            throw CLIError.usage("Usage: usemac browser <status|tabs|open|observe|extract|batch|screenshot|act|reload-extension> ...")
+            throw CLIError.usage("Usage: usemac browser <status|tabs|open|observe|extract|batch|screenshot|act|permission|reload-extension> ...")
         }
         let rest = Array(args.dropFirst())
         switch subcommand {
@@ -24,12 +24,14 @@ extension UseMacCLI {
             return try await handleBrowserScreenshot(args: rest, options: options)
         case "act":
             return try await handleBrowserAct(args: rest, options: options)
+        case "permission":
+            return try await handleBrowserPermission(args: rest, options: options)
         case "reload-extension":
             return try await handleBrowserReloadExtension(args: rest, options: options)
         case "help":
             return try printHelp(for: ["browser"] + rest.prefix(1))
         default:
-            throw CLIError.usage("Unknown browser subcommand: '\(subcommand)'. Use: status, tabs, open, observe, extract, batch, screenshot, act, reload-extension.")
+            throw CLIError.usage("Unknown browser subcommand: '\(subcommand)'. Use: status, tabs, open, observe, extract, batch, screenshot, act, permission, reload-extension.")
         }
     }
 
@@ -125,6 +127,55 @@ extension UseMacCLI {
         default: break
         }
         return parts.map { " | \($0)" }.joined()
+    }
+
+    private static func handleBrowserPermission(args: [String], options: GlobalOptions) async throws -> Int32 {
+        let parsed = try parseAppAndExtras(
+            args: args, valueFlags: ["--profile", "--tab", "--button"], boolFlags: ["--allow", "--block", "--dismiss", "--no-activate"]
+        )
+        let usage = "Usage: usemac browser permission [--tab <id>] [--profile <name>] [--allow | --block | --dismiss | --button <label>] [--no-activate]"
+        if !parsed.positionals.isEmpty { throw CLIError.usage(usage) }
+        let choices = [
+            parsed.flags.contains("--allow") ? "allow" : nil,
+            parsed.flags.contains("--block") ? "block" : nil,
+            parsed.flags.contains("--dismiss") ? "dismiss" : nil,
+            parsed.values["--button"]
+        ].compactMap { $0 }
+        if choices.count > 1 { throw CLIError.usage("Pass only one of --allow, --block, --dismiss and --button.\n" + usage) }
+        var tabId: Int?
+        if let raw = parsed.values["--tab"] {
+            guard let value = Int(raw) else { throw CLIError.usage("--tab takes a tab id (a number).") }
+            tabId = value
+        }
+        let params = BrowserPermissionParams(
+            profile: parsed.values["--profile"], tabId: tabId, respond: choices.first,
+            activate: parsed.flags.contains("--no-activate") ? false : nil
+        )
+        let req = RPCRequest(method: .browserPermission, browserPermission: params)
+        // executeRPC adds the time an Allow can wait for the user's answer in UseMac's approval prompt.
+        let (res, rttMs, mode) = try await executeRPC(req, options: options, timeoutMs: 20_000)
+        try ensureOK(res)
+        guard let result = res.browserPermission else {
+            throw CLIError.usage("The daemon returned no browserPermission result; update UseMac.")
+        }
+        if options.json {
+            printEncodableJSON(result)
+            return 0
+        }
+        let activated = result.activatedTab == true ? ", tab made active" : ""
+        let restored = result.restoredTabId.map { ", switched back to tab \($0)" } ?? ""
+        guard let prompt = result.prompt else {
+            print(String(format: "[%@] No permission prompt on tab %d%@%@ (%.0f ms)", mode.rawValue, result.tabId, activated, restored, rttMs))
+            return 0
+        }
+        print(String(format: "[%@] Permission prompt on tab %d%@%@ (%.0f ms):", mode.rawValue, result.tabId, activated, restored, rttMs))
+        print("  \(prompt.heading)")
+        for line in prompt.requests { print("  • \(line)") }
+        print("  Buttons: " + prompt.buttons.map { "\"\($0)\"" }.joined(separator: ", "))
+        if let pressed = result.pressed {
+            print("  Pressed \"\(pressed)\"" + (result.closed == true ? " (prompt closed)" : " (prompt still showing)"))
+        }
+        return 0
     }
 
     private static func handleBrowserReloadExtension(args: [String], options: GlobalOptions) async throws -> Int32 {

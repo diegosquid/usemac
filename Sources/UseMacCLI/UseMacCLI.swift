@@ -117,6 +117,7 @@ struct UseMacCLI {
         .setPolicy,
         .pairApp,
         .browserReloadExtension,
+        .browserPermission,
         .reportPrepare,
         .debugCapture
     ]
@@ -986,6 +987,8 @@ struct UseMacCLI {
                                                      Capture the tab or one element at its real size (--width/--height: fit the image in that box)
           browser act '<json>' [--profile <name>] [--tab <id>] [--read-only] [--verify "<condition>"] [--mode <m>] [--diff-crop] [--screenshot]
                                                      Execute BrowserActParams or [ActionStep] in Chrome with optional local verification or screenshot
+          browser permission [--tab <id>] [--allow|--block|--dismiss|--button <label>] [--no-activate]
+                                                     Read or answer Chrome's permission prompt for a tab (e.g. Download multiple files)
           browser reload-extension [--profile <n>] [--force]
                                                      Reload the extension so Chrome runs the code now in its folder (stops running browser work)
           skill list|save|run|delete ...             Manage and deterministically replay saved automation skills

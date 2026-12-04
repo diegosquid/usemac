@@ -104,7 +104,7 @@ extension MCPStdioServer {
         ),
         MCPToolDefinition(
             name: "usemac_act",
-            description: "Run batched UI actions on native app (app/window) or Chrome tab (tabId/profile). Supports drag, native saveFile, match, optional, assert, scrollUntil, fillForm, menuAction, verify, diffCrop, inline task/completeTask.",
+            description: "Run batched UI actions on native app (app/window) or Chrome tab (tabId/profile). Supports drag, native saveFile, match, optional, assert, scrollUntil, fillForm, menuAction, verify, diffCrop, inline task/completeTask. permission (no steps): Chrome's own permission prompt for the tab (multiple downloads, camera).",
             inputSchema: [
                 "type": "object",
                 "properties": [
@@ -132,9 +132,13 @@ extension MCPStdioServer {
                     "dialogPromptText": ["type": "string"],
                     "emulation": ["type": "object"],
                     "task": ["type": "string"],
-                    "completeTask": ["type": "string"]
+                    "completeTask": ["type": "string"],
+                    "permission": [
+                        "type": "string",
+                        "description": "check, allow, block, dismiss or a button label. Allow may wait for the user's OK."
+                    ]
                 ],
-                "required": ["steps"]
+                "required": []
             ],
             annotations: MCPToolAnnotations(
                 title: "Act",

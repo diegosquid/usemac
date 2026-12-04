@@ -741,6 +741,9 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         case .browserReloadExtension:
             response = await handleBrowserReloadExtension(request, startNs: startNs)
 
+        case .browserPermission:
+            response = await handleBrowserPermission(request, startNs: startNs)
+
         case .browserTabs:
             response = await handleBrowserTabs(request, startNs: startNs)
 

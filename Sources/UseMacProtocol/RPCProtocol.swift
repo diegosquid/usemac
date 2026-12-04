@@ -31,6 +31,7 @@ public enum RPCMethod: String, Codable, Sendable, CaseIterable {
     case reportPrepare = "report_prepare"
     case debugCapture = "debug_capture"
     case humanHandoff = "human_handoff"
+    case browserPermission = "browser_permission"
 }
 
 public struct ObserveParams: Codable, Equatable, Sendable {
@@ -109,6 +110,7 @@ public struct RPCRequest: Codable, Sendable {
     public var reportPrepare: ReportPrepareParams?
     public var debugCapture: DebugCaptureParams?
     public var humanHandoff: HumanHandoffParams?
+    public var browserPermission: BrowserPermissionParams?
     /// The caller's agent or client name, independent of whether a task is open.
     public var agent: String?
     /// Optional time (0...30_000 ms, default 0) to wait for another task's window/tab lease to release before returning `TARGET_BUSY`.
@@ -145,7 +147,8 @@ public struct RPCRequest: Codable, Sendable {
         debugCapture: DebugCaptureParams? = nil,
         agent: String? = nil,
         waitForLeaseMs: Int? = nil,
-        humanHandoff: HumanHandoffParams? = nil
+        humanHandoff: HumanHandoffParams? = nil,
+        browserPermission: BrowserPermissionParams? = nil
     ) {
         self.id = id
         self.method = method
@@ -178,6 +181,7 @@ public struct RPCRequest: Codable, Sendable {
         self.agent = agent
         self.waitForLeaseMs = waitForLeaseMs
         self.humanHandoff = humanHandoff
+        self.browserPermission = browserPermission
     }
 
     public init(from decoder: Decoder) throws {
@@ -213,6 +217,7 @@ public struct RPCRequest: Codable, Sendable {
         self.agent = try c.decodeIfPresent(String.self, forKey: .agent)
         self.waitForLeaseMs = try c.decodeIfPresent(Int.self, forKey: .waitForLeaseMs)
         self.humanHandoff = try c.decodeIfPresent(HumanHandoffParams.self, forKey: .humanHandoff)
+        self.browserPermission = try c.decodeIfPresent(BrowserPermissionParams.self, forKey: .browserPermission)
     }
 
     public static let maxWaitForLeaseMs = 30_000
@@ -279,6 +284,8 @@ public struct RPCResponse: Codable, Sendable {
     /// The PNGs `debug_capture` saved.
     public var debugCapture: DebugCaptureResult?
     public var humanHandoff: HumanHandoffResult?
+    /// What `browser_permission` found and pressed.
+    public var browserPermission: BrowserPermissionResult?
     public var error: RPCErrorPayload?
 
     public init(

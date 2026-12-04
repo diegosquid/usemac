@@ -80,7 +80,7 @@ Whenever you automate **Google Chrome**, use the `browser_*` methods (socket), `
 - **Zero-ceremony task lifecycle**: any request accepts top-level `taskStart` (starts a task before executing and returns `taskId`) and `taskComplete` (completes the task after executing and returns `taskSummary`), eliminating extra `task_start` / `task_complete` round trips.
 - A failure answers `{"id": "…", "ok": false, "error": {"code": "…", "message": "…", "hint": "…"}}`. `hint` is optional: UseMac sends it when it knows what you should do next. On `POLICY_BLOCKED` it names the execution mode, pause or Kill Switch that refused the request; on `POLICY_LOCKED`, the current mode.
 
-### All 30 methods
+### All 31 methods
 
 | Method | Description |
 | :--- | :--- |
@@ -103,6 +103,7 @@ Whenever you automate **Google Chrome**, use the `browser_*` methods (socket), `
 | `browser_screenshot` | JPEG of a Chrome tab, an element, a `region`, a `diffCrop: true` dirty region, or the whole page (stitched), saved to a private temp folder (pruned after 30 minutes). |
 | `browser_act` | DOM action steps in a Chrome tab (`match`, `optional`, `assert`, `scrollUntil`, `fillForm`, `drag`, `waitFor` via `MutationObserver`, `uploadFile`), with `dialogAction`, `dialogPromptText`, `waitForLeaseMs`, `readOnly`, `observationMode`, `returnDiffOnly`, `diffCrop`, inline `verify`, or post-action screenshot. Reports `dialogs`, `networkErrors` (4xx/5xx XHRs), `consoleErrors`, `dirtyRect`, and `visualDeltaOCR`. |
 | `browser_batch` | Open and `observe` or `extract` multiple `urls` in parallel Chrome background tabs (`mode`, `extractMode`, `maxElements`, `autoDismissOverlays`, `closeAfter`, `emulation`), enforcing site rules per URL. |
+| `browser_permission` | Read Chrome's own permission prompt for a tab (`"site wants to"` · `Download multiple files`, camera, microphone, location, notifications), which DOM steps and the extension can't reach, and optionally press one of its buttons (`respond`: `allow`, `block`, `dismiss` or an exact label from `buttons`). Chrome shows a prompt only while its tab is active: a background tab is made active to reveal it and the user's tab comes back afterwards (`activate: false` only looks). Returns `browserPermission` {`prompt` {`heading`, `requests`, `buttons`}, `pressed`, `closed`, `activatedTab`, `restoredTabId`}. Allowing waits for the user's OK in Ask mode and is refused in Block sensitive mode; `block` and `dismiss` never ask. |
 | `browser_reload_extension` | Reload the Chrome extension so it runs the code now in its folder, then wait until it has paired again (`profile` optional, `force` to interrupt running commands). Stops every agent's browser work: only when the user asks or nothing else uses Chrome. |
 | `vision_status` | Local Apple Vision OCR readiness (`backend: "apple-vision-ocr"`, `ocrAvailable: true`). Instant and zero-setup. |
 | `vision_query` | On-device Apple Vision OCR (`ocr`, `verify`, `locate`, `diagnose`, `ask`, `describe`) with negation-safe `verify`; `imagePath` must be in the user's temp folder or `/tmp`. |
@@ -376,6 +377,8 @@ Chrome, skills, and on-device Apple Vision OCR (`--profile` only when several pr
 "$USEMAC" browser extract network --url-filter "/api/"
 "$USEMAC" browser extract tables --scan-horizontal --scan-vertical
 "$USEMAC" browser observe --screenshot
+"$USEMAC" browser permission --tab 123               # Chrome's permission prompt for the tab (e.g. Download multiple files)
+"$USEMAC" browser permission --tab 123 --allow       # press Allow (in Ask mode, after the user's OK)
 "$USEMAC" browser reload-extension                   # only when the user asks: stops all browser work
 "$USEMAC" skill list
 "$USEMAC" skill save ...
@@ -527,6 +530,7 @@ UseMac's native overlay marks visible Chromium windows only during restricted-pa
 | `TARGET_NOT_FRONTMOST` | A step needed real input but the app was not in front, or another window was on top of the target window (for keys: the app's focused window was another one). Nothing was sent. | Use a background step (`setValue`, `axAction`, `menuAction`, `scrollIntoView`), or rerun those steps with `foreground: true` / `foregroundFallback: true`. |
 | `USER_ACTIVE` | A foreground burst was refused because the user is typing or using the mouse. | Wait and retry later; never force it. |
 | `SCREEN_LOCKED` | The Mac's screen is locked: a step that needs real keyboard or mouse input, or a foreground burst, was refused, or a capture failed while locked. Nothing was sent. | Use background steps (`setValue`, `axAction`, `menuAction`, `AXPress`) or the `browser_*` methods, or wait until the user unlocks the Mac. Never try to unlock it or type a password. |
+| `PROMPT_GONE` | `browser_permission`: the prompt closed, or the tab moved to another site, before UseMac pressed the button. Nothing was pressed. | Check again with `browser_permission` (no `respond`); answer the new prompt if there is one. |
 | `TARGET_BUSY` | Another running task is working in this window or tab (it leased it with its first action). Nothing ran. | Wait and retry once it finishes, or work in your own window or tab. Observe and screenshot still work. |
 | `RESTRICTED_PAGE` | The Chrome extension can't script this page (Chrome Web Store, `chrome://`). | Use the hybrid flow above. |
 | `CAPTURE_TOO_SMALL` | The captured window is too small to trust (a helper strip or hidden window). | Don't answer from that image. Observe the app, or bring up the right window and retry. |

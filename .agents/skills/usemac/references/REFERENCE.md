@@ -1,10 +1,10 @@
 # UseMac — Complete Reference
 
-Full specification for all 30 methods (Unix socket NDJSON), all 9 MCP tools (plus legacy aliases), the `usemac` CLI, action steps, error codes, problem reporting, and debug capture.
+Full specification for all 31 methods (Unix socket NDJSON), all 9 MCP tools (plus legacy aliases), the `usemac` CLI, action steps, error codes, problem reporting, and debug capture.
 
 ---
 
-## 1. Unix Socket NDJSON — All 30 Methods
+## 1. Unix Socket NDJSON — All 31 Methods
 
 Socket path: `{{USEMAC_SOCKET}}` (default `/tmp/usemac-$UID/usemac.sock`, override with `$USEMAC_SOCKET`). Same-user connections only; one UTF-8 JSON line per message; max request size 16 MiB (`message_too_large`). Connections support **concurrent pipelining** over one persistent socket (responses carry matching `id`). `id` is optional.
 
@@ -31,6 +31,7 @@ Booleans on `act` and `browser_act` default to `stopOnError: true`, `returnObser
 | `browser_screenshot` | JPEG of a Chrome tab, element (`elementId`/`selector`), `region`, `diffCrop: true`, or stitched `fullPage` (up to 16384 CSS px, 40 captures, 12 s; sets `truncated: true` if clipped). Never resizes the tab; `viewportWidth`/`viewportHeight` only cap output image dimensions. |
 | `browser_act` | DOM action steps in a Chrome tab (`match`, `optional`, `assert`, `scrollUntil`, `fillForm`, `drag`, `waitFor` via `MutationObserver`, `uploadFile`, `dialogAction`, `dialogPromptText`, `waitForLeaseMs`, `readOnly`, `verify`, `observationMode`, `returnDiffOnly`, `diffCrop`, `returnImageContent`). Surfaces `dialogs`, `networkErrors` (4xx/5xx XHRs), `consoleErrors`, `dirtyRect`, and `visualDeltaOCR`. |
 | `browser_batch` | Open and `observe` or `extract` multiple `urls` in parallel Chrome background tabs (`mode`, `extractMode`, `maxElements`, `autoDismissOverlays`, `closeAfter`, `emulation`), enforcing site rules per URL. |
+| `browser_permission` | Chrome's own permission prompt for a tab (`Download multiple files`, camera, location…), outside the DOM. `respond`: `allow`, `block`, `dismiss` or an exact label from `buttons`; omit to only read. Activates a background tab to reveal its prompt, then restores the user's tab (`activate: false` only looks). Returns `browserPermission` (`prompt` {`heading`, `requests`, `buttons`}, `pressed`, `closed`, `activatedTab`, `restoredTabId`). Allow waits for approval in `ask`, is refused in `confirmSensitive`. MCP: `usemac_act` with `permission` (`check`, `allow`, …) instead of `steps`; CLI `browser permission --tab <id> [--allow|--block|--dismiss|--button <label>]`. Use it when only the first of several downloads arrives. |
 | `browser_reload_extension` | Reload the Chrome extension and wait up to 15 s for re-pairing (`profile`, `force`). Stops all active browser work in that profile — use only when asked. |
 | `vision_status` | On-device Apple Vision OCR readiness (`backend: "apple-vision-ocr"`, `ocrAvailable: true`). Instant, zero setup. |
 | `vision_query` | On-device Apple Vision OCR (`mode`: `"ocr"`, `"verify"`, `"locate"`, `"diagnose"`, `"ask"`, `"describe"`). Negation-safe `verify`. Accepts `app`, `tabId`, `profile`, `selector`, `elementId`, or `imagePath` (must be in user temp dir or `/tmp`). |
@@ -208,6 +209,7 @@ In Chrome, `browser_open` and `browser_act` intercept JavaScript dialogs (`alert
 | `TARGET_NOT_FRONTMOST` | Step required real input while app/window wasn't frontmost or was covered. Nothing sent. | Use a background AX step (`setValue`, `axAction`, `menuAction`), or rerun with `foreground: true` / `foregroundFallback: true`. |
 | `USER_ACTIVE` | Foreground burst refused because user interacted within 1.5 s (or after `waitForIdleMs`). | Wait and retry later; never force focus. |
 | `SCREEN_LOCKED` | Mac's screen is locked: real-input step or foreground burst refused (nothing sent), or a native capture failed while locked. `status` shows `screenLocked`. | Use background steps (`setValue`, `axAction`, `menuAction`, `AXPress`) or `browser_*`, or wait for the user to unlock. Never try to unlock it or type a password. |
+| `PROMPT_GONE` | `browser_permission`: prompt closed or tab changed site before the press. Nothing pressed. | Check again without `respond`. |
 | `TARGET_BUSY` | Another running task leased this window or tab. Nothing ran. | Wait and retry later, or open your own tab/window; reads still work. |
 | `RESTRICTED_PAGE` | Chrome extension cannot script this page (`chrome://`, Web Store). | Switch to hybrid native Chrome flow above. |
 | `CAPTURE_TOO_SMALL` | Captured window is too small to trust (helper strip/hidden). | Do not rely on image; observe or target the main window. |
