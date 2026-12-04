@@ -403,6 +403,7 @@ private struct ApprovalPromptView: View {
         case .upload: String(localized: "uploads")
         case .script: String(localized: "page scripts")
         case .targetRule: String(localized: "actions in this target")
+        case .sitePermission: String(localized: "site permissions")
         }
     }
 

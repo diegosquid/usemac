@@ -402,6 +402,29 @@ extension MCPStdioServer {
             let codes = receipt.errorCodes.isEmpty ? "no error codes" : receipt.errorCodes.joined(separator: ", ")
             return [.text("Report \(receipt.status) (\(scope), \(receipt.entryCount) audit entries, \(codes)).\n\(receipt.message)")]
 
+        case .browserPermission:
+            guard let result = response.browserPermission else {
+                return [.text("Permission prompt status unavailable")]
+            }
+            var lines: [String] = []
+            let tab = "tab \(result.tabId)"
+            if let prompt = result.prompt {
+                lines.append("Chrome permission prompt on \(tab): \(prompt.heading) \(prompt.requests.joined(separator: "; "))")
+                lines.append("Buttons: " + prompt.buttons.map { "\"\($0)\"" }.joined(separator: ", "))
+            } else {
+                lines.append("No Chrome permission prompt on \(tab).")
+            }
+            if let pressed = result.pressed {
+                lines.append("Pressed \"\(pressed)\"" + (result.closed == true ? "; the prompt closed." : "; the prompt is still showing."))
+            } else if result.prompt != nil {
+                lines.append(#"Next: usemac_act with tabId and permission "allow", "block", "dismiss" or a button label."#)
+            }
+            if result.activatedTab == true {
+                lines.append(result.restoredTabId.map { "Made the tab active to reveal its prompt, then switched back to tab \($0)." }
+                    ?? "Made the tab active to reveal its prompt.")
+            }
+            return [.text(lines.joined(separator: "\n"))]
+
         default:
             return [.text("OK")]
         }

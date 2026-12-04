@@ -6,6 +6,10 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Answer Chrome's permission prompts.** When a site asks for a permission, Chrome shows its own prompt ("flow.google.com wants to · Download multiple files" with Block and Allow) outside the page, where agents couldn't reach it: a page's second and later downloads just never arrived. The new `browser_permission` method (CLI `usemac browser permission`, MCP `usemac_act` with `permission`) reads the prompt for a tab and presses Allow, Block, the close button or any button by its label. Chrome shows a prompt only on the active tab, so UseMac brings a background tab forward in its window to reveal it and switches back afterwards. Allowing gives the site a permission, so in Ask mode it waits for your OK, and Block sensitive mode refuses it.
+
 ## [1.4.0] - 2026-12-03
 
 ### Changed

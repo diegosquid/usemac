@@ -54,6 +54,7 @@ extension UseMacCLI {
         ("batch", "Open and observe/extract multiple URLs in parallel Chrome tabs"),
         ("screenshot", "Capture a JPEG of a tab or one element"),
         ("act", "Run DOM action steps in a tab"),
+        ("permission", "Read or answer Chrome's permission prompt for a tab (Download multiple files, camera, location…)"),
         ("reload-extension", "Reload the extension so Chrome runs its current code")
     ]
 
@@ -262,6 +263,28 @@ extension UseMacCLI {
                 ],
                 examples: ["usemac browser status"],
                 json: "[BrowserProfileStatus {profileName, profileEmail, extensionVersion, tabCount, streamingTabId, streamingUrl, extensionId, extensionSource, bundledExtensionVersion, extensionOutdated, extensionReloadable, extensionNote, browserName, browserBundleId}]"
+            )
+        case "browser permission":
+            return CommandHelp(
+                usage: ["usemac browser permission [--tab <id>] [--profile <name>] [--allow | --block | --dismiss | --button <label>] [--no-activate]"],
+                summary: "Read Chrome's own permission prompt for a tab (\"example.com wants to · Download multiple files\" with Block / Allow, or camera, location, notifications…) and optionally press one of its buttons. The prompt is outside the page, so browser act can't reach it.",
+                flags: [
+                    ("--tab <id>", "The tab whose prompt to read (default: the task's tab, else the last tab UseMac used)"),
+                    ("--profile <name>", "The Chrome profile, when several are connected"),
+                    ("--allow", "Press the button that allows (\"Allow\")"),
+                    ("--block", "Press the button that blocks (\"Block\", \"Never allow\")"),
+                    ("--dismiss", "Press the prompt's close button"),
+                    ("--button <label>", "Press the button with this exact label (from the listing)"),
+                    ("--no-activate", "Don't make a background tab active to reveal its prompt; only look")
+                ],
+                notes: [
+                    "Chrome shows a prompt only while its tab is the active tab of its window. A background tab is made active to reveal it, and the tab the user had in front comes back afterwards.",
+                    "Use it when a page's downloads stop after the first one (Chrome holds the rest behind \"Download multiple files\"), or a page waits on camera, microphone, location or notifications.",
+                    "Allowing grants the site a permission: in Ask mode it waits for the user's OK in UseMac (APPROVAL_DENIED / APPROVAL_TIMEOUT otherwise), and Block sensitive mode refuses it. Block and dismiss never ask.",
+                    "PROMPT_GONE: the prompt closed or the tab changed site before the press; nothing was pressed."
+                ],
+                examples: ["usemac browser permission --tab 123", "usemac browser permission --tab 123 --allow"],
+                json: "BrowserPermissionResult {tabId, url, prompt {heading, requests, buttons}, pressed, closed, activatedTab, restoredTabId}"
             )
         case "browser reload-extension":
             return CommandHelp(

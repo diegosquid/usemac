@@ -127,7 +127,7 @@ public final class KillSwitch: @unchecked Sendable {
             return nil
         case .confirmSensitive:
             if forSensitiveAction {
-                return "UseMac is in Block sensitive mode, so uploads, page scripts and ⌘/⌃ shortcuts don't run (other steps still work)."
+                return "UseMac is in Block sensitive mode, so uploads, page scripts, ⌘/⌃ shortcuts and Allow on Chrome's permission prompts don't run (other steps still work)."
             }
             return nil
         case .paused:
