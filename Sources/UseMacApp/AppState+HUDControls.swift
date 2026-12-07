@@ -95,6 +95,7 @@ extension AppState {
         if userInitiated {
             dismissedBrowserOperations.formUnion(engine.chromeBridge.browserPreviewActivities().keys)
         }
+        discardFrontFrame()
         hudDeck.removeAll()
         if !userInitiated || !isAgentBusy {
             clearActivityIndicator()
@@ -113,6 +114,7 @@ extension AppState {
     public func dismissFrontHUDCard() {
         guard !isHandoffPreviewPrivate else { return }
         markControlTap()
+        discardFrontFrame()
         guard !hudDeck.isEmpty else {
             hideHUD(userInitiated: true)
             return
@@ -196,6 +198,8 @@ extension AppState {
         }
 
         previewPrivacyBoundary = ProcessInfo.processInfo.systemUptime
+        // Frames from before the boundary never come back: not in the preview, not in a card moved behind the handoff.
+        discardFrontFrame()
         videoSink.reset()
         var deck = hudDeck
         deck.removeAll(where: \.isWaitingForHuman)
@@ -424,10 +428,11 @@ extension AppState {
             showingFrozenBrowserFrame = true
             isBrowserStreamActive = front.browserOperation != nil
             syncLiveStream()
-            if let cgImage = front.previewImage {
+            // The newest frame may be kept aside from the deck (AppState.frontFrame); never rewind to the card's older one.
+            if let picture = frontCardPicture {
                 videoSink.pushCGImage(
-                    cgImage,
-                    sourceBounds: front.sourceBounds,
+                    picture.image,
+                    sourceBounds: picture.sourceBounds,
                     sourceName: front.title
                 )
             }
