@@ -263,6 +263,7 @@ function createUsemacWindow(url) {
 // tab is not moved into the UseMac group (it usually is the user's own tab).
 async function handleActivateTabCommand(req) {
   const tab = await resolveTargetTab(req.tabId);
+  markSelfActivation(tab.id);
   const updated = (await chrome.tabs.update(tab.id, { active: true })) || tab;
   const current = (await getTabOrNull(tab.id)) || updated;
   const reason = await tabRestrictionReason(current);
@@ -596,6 +597,7 @@ async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = fal
           url: createUrl,
           active: activate
         });
+        if (activate) markSelfActivation(tab?.id);
         createdByUsemac = true;
       } else {
         tab = await resolveTargetTab(req.tabId);
@@ -679,7 +681,10 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
       if (result.exceptionDetails) throw new Error("Could not navigate the new Chrome tab.");
     } else {
       const update = { url: targetUrl };
-      if (!createdByUsemac && req.activate === true) update.active = true;
+      if (!createdByUsemac && req.activate === true) {
+        update.active = true;
+        markSelfActivation(tab.id);
+      }
       tab = await chrome.tabs.update(tab.id, update);
     }
   }
@@ -1121,6 +1126,7 @@ async function executeActBatch(req, tab, session, cancelToken) {
 
 async function handleFocusTabCommand(req) {
   const tab = await resolveTargetTab(req.tabId);
+  markSelfActivation(tab.id);
   const updated = await chrome.tabs.update(tab.id, { active: true, highlighted: true });
   const winId = updated?.windowId ?? tab.windowId;
   if (winId != null) {
@@ -1190,6 +1196,13 @@ function sendCancelledResponse(req, tabId = null) {
 }
 
 function dispatchDaemonRequest(req) {
+  // Fire-and-forget from the daemon: it put the user's app back in front, so put back the tabs that came with it.
+  // Again a moment later, for a tab change still settling (focus-guard.js).
+  if (req.command === "focus_guard_restore") {
+    void restoreFocusGuardTabs();
+    setTimeout(() => void restoreFocusGuardTabs(), FOCUS_GUARD_SETTLE_MS * 2);
+    return;
+  }
   if (req.command === "reload_extension") {
     handleDaemonRequest(req);
     return;
@@ -1304,6 +1317,7 @@ async function handleDaemonRequest(req, preResolvedTab = null, cancelToken = nul
     return;
   }
   let activitySession = null;
+  const focusGuarded = (req.command === "open" || req.command === "act") && await armFocusGuard(req.id);
   try {
     const tabWork = ["act", "observe", "extract", "screenshot"].includes(req.command) && targetTabId != null
       && !(req.command === "extract" && String(req.mode || "auto").trim().toLowerCase() === "downloads");
@@ -1355,9 +1369,11 @@ async function handleDaemonRequest(req, preResolvedTab = null, cancelToken = nul
       throw CANCELLED_ERROR;
     }
     endTabActivity(activitySession, req.id);
+    if (focusGuarded) disarmFocusGuard(req.id);
     sendWS(response);
   } catch (rawErr) {
     endTabActivity(activitySession, req.id);
+    if (focusGuarded) disarmFocusGuard(req.id);
     let err = rawErr;
     try {
       err = await toRestrictedPageErrorIfNeeded(rawErr, targetTabId);

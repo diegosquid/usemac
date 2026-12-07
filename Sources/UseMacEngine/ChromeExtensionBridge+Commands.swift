@@ -74,6 +74,15 @@ extension ChromeExtensionBridge {
         }
     }
 
+    /// Tells every connected profile that the user's app is back in front after a browser took focus during
+    /// background work, so each puts back the tab a page switched (see `BrowserFocusGuard`).
+    func restoreTabsAfterFocusGuard() {
+        let connections = lock.withLock { readySessionsLocked().map(\.connection) }
+        for connection in connections {
+            sendEncodable(FocusGuardRestoreWireCommand(id: UUID().uuidString), on: connection)
+        }
+    }
+
     @discardableResult
     public func focusTab(profileQuery: String? = nil, tabId: Int?) async -> Bool {
         let resp = await sendCommand(profileQuery: profileQuery) { requestId in
