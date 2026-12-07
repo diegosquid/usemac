@@ -8,6 +8,7 @@ importScripts("tab-indicator.js");
 importScripts("background/state-and-queues.js");
 importScripts("background/downloads.js");
 importScripts("background/ws-bridge.js");
+importScripts("background/focus-guard.js");
 importScripts("background/streaming-and-viewport.js");
 
 // Tab selection and page interactions.

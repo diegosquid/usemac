@@ -73,7 +73,7 @@ jobs:
     # website or the cask. If `changes` itself failed its output is empty and the job runs: never fewer tests.
     if: ${{ !cancelled() && needs.changes.outputs.app != 'false' }}
     # Apple Silicon. Signing, notarization and releases stay on the maintainer's Mac.
-    runs-on: macos-26
+    runs-on: macos-15
     # A normal run takes about 4 minutes. A hung test used to hold the job for the old 40-minute limit.
     timeout-minutes: 20
     env:
@@ -98,9 +98,9 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .build
-          key: build-${{ runner.os }}-${{ runner.arch }}-xcode26.2-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
+          key: build-${{ runner.os }}-${{ runner.arch }}-macos15-xcode26.2-${{ hashFiles('Package.resolved') }}-${{ github.sha }}
           restore-keys: |
-            build-${{ runner.os }}-${{ runner.arch }}-xcode26.2-${{ hashFiles('Package.resolved') }}-
+            build-${{ runner.os }}-${{ runner.arch }}-macos15-xcode26.2-${{ hashFiles('Package.resolved') }}-
 
       - name: swift build
         run: swift build

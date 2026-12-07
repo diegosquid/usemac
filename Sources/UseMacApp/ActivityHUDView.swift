@@ -47,7 +47,9 @@ struct PreviewWindowFinish: ViewModifier {
             .clipShape(shape)
             .background {
                 ZStack {
-                    if reduceTransparency || !showsVideo {
+                    // Edge to edge, the page covers the whole card, so a material would blur only what is behind the
+                    // card (the tabs of the stack) and cost a backdrop pass on every one of their frames.
+                    if reduceTransparency || !showsVideo || edgeToEdge {
                         shape.fill(UseMacTheme.canvas(scheme))
                     } else {
                         shape.fill(.regularMaterial)

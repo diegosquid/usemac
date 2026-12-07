@@ -27,6 +27,8 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
     public let humanHandoffs: HumanHandoffBroker
     public let sessionTraces: SessionTraceStore
     let handoffExecutions = HandoffExecutions()
+    /// Puts the user's app back in front when a page brings the browser forward during background browser work.
+    let browserFocusGuard = BrowserFocusGuard()
     @TaskLocal static var activeHandoffOperationId: String?
     @TaskLocal static var activeHandoffBrowserSessionId: String?
     @TaskLocal static var activeHandoffExecution: HandoffExecution?
@@ -222,6 +224,9 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         self.chromeBridge.onUserCancelledDebugger = { [weak self] instanceId, tabId in
             self?.cancelHandoffs(target: .browser(extensionInstanceId: instanceId, tabId: tabId), reason: "The user cancelled browser debugging.")
         }
+        self.browserFocusGuard.onRestore = { [weak self] restoration in
+            self?.browserFocusRestored(restoration)
+        }
         self.chromeBridge.setOwnedTabIdsProvider { [taskTabs] key in
             taskTabs.ownedTabIds(forProfile: key)
         }
@@ -254,6 +259,12 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
         if let abort = Self.activeHandoffExecution?.failure {
             return .failure(id: request.id, code: abort.code, message: abort.message)
         }
+
+        // Native work may bring an app forward on purpose (foreground escalation, a person sent to a window, a native
+        // skill): the browser focus guard stands down while it runs.
+        let suspendsFocusGuard = [.act, .humanHandoff, .skillRun].contains(request.method)
+        if suspendsFocusGuard { browserFocusGuard.suspend() }
+        defer { if suspendsFocusGuard { browserFocusGuard.resume() } }
 
         let response: RPCResponse
 
@@ -745,7 +756,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             response = await handleBrowserTabs(request, startNs: startNs)
 
         case .browserOpen:
-            response = await handleBrowserOpen(request, startNs: startNs)
+            response = await guardingBrowserFocus(request) { await handleBrowserOpen(request, startNs: startNs) }
 
         case .browserObserve:
             response = await handleBrowserObserve(request, startNs: startNs)
@@ -757,7 +768,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             response = await handleBrowserScreenshot(request, startNs: startNs)
 
         case .browserAct:
-            response = await handleBrowserAct(request, startNs: startNs)
+            response = await guardingBrowserFocus(request) { await handleBrowserAct(request, startNs: startNs) }
 
         case .visionStatus:
             response = handleVisionStatus(request, startNs: startNs)
@@ -806,7 +817,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
             response = await handleAppMenu(request, startNs: startNs)
 
         case .browserBatch:
-            response = await handleBrowserBatch(request, startNs: startNs)
+            response = await guardingBrowserFocus(request) { await handleBrowserBatch(request, startNs: startNs) }
 
         case .skillSave:
             response = handleSkillSave(request, startNs: startNs)

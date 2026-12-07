@@ -23,7 +23,12 @@ public struct HUDSessionCard: Identifiable {
     public var browserUrl: String?
     public var appDescriptor: AppDescriptor?
     public var title: String
-    public var previewImage: CGImage?
+    public var previewImage: CGImage? {
+        didSet { stablePreviewAspect = Self.stabilizedAspect(stablePreviewAspect, for: previewImage) }
+    }
+    /// The picture's aspect ratio, kept steady while frames of one viewport arrive at different resolutions
+    /// (BrowserPreviewAspect). Nil while the card has no picture.
+    private(set) var stablePreviewAspect: CGFloat?
     public var sourceBounds: ScreenRect?
     public var isBusy: Bool
     public var isCompleted: Bool
@@ -61,6 +66,7 @@ public struct HUDSessionCard: Identifiable {
         self.appDescriptor = appDescriptor
         self.title = title
         self.previewImage = previewImage
+        self.stablePreviewAspect = Self.stabilizedAspect(nil, for: previewImage)
         self.sourceBounds = sourceBounds
         self.isBusy = isBusy
         self.isCompleted = isCompleted
@@ -68,6 +74,13 @@ public struct HUDSessionCard: Identifiable {
         self.cursorPoint = cursorPoint
         self.lastActivityDate = lastActivityDate
         self.agentName = agentName
+    }
+
+    /// The aspect ratio a card that shows `current` would show with `image`; nil without a picture.
+    static func stabilizedAspect(_ current: CGFloat?, for image: CGImage?) -> CGFloat? {
+        guard let image else { return nil }
+        return BrowserPreviewAspect.stabilized(previous: current.map(Double.init), pixelWidth: image.width,
+                                               pixelHeight: image.height).map { CGFloat($0) }
     }
 }
 
@@ -188,9 +201,14 @@ public final class AppState: ObservableObject {
             if PreviewDeckFocus.hasDuplicateIds(hudDeck.map(\.id)) {
                 hudDeck = PreviewDeckFocus.firstOfEachId(hudDeck, id: \.id)
             }
+            settleFrontFrame()
             refreshActiveAgentNames()
         }
     }
+    /// The newest frame of the front browser card while it is newer than the card's `previewImage`. Front frames go
+    /// straight to `videoSink` without republishing `hudDeck` (BrowserFrontFrame); this copy is written into the card
+    /// when it leaves the front (`settleFrontFrame`) and dropped with every privacy boundary (`discardFrontFrame`).
+    var frontFrame: FrontBrowserFrame?
     @Published public var isAgentBusy: Bool = false {
         didSet { if oldValue != isAgentBusy { refreshActiveAgentNames() } }
     }
@@ -621,6 +639,7 @@ public final class AppState: ObservableObject {
             if !isHUDShowingStoppedPill {
                 wasHUDCollapsedBeforeKillSwitch = isHUDCollapsed
             }
+            discardFrontFrame()
             hudDeck.removeAll()
             isHUDShowingStoppedPill = true
             isHUDCollapsed = true
