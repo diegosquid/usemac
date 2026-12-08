@@ -6,9 +6,16 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-08
+
 ### Added
 
 - **Answer Chrome's permission prompts.** When a site asks for a permission, Chrome shows its own prompt ("flow.google.com wants to · Download multiple files" with Block and Allow) outside the page, where agents couldn't reach it: a page's second and later downloads just never arrived. The new `browser_permission` method (CLI `usemac browser permission`, MCP `usemac_act` with `permission`) reads the prompt for a tab and presses Allow, Block, the close button or any button by its label. Chrome shows a prompt only on the active tab, so UseMac brings a background tab forward in its window to reveal it and switches back afterwards. Allowing gives the site a permission, so in Ask mode it waits for your OK, and Block sensitive mode refuses it.
+
+### Fixed
+
+- **Chrome no longer steals your focus.** While an agent opens or works in a Chrome tab, a page or Chrome itself could jump to the front and pull you out of the app you were using. UseMac now puts you back in that app when a Chromium browser comes forward without you clicking or typing in it, and the extension puts back the tab you were looking at if a page switches tabs while Chrome is in the background. UseMac's own tab switches are left alone, and the guard steps aside during native `act`, `human_handoff` and `skill_run`. Each restoration is logged under `focus_guard` and comes back to the agent as a warning.
+- **Stacked previews stopped flickering.** The cards behind the front preview, one per background tab, no longer shimmer or jump in size while it streams: they are drawn sharper, the blur that sat over them is gone, and small rounding differences between preview frames and screenshots no longer resize them. A real window resize still takes effect at once.
 
 ## [1.4.0] - 2026-12-03
 
