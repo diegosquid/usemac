@@ -614,6 +614,21 @@ public final class MCPStdioServer: Sendable {
                     rpcRequest = RPCRequest(method: .observe, observe: params)
                 }
 
+            case "usemac_act" where arguments["permission"].map({ !$0.isNull }) == true:
+                let permission = try optionalString(arguments, key: "permission")?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if permission.isEmpty {
+                    throw ArgumentValidationError(message: "permission must be check, allow, block, dismiss or a button label.")
+                }
+                let nativeTarget = try optionalString(arguments, key: "app") ?? optionalString(arguments, key: "window")
+                if arguments["steps"].map({ !$0.isNull }) == true || nativeTarget != nil {
+                    throw ArgumentValidationError(message: "permission works on a Chrome tab (tabId/profile) and replaces steps; don't pass steps, app or window with it.")
+                }
+                rpcRequest = RPCRequest(method: .browserPermission, browserPermission: BrowserPermissionParams(
+                    profile: try optionalString(arguments, key: "profile"),
+                    tabId: try optionalInt(arguments, key: "tabId"),
+                    respond: permission.lowercased() == "check" ? nil : permission
+                ))
+
             case "usemac_act":
                 let steps = try decodeSteps(arguments, toolName: "usemac_act")
                 let app = try optionalString(arguments, key: "app")
@@ -1272,6 +1287,8 @@ public final class MCPStdioServer: Sendable {
             return 45_000 + approvalAllowance
         case .visionQuery:
             return 120_000
+        case .browserPermission:
+            return 20_000 + approvalAllowance
         default:
             return 35_000
         }

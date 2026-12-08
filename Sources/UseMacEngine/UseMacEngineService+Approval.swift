@@ -238,6 +238,26 @@ extension UseMacEngineService {
                 targetGuessed: false
             )
 
+        case .browserPermission:
+            guard let params = request.browserPermission, let pending = params.pendingPress, pending.grants else { return nil }
+            let profile = params.profile ?? chromeBridge.connectedProfiles().first?.profileName ?? "Browser"
+            return HeldRequest(
+                request: ApprovalBroker.Request(
+                    method: request.method.rawValue,
+                    target: browserTargetLabel(profile: profile, tabId: params.tabId),
+                    steps: [ApprovalText.clean(pending.line, limit: 160) ?? "Answer Chrome's permission prompt"],
+                    kinds: [.sitePermission],
+                    taskId: taskId,
+                    // "Allow for this task" covers later prompts of the same site only.
+                    grantTarget: "chrome:\(profile.lowercased()):permission:\(pending.origin.lowercased())",
+                    agentName: agentName
+                ),
+                appName: "Chrome (\(profile))",
+                browserTabId: params.tabId,
+                browserProfile: profile,
+                targetGuessed: false
+            )
+
         default:
             return nil
         }
@@ -307,6 +327,13 @@ extension UseMacEngineService {
                 request: request, profile: params.profile, tabId: params.tabId,
                 candidateURLs: [], checksTab: true, steps: [], extraLine: AuditRedactor.evalSummary(params.expression ?? "", recordText: false),
                 extraKinds: [.script]
+            )
+        case .browserPermission:
+            guard hasSitePolicies, let params = request.browserPermission, let pending = params.pendingPress else { return .none }
+            return await browserTargetRuleApproval(
+                request: request, profile: params.profile, tabId: params.tabId,
+                candidateURLs: [], checksTab: true, steps: [], extraLine: pending.line,
+                extraKinds: pending.grants ? [.sitePermission] : []
             )
         default:
             return .none

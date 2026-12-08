@@ -11,6 +11,8 @@ public enum ApprovalKind: String, Sendable, Hashable, CaseIterable {
     case script
     /// A mutation on a target governed by an Ask rule.
     case targetRule
+    /// Pressing Allow on Chrome's permission prompt for a site (`browser_permission`).
+    case sitePermission
 
     /// What "Allow for this task" lets through, for the prompt's caption.
     public var pluralNoun: String {
@@ -19,6 +21,7 @@ public enum ApprovalKind: String, Sendable, Hashable, CaseIterable {
         case .upload: return "uploads"
         case .script: return "page scripts"
         case .targetRule: return "actions in this target"
+        case .sitePermission: return "site permissions"
         }
     }
 }

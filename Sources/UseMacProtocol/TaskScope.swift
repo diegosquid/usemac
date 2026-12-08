@@ -76,6 +76,7 @@ extension RPCRequest {
         case .browserAct: return browserAct?.tabId
         case .visionQuery: return visionQuery?.tabId
         case .humanHandoff: return humanHandoff?.effectiveOperation == .start ? humanHandoff?.tabId : nil
+        case .browserPermission: return browserPermission?.tabId
         case .skillRun: return skillRun?.tabId
         case .taskStart: return taskStart?.tabId
         case .taskComplete: return taskComplete?.tabId
@@ -94,6 +95,7 @@ extension RPCRequest {
         case .browserBatch: return browserBatch?.profile
         case .visionQuery: return visionQuery?.profile
         case .humanHandoff: return humanHandoff?.effectiveOperation == .start ? humanHandoff?.profile : nil
+        case .browserPermission: return browserPermission?.profile
         case .skillRun: return skillRun?.profile
         default: return nil
         }
@@ -105,7 +107,7 @@ extension RPCRequest {
     public var fallsBackToLastTab: Bool {
         guard namedTabId == nil else { return false }
         switch method {
-        case .browserObserve, .browserScreenshot, .browserAct:
+        case .browserObserve, .browserScreenshot, .browserAct, .browserPermission:
             return true
         case .browserExtract:
             return browserExtract?.isDownloads != true
@@ -151,6 +153,10 @@ extension RPCRequest {
         case .humanHandoff:
             copy.humanHandoff?.tabId = tabId
             if copy.humanHandoff?.profile == nil { copy.humanHandoff?.profile = profile }
+        case .browserPermission:
+            copy.browserPermission = copy.browserPermission ?? BrowserPermissionParams()
+            copy.browserPermission?.tabId = tabId
+            if copy.browserPermission?.profile == nil { copy.browserPermission?.profile = profile }
         case .visionQuery:
             copy.visionQuery?.tabId = tabId
             if copy.visionQuery?.profile == nil { copy.visionQuery?.profile = profile }
@@ -174,6 +180,9 @@ extension RPCRequest {
             return browserOpen?.tabId != nil || browserOpen?.emulation != nil
         case .humanHandoff:
             return humanHandoff?.effectiveOperation == .start
+        case .browserPermission:
+            // It can switch the window's active tab and press a button in Chrome.
+            return browserPermission?.normalizedRespond != nil || browserPermission?.activate != false
         case .browserExtract:
             return browserExtract?.normalizedMode == "eval"
         case .appMenu:

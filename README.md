@@ -50,7 +50,7 @@ Most supported actions run in the background. Some native actions and restricted
 ```mermaid
 flowchart LR
     Agents["AI Agents<br/>Claude Code · Codex · Cursor · Antigravity"]
-    Socket["Unix Socket (NDJSON)<br/>0.04 ms p50 · 30 methods"]
+    Socket["Unix Socket (NDJSON)<br/>0.04 ms p50 · 31 methods"]
     MCP["MCP Server (stdio)<br/>9 tools"]
     CLI["CLI (usemac)"]
     Daemon["UseMac.app Daemon (Swift)<br/>Safety Policies · Task Leases · SkillStore · Live HUD"]
@@ -104,12 +104,12 @@ The fastest transport — zero MCP schema overhead and concurrent pipelining ove
 printf '{"id":"1","method":"status"}\n' | nc -U "/tmp/usemac-$(id -u)/usemac.sock"
 ```
 
-**Methods (30):**
+**Methods (31):**
 
 | Category | Methods |
 | :--- | :--- |
 | **Core & native apps** | `ping`, `status`, `list_apps`, `observe`, `act`, `screenshot`, `highlight`, `pair_app`, `app_menu` |
-| **Chrome bridge** | `browser_status`, `browser_tabs`, `browser_open`, `browser_observe`, `browser_extract`, `browser_screenshot`, `browser_act`, `browser_batch`, `browser_reload_extension` |
+| **Chrome bridge** | `browser_status`, `browser_tabs`, `browser_open`, `browser_observe`, `browser_extract`, `browser_screenshot`, `browser_act`, `browser_batch`, `browser_permission`, `browser_reload_extension` |
 | **On-device vision & skills** | `vision_status`, `vision_query`, `skill_save`, `skill_run`, `skill_list` |
 | **Tasks, safety & diagnostics** | `task_start`, `task_complete`, `human_handoff`, `set_policy`, `audit_log`, `report_prepare`, `debug_capture` |
 
@@ -179,7 +179,7 @@ Failed requests return an error `code`, a `message`, and an optional `hint` when
 | Category | Codes |
 | :--- | :--- |
 | **Stop and tell the user** *(safety rule, approval, or daemon closed)* | `POLICY_BLOCKED`, `POLICY_LOCKED`, `APPROVAL_DENIED`, `APPROVAL_TIMEOUT`, `TARGET_BLOCKED`, `URL_BLOCKED`, `UPLOAD_BLOCKED`, `SELF_TARGET_BLOCKED`, `IMAGE_PATH_BLOCKED`, `DEBUG_CAPTURE_OFF`, `DAEMON_REQUIRED`, `HANDOFF_CANCELLED` |
-| **Screen changed or check failed** *(observe again)* | `STALE_SNAPSHOT`, `ELEMENT_NOT_FOUND`, `WAIT_TIMEOUT`, `HANDOFF_TIMEOUT`, `ASSERTION_FAILED`, `FORM_FILL_FAILED`, `MENU_NOT_FOUND`, `SKILL_NOT_FOUND` |
+| **Screen changed or check failed** *(observe again)* | `STALE_SNAPSHOT`, `ELEMENT_NOT_FOUND`, `WAIT_TIMEOUT`, `HANDOFF_TIMEOUT`, `ASSERTION_FAILED`, `FORM_FILL_FAILED`, `MENU_NOT_FOUND`, `SKILL_NOT_FOUND`, `PROMPT_GONE` |
 | **App in background, user active, target leased, or screen locked** | `TARGET_NOT_FRONTMOST`, `USER_ACTIVE`, `TARGET_BUSY`, `SCREEN_LOCKED` |
 | **Wrong route** *(switch to native observe / hybrid Chrome flow)* | `RESTRICTED_PAGE`, `CAPTURE_TOO_SMALL` |
 | **Chrome extension** | `EXTENSION_NOT_CONNECTED`, `PORT_IN_USE` and `LISTEN_FAILED` *(in `status` → `chromeBridge`: the bridge port is taken or can't be bound)*, `EXTENSION_NOT_PAIRED`, `EXTENSION_TIMEOUT`, `EXTENSION_RELOAD_UNSUPPORTED`, `EXTENSION_RELOAD_TIMEOUT`, `BROWSER_BUSY`, `NO_USEMAC_TAB`, `CANCELLED`, `WINDOW_ERROR`, `EVAL_ERROR` |
@@ -197,8 +197,8 @@ UseMac starts in **Autonomous** until you choose another mode in **Settings → 
 | Mode (`set_policy`) | App UI label | Behavior |
 | :--- | :--- | :--- |
 | `autonomous` | **Autonomous** | Allows all actions (still subject to URL, upload, and path guards). |
-| `ask` | **Ask** | Holds `uploadFile`, keyboard shortcuts using `⌘` or `⌃` (any spelling), and `browser_extract` in `eval` mode until you click **Allow once** or **Deny** in a prompt next to the HUD. Deny returns `APPROVAL_DENIED`; no answer within 45 s returns `APPROVAL_TIMEOUT`. |
-| `confirmSensitive` | **Block sensitive** | Blocks `uploadFile`, keyboard shortcuts using `⌘` or `⌃` (whatever the spelling: `cmd`, `command`, `meta`, `ctrl`, `control`), and `browser_extract` in `eval` mode. |
+| `ask` | **Ask** | Holds `uploadFile`, keyboard shortcuts using `⌘` or `⌃` (any spelling), `browser_extract` in `eval` mode, and Allow on Chrome's permission prompts until you click **Allow once** or **Deny** in a prompt next to the HUD. Deny returns `APPROVAL_DENIED`; no answer within 45 s returns `APPROVAL_TIMEOUT`. |
+| `confirmSensitive` | **Block sensitive** | Blocks `uploadFile`, keyboard shortcuts using `⌘` or `⌃` (whatever the spelling: `cmd`, `command`, `meta`, `ctrl`, `control`), and `browser_extract` in `eval` mode, and Allow on Chrome's permission prompts (`browser_permission`). |
 | `readOnly` | **Read-only** | Blocks mutating actions; `scroll`, `hover`, `wait`, `assert`, `target`, observe, `app_menu` search, `skill_list`, read-only extract (`auto`, `tables`, `text`, `kpis`, `network`, `downloads`), and screenshots remain allowed. |
 | `paused` | **Paused** | Blocks all automation, including reads. |
 

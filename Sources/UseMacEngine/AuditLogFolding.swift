@@ -28,6 +28,9 @@ public enum AuditEntryKind: String, CaseIterable, Hashable, Sendable {
         case .browserExtract:
             // `AuditRedactor.evalSummary` starts every eval entry this way; the other modes only read the page.
             self = summary.hasPrefix("Eval (") ? .action : .observation
+        case .browserPermission:
+            // Only a press changes anything; finding the prompt only reads.
+            self = summary.hasPrefix("Pressed ") ? .action : .observation
         case .observe, .screenshot, .listApps, .highlight, .browserStatus, .browserTabs, .browserObserve,
              .browserScreenshot, .browserBatch, .visionStatus, .visionQuery, .skillList, .status, .ping, .auditLog, .debugCapture:
             self = .observation

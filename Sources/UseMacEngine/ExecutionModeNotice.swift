@@ -127,7 +127,7 @@ public enum ExecutionModeNotice {
         case .autonomous, .ask:
             return nil
         case .confirmSensitive:
-            return "UseMac is set to Block sensitive, so uploads, page scripts and ⌘/⌃ shortcuts are refused. Stop and tell the user; only they can change the execution mode, in UseMac → Settings → Safety (Ask lets them allow each such step). Agents can't relax it. Don't look for another route."
+            return "UseMac is set to Block sensitive, so uploads, page scripts, ⌘/⌃ shortcuts and Allow on Chrome's permission prompts are refused. Stop and tell the user; only they can change the execution mode, in UseMac → Settings → Safety (Ask lets them allow each such step). Agents can't relax it. Don't look for another route."
         case .readOnly:
             return "UseMac is set to Read-only, so agents can observe but not act. Stop and ask the user to change the execution mode in UseMac → Settings → Safety; agents can't relax it. Don't look for another route."
         case .paused:

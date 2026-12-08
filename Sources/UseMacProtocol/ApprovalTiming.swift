@@ -26,7 +26,7 @@ public enum ApprovalTiming {
     /// Methods whose sensitive steps wait for the user in Ask mode.
     public static func canWaitForApproval(_ method: RPCMethod) -> Bool {
         switch method {
-        case .act, .browserAct, .browserExtract:
+        case .act, .browserAct, .browserExtract, .browserPermission:
             return true
         default:
             return false
