@@ -1,6 +1,6 @@
 cask "usemac" do
-  version "1.4.0"
-  sha256 "d9194511a4b526bbb03048ce6d0fdc8500ee4ad480b3900e35dde4fc039d7ca8"
+  version "1.5.0"
+  sha256 "d1f21deae4b1c857e1c3154b6f8363996ff8f781bf35a0add3864cf09f712923"
 
   url "https://usemac.app/downloads/usemac-#{version}-arm64.dmg"
   name "UseMac"
