@@ -1174,7 +1174,7 @@ extension UseMacEngineService {
                     let openResp: ChromeExtensionBridge.BridgeResponse
                     if params.emulation != nil {
                         let openRequest = RPCRequest(id: request.id, method: .browserOpen, browserOpen: openParams,
-                                                     taskId: taskId, agent: request.agent)
+                                                     taskId: taskId, agent: request.agent ?? TaskActivityContext.agentName)
                         let result = await self.handleBrowserOpen(openRequest, startNs: itemStart, recordOwnership: !closeAfter)
                         openResp = .init(ok: result.ok, tabId: result.browserTabId, profileName: profile,
                                          url: result.browserUrl, title: result.browserTitle, snapshot: result.snapshot, error: result.error)
@@ -1400,5 +1400,42 @@ extension UseMacEngineService {
                 _ = await chromeBridge.closeOwnedTabs(profile: name, keepTabIds: keep, closeTabIds: closeTabIds)
             }
         }
+    }
+}
+
+extension UseMacEngineService {
+    /// Runs a background browser request under `BrowserFocusGuard`. When a page brought the browser to the front and
+    /// UseMac put the user's app back, the agent reads it in the result.
+    func guardingBrowserFocus(_ request: RPCRequest, _ body: () async -> RPCResponse) async -> RPCResponse {
+        let token = browserFocusGuard.begin(taskId: request.namedTaskId ?? TaskActivityContext.taskId, agent: request.agent ?? TaskActivityContext.agentName)
+        var response = await body()
+        let restores = browserFocusGuard.end(token)
+        guard let last = restores.last, var result = response.actionResult, result.agentFeedback == nil else { return response }
+        result.agentFeedback = AgentFeedback(
+            severity: "info",
+            trigger: "focus_restored",
+            diagnosis: "\(last.browserName) came to the front during this background step (the page or another extension "
+                + "asked for it). UseMac put \(last.restoredAppName) back in front and put back the tab the user was on.",
+            suggestedAction: "Nothing to do: keep working by tabId. If the page only works while it is the visible tab, "
+                + "ask the user before using browser_open with activate: true.",
+            source: "focus-guard"
+        )
+        response.actionResult = result
+        return response
+    }
+
+    func browserFocusRestored(_ restoration: BrowserFocusRestoration) {
+        if restoration.succeeded { chromeBridge.restoreTabsAfterFocusGuard() }
+        appendAudit(
+            method: "focus_guard",
+            targetApp: restoration.browserName,
+            summary: restoration.succeeded
+                ? "\(restoration.browserName) came to the front during background browser work; returned focus to \(restoration.restoredAppName)"
+                : "\(restoration.browserName) came to the front during background browser work; macOS kept it in front",
+            latencyMs: 0,
+            success: restoration.succeeded,
+            taskId: restoration.taskId,
+            agent: restoration.agent
+        )
     }
 }

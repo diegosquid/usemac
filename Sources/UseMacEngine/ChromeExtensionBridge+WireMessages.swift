@@ -446,6 +446,14 @@ extension ChromeExtensionBridge {
         let tabId: Int?
     }
 
+    /// Fire-and-forget: UseMac put the user's app back in front, so the extension puts back the tabs that a page
+    /// switched on the way (Extension/background/focus-guard.js). It sends no response.
+    struct FocusGuardRestoreWireCommand: Encodable {
+        let type = "request"
+        let id: String
+        let command = "focus_guard_restore"
+    }
+
     struct PongWireMessage: Encodable {
         let type = "pong"
     }

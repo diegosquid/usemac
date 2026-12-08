@@ -373,13 +373,30 @@ extension AppState {
         let width = frame.viewportWidth
         let height = frame.viewportHeight
         let bounds = ScreenRect(x: 0, y: 0, width: Double(width), height: Double(height))
-        upsertHUDCard(
-            id: id, isBrowser: true, browserProfile: frame.profileName, browserTabId: operation.tabId,
-            browserUrl: frame.url, browserOperation: operation, title: title, previewImage: image,
-            sourceBounds: bounds, isBusy: !activity.isCompleted, isBrowserInputBlocked: activity.isBlockedByUser,
-            isCompleted: activity.isCompleted, taskId: activity.taskId, agentName: activity.agentName,
-            refreshAgentActivity: firstFrame
-        )
+        if !firstFrame, let front = hudDeck.first, BrowserFrontFrame.canBypassDeck(
+            isFrontOperation: front.id == id && front.browserOperation == operation,
+            cardHasPreview: front.previewImage != nil,
+            card: front.frontFrameMetadata,
+            frame: BrowserFrontFrame.Metadata(
+                title: title, url: frame.url, profile: frame.profileName, tabId: operation.tabId,
+                isBusy: !activity.isCompleted, isInputBlocked: activity.isBlockedByUser,
+                isCompleted: activity.isCompleted, taskId: activity.taskId, agentName: activity.agentName,
+                aspect: HUDSessionCard.stabilizedAspect(front.stablePreviewAspect, for: image).map(Double.init)
+            )
+        ) {
+            // Nothing the deck shows changed: only the live preview needs this frame (BrowserFrontFrame).
+            frontFrame = FrontBrowserFrame(cardId: id, image: image, sourceBounds: bounds)
+        } else {
+            // The deck takes this frame, which is newer than any kept aside for the card.
+            if frontFrame?.cardId == id { discardFrontFrame() }
+            upsertHUDCard(
+                id: id, isBrowser: true, browserProfile: frame.profileName, browserTabId: operation.tabId,
+                browserUrl: frame.url, browserOperation: operation, title: title, previewImage: image,
+                sourceBounds: bounds, isBusy: !activity.isCompleted, isBrowserInputBlocked: activity.isBlockedByUser,
+                isCompleted: activity.isCompleted, taskId: activity.taskId, agentName: activity.agentName,
+                refreshAgentActivity: firstFrame
+            )
+        }
         if firstFrame {
             isAgentBusy = hudDeck.contains(where: \.isBusy)
             if !activity.isCompleted {
@@ -392,7 +409,8 @@ extension AppState {
         }
         if hudDeck.first?.browserOperation == operation {
             showingFrozenBrowserFrame = true
-            isBrowserStreamActive = true
+            // A published property announces every assignment, even of the value it holds, and rebuilds the preview.
+            if !isBrowserStreamActive { isBrowserStreamActive = true }
             syncLiveStream()
             videoSink.pushCGImage(image, sourceBounds: bounds, sourceName: title)
         }
