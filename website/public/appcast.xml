@@ -6,6 +6,29 @@
     <description>Official automatic updates for UseMac (macOS 15+ Apple Silicon).</description>
     <language>en</language>
     <item>
+      <title>Version 1.5.0</title>
+      <sparkle:version>81</sparkle:version>
+      <sparkle:shortVersionString>1.5.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <pubDate>Tue, 08 Dec 2026 23:24:01 GMT</pubDate>
+      <description><![CDATA[
+        <h3>What's New in UseMac 1.5.0</h3>
+        <ul>
+          <li><strong>Agents can answer Chrome's permission prompts.</strong> When a site asks to download multiple files, use your camera or show notifications, an agent can now read Chrome's prompt and press Allow or Block. In Ask mode it waits for your OK first.</li>
+          <li><strong>Chrome no longer steals your focus.</strong> If Chrome jumps to the front while an agent works in it, UseMac puts you back in the app you were using, and the tab you were looking at stays put.</li>
+          <li><strong>Stacked previews stopped flickering.</strong> The cards behind the live preview stay sharp and steady while it streams.</li>
+        </ul>
+        <p>After updating, reload the UseMac Browser Bridge from Settings → Chrome Extension.</p>
+      ]]></description>
+      <enclosure
+        url="https://usemac.app/downloads/usemac-1.5.0-arm64.dmg"
+        sparkle:edSignature="rQAz/hSltlzYOS5Wjtp50VUFrVCMKu2Ow47TYe29QZclQyU3/CtZXsgETwZOIcjg0uuyexdXkt+PSUFNouwZBw=="
+        length="14594935"
+        type="application/octet-stream"
+        sparkle:os="macos"
+      />
+    </item>
+    <item>
       <title>Version 1.4.0</title>
       <sparkle:version>80</sparkle:version>
       <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
