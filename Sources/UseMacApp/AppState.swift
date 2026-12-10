@@ -577,7 +577,8 @@ public final class AppState: ObservableObject {
         let config = NSWorkspace.OpenConfiguration()
         config.createsNewApplicationInstance = true
         let appURL = Bundle.main.bundleURL
-        NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, error in
+        // @Sendable: AppKit calls this on a background queue, where a @MainActor closure would trap.
+        NSWorkspace.shared.openApplication(at: appURL, configuration: config) { @Sendable _, error in
             guard error == nil else { return }
             Task { @MainActor in
                 NSApp.terminate(nil)

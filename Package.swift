@@ -31,8 +31,7 @@ let package = Package(
             dependencies: ["UseMacProtocol"],
             path: "Sources/UseMacEngine",
             swiftSettings: [
-                .swiftLanguageMode(.v5),
-                .enableUpcomingFeature("StrictConcurrency")
+                .swiftLanguageMode(.v6)
             ],
             linkerSettings: [
                 .linkedFramework("ApplicationServices"),
@@ -62,8 +61,7 @@ let package = Package(
             ],
             path: "Sources/UseMacApp",
             swiftSettings: [
-                .swiftLanguageMode(.v5),
-                .enableUpcomingFeature("StrictConcurrency")
+                .swiftLanguageMode(.v6)
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -76,8 +74,7 @@ let package = Package(
             dependencies: ["UseMacProtocol", "UseMacEngine", "UseMacIPC"],
             path: "Sources/UseMacCLI",
             swiftSettings: [
-                .swiftLanguageMode(.v5),
-                .enableUpcomingFeature("StrictConcurrency")
+                .swiftLanguageMode(.v6)
             ]
         ),
         .testTarget(
@@ -85,8 +82,7 @@ let package = Package(
             dependencies: ["UseMacProtocol", "UseMacEngine", "UseMacIPC"],
             path: "Tests/UseMacTests",
             swiftSettings: [
-                .swiftLanguageMode(.v5),
-                .enableUpcomingFeature("StrictConcurrency")
+                .swiftLanguageMode(.v6)
             ]
         )
     ]
