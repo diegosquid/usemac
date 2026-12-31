@@ -1,19 +1,51 @@
 // Frame-aware DOM evaluation, geometry, and snapshot diff helpers.
 
 const QUERY_DEEP_HELPER_JS = `
+const SHADOW_HOST_TAGS = new Set([
+  'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'BODY', 'DIV', 'FOOTER',
+  'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'MAIN', 'NAV', 'P', 'SECTION', 'SPAN'
+]);
+
+function isUsemacIndicatorEl(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  if (tag === 'USEMAC-TAB-INDICATOR' || tag === 'usemac-tab-indicator') return true;
+  if (el.id === 'usemac-tab-indicator') return true;
+  return false;
+}
+
 function collectRoots(root, maxRoots = 140) {
   const roots = [root];
   const visited = new Set([root]);
+  const hasWalker = typeof document !== 'undefined' && typeof document.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined';
   for (let q = 0; q < roots.length && roots.length < maxRoots; q++) {
     const cur = roots[q];
     if (!cur) continue;
     try {
-      const all = cur.querySelectorAll('*');
-      for (let i = 0; i < all.length && roots.length < maxRoots; i++) {
-        const sr = all[i].shadowRoot;
-        if (sr && !visited.has(sr)) {
-          visited.add(sr);
-          roots.push(sr);
+      if (hasWalker) {
+        const walker = document.createTreeWalker(cur, NodeFilter.SHOW_ELEMENT);
+        let el = walker.nextNode();
+        while (el && roots.length < maxRoots) {
+          const tag = el.tagName || '';
+          if (tag !== 'USEMAC-TAB-INDICATOR' && el.id !== 'usemac-tab-indicator' && (tag.indexOf('-') !== -1 || SHADOW_HOST_TAGS.has(tag))) {
+            const sr = el.shadowRoot;
+            if (sr && !visited.has(sr)) {
+              visited.add(sr);
+              roots.push(sr);
+            }
+          }
+          el = walker.nextNode();
+        }
+      } else {
+        const all = cur.querySelectorAll('*');
+        for (let i = 0; i < all.length && roots.length < maxRoots; i++) {
+          const el = all[i];
+          if (isUsemacIndicatorEl(el)) continue;
+          const sr = el.shadowRoot;
+          if (sr && !visited.has(sr)) {
+            visited.add(sr);
+            roots.push(sr);
+          }
         }
       }
     } catch (_) {}
@@ -22,6 +54,16 @@ function collectRoots(root, maxRoots = 140) {
 }
 
 function queryAllInRoots(roots, sel) {
+  if (roots.length === 1) {
+    const cur = roots[0];
+    if (!cur) return [];
+    try {
+      const matched = cur.querySelectorAll(sel);
+      return Array.isArray(matched) ? matched : Array.from(matched);
+    } catch (_) {
+      return [];
+    }
+  }
   const out = [];
   const seenNodes = new Set();
   for (let r = 0; r < roots.length; r++) {
@@ -279,7 +321,20 @@ async function evalInFrame(tabId, frameMeta, expression, opts = {}) {
   if (frameMeta?.contextId != null) {
     params.contextId = frameMeta.contextId;
   }
-  return sendCDP(tabId, "Runtime.evaluate", params, cdpSessionId);
+  try {
+    return await sendCDP(tabId, "Runtime.evaluate", params, cdpSessionId);
+  } catch (err) {
+    const msg = String(err?.message || err);
+    if (frameMeta?.frameId && /context.*(?:destroyed|not found)|cannot find (?:execution )?context/i.test(msg)) {
+      const session = state.tabSessions.get(tabId);
+      const key = `${cdpSessionId || "top"}:${frameMeta.frameId}`;
+      session?.isolatedWorldContexts?.delete(key);
+      session?.executionContexts?.delete(key);
+      const rtKey = `${cdpSessionId || "top"}:${frameMeta.frameId}:${frameMeta.contextId ?? "default"}`;
+      session?.domRuntimeInstalled?.delete(rtKey);
+    }
+    throw err;
+  }
 }
 
 async function evalAgentInputInFrame(tabId, frameMeta, expression, opts = {}) {
@@ -297,27 +352,77 @@ function frameOwnerClickObstruction(owner, hitAtPoint, x, y) {
   return hit === owner ? null : hit?.localName || "an unknown element";
 }
 
-async function getFrameOwnerRect(tabId, frameId, parentSessionId = null, fallbackUrl = "", scrollOwnerIntoView = false, clickPoints = null) {
+const FRAME_OWNER_RECT_CACHE_TTL_MS = 2000;
+
+function ensureFrameSessionCaches(session) {
+  if (!session) return;
+  const docId = session.documentId || 1;
+  if (session._frameCacheDocId !== docId) {
+    session._frameCacheDocId = docId;
+    session.frameOwnerCache = new Map();
+    session.isolatedWorldContexts = new Map();
+  } else {
+    if (!session.frameOwnerCache) session.frameOwnerCache = new Map();
+    if (!session.isolatedWorldContexts) session.isolatedWorldContexts = new Map();
+  }
+}
+
+async function getFrameOwnerRect(tabId, frameId, parentSessionId = null, fallbackUrl = "", scrollOwnerIntoView = false, clickPoints = null, cacheOpts = null) {
   const hitTestSource = clickPoints ? `
     const hitAtPoint = ${clickHitAtPoint.toString()};
     const obstruction = ${frameOwnerClickObstruction.toString()};
   ` : "";
-  let owner = null;
-  if (frameId) {
+  const session = cacheOpts?.session || state.tabSessions.get(tabId) || null;
+  if (session) ensureFrameSessionCaches(session);
+  const canUseRectCache = Boolean(
+    cacheOpts?.useRectCache === true &&
+    !scrollOwnerIntoView &&
+    !clickPoints &&
+    session &&
+    frameId
+  );
+  const cacheKey = session && frameId ? `${parentSessionId || "top"}:${frameId}` : null;
+  const expectedLoaderId = cacheOpts?.loaderId || session?.topLoaderId || null;
+  const scrollSig = cacheOpts?.scrollSig ?? null;
+  const cached = cacheKey ? session.frameOwnerCache.get(cacheKey) : null;
+  const loaderMatches = Boolean(
+    cached &&
+    cached.documentId === (session?.documentId || 1) &&
+    (!expectedLoaderId || !cached.loaderId || cached.loaderId === expectedLoaderId)
+  );
+  if (
+    canUseRectCache &&
+    loaderMatches &&
+    cached.rect &&
+    Date.now() - cached.cachedAt < FRAME_OWNER_RECT_CACHE_TTL_MS &&
+    (scrollSig == null || cached.scrollSig === scrollSig)
+  ) {
+    return cached.rect;
+  }
+
+  let ownerBackendNodeId = loaderMatches && cached?.backendNodeId != null ? cached.backendNodeId : null;
+  let ownerFetchedLive = false;
+  if (ownerBackendNodeId == null && frameId) {
+    let owner = null;
     try {
       owner = await sendCDP(tabId, "DOM.getFrameOwner", { frameId }, parentSessionId);
     } catch (_) {
       try {
+        if (typeof ensureDomainEnabled === "function") {
+          await ensureDomainEnabled(tabId, "DOM", parentSessionId).catch(() => {});
+        }
         await sendCDP(tabId, "DOM.getDocument", { depth: 0 }, parentSessionId);
         owner = await sendCDP(tabId, "DOM.getFrameOwner", { frameId }, parentSessionId);
       } catch (_) {}
     }
+    ownerBackendNodeId = owner?.backendNodeId ?? null;
+    ownerFetchedLive = true;
   }
 
-  if (owner?.backendNodeId != null) {
+  const resolveOwnerByBackendId = async (backendNodeId) => {
     let objectId = null;
     try {
-      const resolved = await sendCDP(tabId, "DOM.resolveNode", { backendNodeId: owner.backendNodeId }, parentSessionId);
+      const resolved = await sendCDP(tabId, "DOM.resolveNode", { backendNodeId }, parentSessionId);
       objectId = resolved?.object?.objectId || null;
       if (objectId) {
         const res = await sendCDP(tabId, "Runtime.callFunctionOn", {
@@ -384,6 +489,37 @@ async function getFrameOwnerRect(tabId, frameId, parentSessionId = null, fallbac
       if (objectId) {
         sendCDP(tabId, "Runtime.releaseObject", { objectId }, parentSessionId).catch(() => {});
       }
+    }
+    return null;
+  };
+
+  if (ownerBackendNodeId != null) {
+    let rectValue = await resolveOwnerByBackendId(ownerBackendNodeId);
+    // If cached backendNodeId went stale, re-fetch DOM.getFrameOwner once.
+    if (!rectValue && !ownerFetchedLive && frameId) {
+      if (cacheKey) session.frameOwnerCache.delete(cacheKey);
+      try {
+        const owner = await sendCDP(tabId, "DOM.getFrameOwner", { frameId }, parentSessionId);
+        ownerBackendNodeId = owner?.backendNodeId ?? null;
+        if (ownerBackendNodeId != null) {
+          rectValue = await resolveOwnerByBackendId(ownerBackendNodeId);
+        }
+      } catch (_) {
+        ownerBackendNodeId = null;
+      }
+    }
+    if (rectValue) {
+      if (cacheKey && !clickPoints) {
+        session.frameOwnerCache.set(cacheKey, {
+          backendNodeId: ownerBackendNodeId,
+          rect: rectValue,
+          loaderId: expectedLoaderId,
+          documentId: session.documentId || 1,
+          cachedAt: Date.now(),
+          scrollSig
+        });
+      }
+      return rectValue;
     }
   }
 
@@ -500,11 +636,20 @@ async function computeFrameViewportRect(tabId, frameMeta, scrollOwnerIntoView = 
   return { visible: true, x: totalX, y: totalY, width: lastW, height: lastH, title: lastTitle, pointObstructions };
 }
 
-async function resolveSameOriginContextId(tabId, session, cdpSessionId, frameId) {
+async function resolveSameOriginContextId(tabId, session, cdpSessionId, frameId, loaderId = null) {
+  ensureFrameSessionCaches(session);
   const key = `${cdpSessionId || "top"}:${frameId}`;
   const cached = session.executionContexts.get(key);
   if (cached != null) {
     return cached;
+  }
+  const isoCached = session.isolatedWorldContexts.get(key);
+  if (
+    isoCached &&
+    isoCached.documentId === (session.documentId || 1) &&
+    (!loaderId || !isoCached.loaderId || isoCached.loaderId === loaderId)
+  ) {
+    return isoCached.contextId;
   }
   try {
     const world = await sendCDP(tabId, "Page.createIsolatedWorld", {
@@ -513,15 +658,27 @@ async function resolveSameOriginContextId(tabId, session, cdpSessionId, frameId)
       grantUniveralAccess: false
     }, cdpSessionId);
     if (world?.executionContextId != null) {
+      session.isolatedWorldContexts.set(key, {
+        contextId: world.executionContextId,
+        loaderId: loaderId || session.topLoaderId || null,
+        documentId: session.documentId || 1
+      });
       return world.executionContextId;
     }
   } catch (_) {}
   return null;
 }
 
-async function discoverChildFrames(tabId) {
+async function discoverChildFrames(tabId, options = {}) {
   const session = state.tabSessions.get(tabId);
   if (!session || !session.attached) return [];
+  ensureFrameSessionCaches(session);
+
+  // Fast-path: skip Page.getFrameTree completely when top document reports 0 iframes and no OOPIFs exist.
+  if (options.topHasIframes === false && session.childTargets.size === 0) {
+    session.lastChildFrames = [];
+    return [];
+  }
 
   // Ensure any recently attached OOPIF targets have enabled Runtime/DOM
   const pendingInits = [];
@@ -538,24 +695,47 @@ async function discoverChildFrames(tabId) {
   const visitedFrameIds = new Set();
   const MAX_FRAMES = 14;
   const MAX_DEPTH = 4;
+  const useRectCache = options.bypassCache !== true;
+  const scrollSig = options.scrollSig ?? null;
 
-  async function walkSession(cdpSessionId, parentOffsetX, parentOffsetY, parentHops, depth) {
+  async function walkSession(cdpSessionId, parentOffsetX, parentOffsetY, parentHops, depth, prefetchedTree = null) {
     if (depth > MAX_DEPTH || discovered.length >= MAX_FRAMES) return;
 
-    // 1. Cross-origin OOPIFs whose direct parent target is cdpSessionId
-    const directOopifs = Array.from(session.childTargets.values()).filter(
-      (t) => (t.parentSessionId || null) === (cdpSessionId || null)
-    );
+    const directOopifs = Array.from(session.childTargets.values())
+      .filter((t) => (t.parentSessionId || null) === (cdpSessionId || null))
+      .filter((t) => !(t.url && (t.url.startsWith("chrome-extension://") || t.url.startsWith("devtools://"))));
     for (const oopif of directOopifs) {
-      if (discovered.length >= MAX_FRAMES) break;
-      if (oopif.url && (oopif.url.startsWith("chrome-extension://") || oopif.url.startsWith("devtools://"))) {
-        continue;
-      }
       if (oopif.targetId) visitedFrameIds.add(oopif.targetId);
-      const rect = await getFrameOwnerRect(tabId, oopif.targetId, cdpSessionId, oopif.url, false);
-      if (!rect || !rect.visible || rect.width < 32 || rect.height < 20) {
-        continue;
-      }
+    }
+
+    const needFrameTree = !(cdpSessionId === null && options.topHasIframes === false);
+    const frameTreePromise = prefetchedTree
+      ? Promise.resolve(prefetchedTree)
+      : needFrameTree
+        ? sendCDP(tabId, "Page.getFrameTree", {}, cdpSessionId).then((r) => r?.frameTree || null).catch(() => null)
+        : Promise.resolve(null);
+
+    // Wave A: resolve all direct OOPIF rects AND fetch Page.getFrameTree in parallel.
+    const [oopifRects, frameTree] = await Promise.all([
+      Promise.all(
+        directOopifs.map((oopif) =>
+          getFrameOwnerRect(tabId, oopif.targetId, cdpSessionId, oopif.url, false, null, {
+            session,
+            useRectCache,
+            loaderId: session.topLoaderId,
+            scrollSig
+          }).catch(() => null)
+        )
+      ),
+      frameTreePromise
+    ]);
+
+    // Register visible OOPIFs and recursively walk their child sessions in parallel.
+    const nestedWalks = [];
+    for (let i = 0; i < directOopifs.length && discovered.length < MAX_FRAMES; i++) {
+      const oopif = directOopifs[i];
+      const rect = oopifRects[i];
+      if (!rect || !rect.visible || rect.width < 32 || rect.height < 20) continue;
       const absX = parentOffsetX + rect.x;
       const absY = parentOffsetY + rect.y;
       const hops = [...parentHops, { frameId: oopif.targetId, parentSessionId: cdpSessionId, url: oopif.url || "" }];
@@ -574,19 +754,14 @@ async function discoverChildFrames(tabId) {
         hops
       };
       discovered.push(frameMeta);
-      await walkSession(oopif.sessionId, absX, absY, hops, depth + 1);
+      nestedWalks.push(walkSession(oopif.sessionId, absX, absY, hops, depth + 1, null));
     }
 
-    // 2. Same-origin child frames inside cdpSessionId via Page.getFrameTree
-    let frameTree = null;
-    try {
-      const ftRes = await sendCDP(tabId, "Page.getFrameTree", {}, cdpSessionId);
-      frameTree = ftRes?.frameTree || null;
-    } catch (_) {}
-
+    // Wave B: collect same-origin child frames and resolve owner rect + isolated world in parallel!
+    const sameOriginCandidates = [];
     if (frameTree && Array.isArray(frameTree.childFrames)) {
       const queue = [...frameTree.childFrames];
-      while (queue.length > 0 && discovered.length < MAX_FRAMES) {
+      while (queue.length > 0 && (discovered.length + sameOriginCandidates.length) < MAX_FRAMES) {
         const node = queue.shift();
         if (!node || !node.frame) continue;
         if (Array.isArray(node.childFrames)) {
@@ -598,34 +773,64 @@ async function discoverChildFrames(tabId) {
         if (f.url && (f.url.startsWith("chrome-extension://") || f.url.startsWith("devtools://"))) {
           continue;
         }
-        const rect = await getFrameOwnerRect(tabId, f.id, cdpSessionId, f.url || "", false);
-        if (!rect || !rect.visible || rect.width < 32 || rect.height < 20) {
-          continue;
-        }
-        const contextId = await resolveSameOriginContextId(tabId, session, cdpSessionId, f.id);
-        if (contextId == null) continue;
-        const absX = parentOffsetX + rect.x;
-        const absY = parentOffsetY + rect.y;
-        const hops = [...parentHops, { frameId: f.id, parentSessionId: cdpSessionId, url: f.url || "" }];
-        discovered.push({
-          sessionId: cdpSessionId,
-          contextId,
-          frameId: f.id,
-          parentSessionId: cdpSessionId,
-          offsetX: absX,
-          offsetY: absY,
-          width: rect.width,
-          height: rect.height,
-          url: f.url || "",
-          title: rect.title || f.name || "",
-          isOOPIF: false,
-          hops
-        });
+        sameOriginCandidates.push(f);
+      }
+    }
+
+    const sameOriginPromise = sameOriginCandidates.length > 0
+      ? Promise.all(
+          sameOriginCandidates.map(async (f) => {
+            const rect = await getFrameOwnerRect(tabId, f.id, cdpSessionId, f.url || "", false, null, {
+              session,
+              useRectCache,
+              loaderId: f.loaderId || frameTree?.frame?.loaderId || session.topLoaderId,
+              scrollSig
+            }).catch(() => null);
+            if (!rect || !rect.visible || rect.width < 32 || rect.height < 20) {
+              return null;
+            }
+            const contextId = await resolveSameOriginContextId(
+              tabId,
+              session,
+              cdpSessionId,
+              f.id,
+              f.loaderId || frameTree?.frame?.loaderId || null
+            );
+            if (contextId == null) return null;
+            const absX = parentOffsetX + rect.x;
+            const absY = parentOffsetY + rect.y;
+            const hops = [...parentHops, { frameId: f.id, parentSessionId: cdpSessionId, url: f.url || "" }];
+            return {
+              sessionId: cdpSessionId,
+              contextId,
+              frameId: f.id,
+              parentSessionId: cdpSessionId,
+              offsetX: absX,
+              offsetY: absY,
+              width: rect.width,
+              height: rect.height,
+              url: f.url || "",
+              title: rect.title || f.name || "",
+              isOOPIF: false,
+              hops
+            };
+          })
+        )
+      : Promise.resolve([]);
+
+    const [sameOriginResolved] = await Promise.all([
+      sameOriginPromise,
+      nestedWalks.length > 0 ? Promise.all(nestedWalks) : Promise.resolve()
+    ]);
+
+    for (const meta of sameOriginResolved) {
+      if (meta && discovered.length < MAX_FRAMES) {
+        discovered.push(meta);
       }
     }
   }
 
-  await walkSession(null, 0, 0, [], 0);
+  await walkSession(null, 0, 0, [], 0, options.prefetchedFrameTree || null);
   // Sort largest visible frames first so main workspace iframes (e.g. OCI console) get priority budget
   discovered.sort((a, b) => (b.width * b.height) - (a.width * a.height));
   session.lastChildFrames = discovered;
