@@ -385,6 +385,7 @@ async function runFastSetValueInFrames(tabId, session, { elementId = null, selec
 }
 
 async function executeExtractStep(tabId, step) {
+  const start = performance.now();
   const mode = String(step.mode || "text").trim().toLowerCase();
   const allowedStepModes = new Set(["text", "tables", "kpis", "network", "auto", "console"]);
   if (!allowedStepModes.has(mode)) {
@@ -393,6 +394,7 @@ async function executeExtractStep(tabId, step) {
       message: `Unsupported extract step mode: "${mode}". Allowed inside act batches: text, tables, kpis, network, auto, console.`
     };
   }
+  const session = getOrCreateTabSession(tabId);
   const extracted = await extractFromTab(tabId, {
     mode,
     selector: step.selector || null,
@@ -402,6 +404,14 @@ async function executeExtractStep(tabId, step) {
     scanHorizontal: step.scanHorizontal === true,
     scanVertical: step.scanVertical === true
   });
+  const latencyMs = Math.round((performance.now() - start) * 100) / 100;
+  const fullExtractResult = {
+    ...extracted,
+    tabId,
+    url: session.url || null,
+    title: session.title || null,
+    latencyMs
+  };
   let summaryText = null;
   if (mode === "tables") summaryText = extracted.tablesMarkdown;
   else if (mode === "network" || mode === "console") summaryText = extracted.jsonResult;
@@ -416,7 +426,7 @@ async function executeExtractStep(tabId, step) {
   return {
     mechanism: `cdp-extract (${mode})`,
     message: summaryText,
-    extractResult: extracted
+    extractResult: fullExtractResult
   };
 }
 

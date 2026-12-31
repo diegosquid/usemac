@@ -435,6 +435,22 @@ public struct BrowserExtractResult: Codable, Equatable, Sendable {
         self.jsonResult = jsonResult
         self.downloads = downloads
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.mode = try c.decode(String.self, forKey: .mode)
+        self.tabId = try c.decodeIfPresent(Int.self, forKey: .tabId)
+        self.url = try c.decodeIfPresent(String.self, forKey: .url)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title)
+        self.latencyMs = try c.decodeIfPresent(Double.self, forKey: .latencyMs) ?? 0
+        self.tablesMarkdown = try c.decodeIfPresent(String.self, forKey: .tablesMarkdown)
+        self.rowCount = try c.decodeIfPresent(Int.self, forKey: .rowCount)
+        self.columnCount = try c.decodeIfPresent(Int.self, forKey: .columnCount)
+        self.scannedHorizontalSteps = try c.decodeIfPresent(Int.self, forKey: .scannedHorizontalSteps)
+        self.text = try c.decodeIfPresent(String.self, forKey: .text)
+        self.jsonResult = try c.decodeIfPresent(String.self, forKey: .jsonResult)
+        self.downloads = try c.decodeIfPresent([BrowserDownloadInfo].self, forKey: .downloads)
+    }
 }
 
 public struct BrowserScreenshotParams: Codable, Equatable, Sendable {

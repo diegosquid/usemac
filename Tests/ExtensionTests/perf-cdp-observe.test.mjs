@@ -313,7 +313,7 @@ test("2-wave CDP AX observation strips closed shadow roots & <usemac-tab-indicat
     windows: [{ id: 1, focused: true }],
     cdp: (tabId, method, params) => {
       if (method === "Runtime.evaluate" && String(params?.expression || "").includes("window.innerWidth, height: window.innerHeight")) {
-        return { result: { value: { width: 1280, height: 800, scale: 2 } } };
+        return { result: { value: { width: 1280, height: 800, scale: 1 } } };
       }
       if (method === "Page.getFrameTree") {
         return { frameTree: { frame: { id: "main-f1", loaderId: "loader-1", url: "https://app.example.com/secure" } } };
@@ -438,7 +438,7 @@ test("CDP AX path orders viewport-first, culls offscreen with offscreenCount, ke
     windows: [{ id: 1, focused: true }],
     cdp: (tabId, method, params) => {
       if (method === "Runtime.evaluate" && String(params?.expression || "").includes("window.innerWidth, height: window.innerHeight")) {
-        return { result: { value: { width: 1280, height: 800, scale: 2 } } };
+        return { result: { value: { width: 1280, height: 800, scale: 1 } } };
       }
       if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "f-main", loaderId: "L1" } } };
       if (method === "DOMSnapshot.captureSnapshot") return buildState().snap;
@@ -1335,4 +1335,64 @@ test("open, observe, and act forward preferCdpAx and includeOffscreen cleanly in
   })).response;
   assert.equal(openCdpOffscreen.ok, true);
   assert.deepEqual(openCdpOffscreen.snapshot.elements.map((e) => e.title), ["CDP Visible", "CDP Offscreen"]);
+});
+
+test("CDP AX divides DOMSnapshot physical bounds and scroll metrics by Retina devicePixelRatio", async (t) => {
+  const b = createDOMSnapshotBuilder();
+  // Simulate Chromium on macOS Retina (devicePixelRatio = 2): physical layout coordinates are 2x CSS px.
+  const doc = b.addDocument({
+    frameId: "retina-main",
+    url: "https://retina.example/",
+    title: "Retina",
+    scrollOffsetX: 0,
+    scrollOffsetY: 200, // 100 CSS px
+    contentWidth: 2560, // 1280 CSS px
+    contentHeight: 3200 // 1600 CSS px
+  });
+  const html = doc.addNode({ name: "HTML", backendId: 1, bounds: [0, 0, 2560, 3200] });
+  const body = doc.addNode({ parent: html, name: "BODY", backendId: 2, bounds: [0, 0, 2560, 3200] });
+  // Physical (1200, 1400) -> CSS (600, 700) - scrollY(100) = (600, 600), INSIDE 1280x800 viewport!
+  doc.addNode({ parent: body, name: "A", backendId: 33, attrs: { href: "https://iana.org" }, bounds: [1200, 1400, 164, 38] });
+
+  const domSnap = b.build();
+  const axTree = {
+    nodes: [
+      axNode("1", "RootWebArea", { name: "Retina", backendDOMNodeId: 1, childIds: ["2"] }),
+      axNode("2", "link", { name: "Learn more", backendDOMNodeId: 33, parentId: "1" })
+    ]
+  };
+
+  const sb = createBackgroundSandbox({
+    tabs: [{ id: TAB, windowId: 1, url: "https://retina.example/", title: "Retina", active: true }],
+    windows: [{ id: 1, focused: true }],
+    cdp: (tabId, method, params) => {
+      if (method === "Runtime.evaluate" && String(params?.expression || "").includes("window.innerWidth, height: window.innerHeight")) {
+        return { result: { value: { width: 1280, height: 800, scale: 2 } } };
+      }
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "retina-main", loaderId: "L1", url: "https://retina.example/" } } };
+      if (method === "DOMSnapshot.captureSnapshot") return domSnap;
+      if (method === "Accessibility.getFullAXTree") return axTree;
+      return undefined;
+    }
+  });
+  t.after(() => sb.dispose());
+
+  const res = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "observe",
+    tabId: TAB,
+    observationMode: "full",
+    includeOffscreen: false
+  })).response;
+  assert.equal(res.ok, true, JSON.stringify(res.error));
+  assert.equal(res.snapshot.elements.length, 1, "Retina link inside CSS viewport must not be culled as offscreen");
+  const link = res.snapshot.elements[0];
+  assert.equal(link.title, "Learn more");
+  assert.equal(link.offscreen, undefined);
+  assert.deepEqual(link.frame, { x: 600, y: 600, width: 82, height: 19 });
+  assert.equal(res.snapshot.pageState.scrollY, 100);
+  assert.equal(res.snapshot.pageState.scrollWidth, 1280);
+  assert.equal(res.snapshot.pageState.scrollHeight, 1600);
+  assert.equal(res.snapshot.pageState.canScrollRight, false);
 });

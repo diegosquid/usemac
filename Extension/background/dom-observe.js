@@ -278,7 +278,8 @@ function round1(n) {
   return Math.round((Number(n) || 0) * 10) / 10;
 }
 
-function parseDOMSnapshotDocuments(snapshotRes, topVpW, topVpH, baseOffsetX = 0, baseOffsetY = 0, skipScrollables = false) {
+function parseDOMSnapshotDocuments(snapshotRes, topVpW, topVpH, baseOffsetX = 0, baseOffsetY = 0, skipScrollables = false, snapshotScale = 1) {
+  const invScale = Number(snapshotScale) > 0 ? (1 / Number(snapshotScale)) : 1;
   const strings = Array.isArray(snapshotRes?.strings) ? snapshotRes.strings : [];
   const documents = Array.isArray(snapshotRes?.documents) ? snapshotRes.documents : [];
   const domByBackendId = new Map();
@@ -323,8 +324,8 @@ function parseDOMSnapshotDocuments(snapshotRes, topVpW, topVpH, baseOffsetX = 0,
     const docUrl = resolveSnapshotString(strings, doc.documentURL);
     const docTitle = resolveSnapshotString(strings, doc.title);
     const docFrameId = resolveSnapshotString(strings, doc.frameId) || null;
-    const scrollOffsetX = Number(doc.scrollOffsetX) || 0;
-    const scrollOffsetY = Number(doc.scrollOffsetY) || 0;
+    const scrollOffsetX = (Number(doc.scrollOffsetX) || 0) * invScale;
+    const scrollOffsetY = (Number(doc.scrollOffsetY) || 0) * invScale;
     const baseOff = docOffsets.get(docIdx) || { offsetX: baseOffsetX, offsetY: baseOffsetY };
 
     // Map DOM node index -> primary layout index (preferring non-zero bounds when multiple layout boxes exist).
@@ -492,23 +493,23 @@ function parseDOMSnapshotDocuments(snapshotRes, topVpW, topVpH, baseOffsetX = 0,
         const rb = layoutBounds[st.li];
         if (Array.isArray(rb) && rb.length >= 4) {
           bounds = {
-            x: round1((Number(rb[0]) || 0) - scrollOffsetX + baseOff.offsetX),
-            y: round1((Number(rb[1]) || 0) - scrollOffsetY + baseOff.offsetY),
-            width: round1(Number(rb[2]) || 0),
-            height: round1(Number(rb[3]) || 0)
+            x: round1((Number(rb[0]) || 0) * invScale - scrollOffsetX + baseOff.offsetX),
+            y: round1((Number(rb[1]) || 0) * invScale - scrollOffsetY + baseOff.offsetY),
+            width: round1((Number(rb[2]) || 0) * invScale),
+            height: round1((Number(rb[3]) || 0) * invScale)
           };
         }
         const rc = layoutClientRects[st.li];
         if (Array.isArray(rc) && rc.length >= 4) {
-          clientRect = { width: Number(rc[2]) || 0, height: Number(rc[3]) || 0 };
+          clientRect = { width: (Number(rc[2]) || 0) * invScale, height: (Number(rc[3]) || 0) * invScale };
         }
         const rs = layoutScrollRects[st.li];
         if (Array.isArray(rs) && rs.length >= 4) {
           scrollRect = {
-            left: Number(rs[0]) || 0,
-            top: Number(rs[1]) || 0,
-            width: Number(rs[2]) || 0,
-            height: Number(rs[3]) || 0
+            left: (Number(rs[0]) || 0) * invScale,
+            top: (Number(rs[1]) || 0) * invScale,
+            width: (Number(rs[2]) || 0) * invScale,
+            height: (Number(rs[3]) || 0) * invScale
           };
         }
       }
@@ -604,12 +605,12 @@ function parseDOMSnapshotDocuments(snapshotRes, topVpW, topVpH, baseOffsetX = 0,
             const pst = nodeStyle[p];
             if (pst) {
               const pb = layoutBounds[pst.li];
-              if (Array.isArray(pb) && Number(pb[2]) >= 16 && Number(pb[3]) >= 16) {
+              if (Array.isArray(pb) && (Number(pb[2]) || 0) * invScale >= 16 && (Number(pb[3]) || 0) * invScale >= 16) {
                 anchorRect = {
-                  x: round1((Number(pb[0]) || 0) - scrollOffsetX + baseOff.offsetX),
-                  y: round1((Number(pb[1]) || 0) - scrollOffsetY + baseOff.offsetY),
-                  width: round1(Number(pb[2]) || 0),
-                  height: round1(Number(pb[3]) || 0)
+                  x: round1((Number(pb[0]) || 0) * invScale - scrollOffsetX + baseOff.offsetX),
+                  y: round1((Number(pb[1]) || 0) * invScale - scrollOffsetY + baseOff.offsetY),
+                  width: round1((Number(pb[2]) || 0) * invScale),
+                  height: round1((Number(pb[3]) || 0) * invScale)
                 };
                 break;
               }
@@ -701,8 +702,8 @@ function parseDOMSnapshotDocuments(snapshotRes, topVpW, topVpH, baseOffsetX = 0,
     if (docIdx === 0) {
       const scrollX = Math.round(scrollOffsetX);
       const scrollY = Math.round(scrollOffsetY);
-      const scrollWidth = Math.round(Math.max(Number(doc.contentWidth) || 0, topVpW));
-      const scrollHeight = Math.round(Math.max(Number(doc.contentHeight) || 0, topVpH));
+      const scrollWidth = Math.round(Math.max((Number(doc.contentWidth) || 0) * invScale, topVpW));
+      const scrollHeight = Math.round(Math.max((Number(doc.contentHeight) || 0) * invScale, topVpH));
       const scrollLocked = htmlOverflowY === "hidden" || bodyOverflowY === "hidden";
       mainMeta = {
         url: docUrl,
@@ -1381,7 +1382,8 @@ async function observeTabViaCDPAX(tabId, optionsOrMax = {}, maybeOptions = null)
   const includeTables = options.includeTables === true;
   const includeOffscreen = options.includeOffscreen === true;
   const skipScrollables = options.skipScrollables === true;
-  const { width: curVpW, height: curVpH } = effectiveViewport(session);
+  const { width: curVpW, height: curVpH, scale: curVpScale } = effectiveViewport(session);
+  const snapshotScale = Number(curVpScale) > 0 ? Number(curVpScale) : 1;
 
   // --- WAVE 1 (parallel): lazy Accessibility.enable + Page.getFrameTree + DOMSnapshot.captureSnapshot ---
   const [, frameTreeRes, snapshotRes] = await Promise.all([
@@ -1404,7 +1406,7 @@ async function observeTabViaCDPAX(tabId, optionsOrMax = {}, maybeOptions = null)
     return null;
   }
 
-  const parsedMain = parseDOMSnapshotDocuments(snapshotRes, curVpW, curVpH, 0, 0, skipScrollables);
+  const parsedMain = parseDOMSnapshotDocuments(snapshotRes, curVpW, curVpH, 0, 0, skipScrollables, snapshotScale);
   const frameTree = frameTreeRes?.frameTree || null;
   const mainFrameId = frameTree?.frame?.id || parsedMain.mainMeta?.frameId || null;
 
@@ -1614,7 +1616,7 @@ async function observeTabViaCDPAX(tabId, optionsOrMax = {}, maybeOptions = null)
     const item = oopifResults[i];
     if (!item) continue;
     const { oopif, offset, oSnap, oAx } = item;
-    const parsedOopif = parseDOMSnapshotDocuments(oSnap, curVpW, curVpH, offset.offsetX, offset.offsetY, skipScrollables);
+    const parsedOopif = parseDOMSnapshotDocuments(oSnap, curVpW, curVpH, offset.offsetX, offset.offsetY, skipScrollables, snapshotScale);
     allParsedDocsForTables.push(...parsedOopif.parsedDocs);
     if (parsedOopif.hasHtmlTables) anyHtmlTables = true;
     if (parsedOopif.hasAriaGrids) anyAriaGrids = true;
