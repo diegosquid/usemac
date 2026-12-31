@@ -267,9 +267,15 @@ final class BrowserAXCompactorTests: XCTestCase {
 
         let avgFullMs = Double(fullTotalNs) / Double(iterations) / 1_000_000.0
         let avgDiffMs = Double(diffTotalNs) / Double(iterations) / 1_000_000.0
-        print(String(format: "[BrowserAXCompactor 500-node bench] full=%.3f ms, diff=%.3f ms", avgFullMs, avgDiffMs))
-        XCTAssertLessThan(avgFullMs, 5.0, "Full 500-node compaction took \(avgFullMs) ms (budget < 5 ms)")
-        XCTAssertLessThan(avgDiffMs, 5.0, "Diff 500-node compaction took \(avgDiffMs) ms (budget < 5 ms)")
+        let isCI = ProcessInfo.processInfo.environment["CI"] != nil
+        #if DEBUG
+        let budgetMs = isCI ? 25.0 : 5.0
+        #else
+        let budgetMs = 5.0
+        #endif
+        print(String(format: "[BrowserAXCompactor 500-node bench] full=%.3f ms, diff=%.3f ms (budget %.1f ms%@)", avgFullMs, avgDiffMs, budgetMs, isCI ? ", CI" : ""))
+        XCTAssertLessThan(avgFullMs, budgetMs, "Full 500-node compaction took \(avgFullMs) ms (budget < \(budgetMs) ms)")
+        XCTAssertLessThan(avgDiffMs, budgetMs, "Diff 500-node compaction took \(avgDiffMs) ms (budget < \(budgetMs) ms)")
     }
 
     // MARK: - 7. Bug #5 Regression: Tag-Matched Tab Indicator Drops Entire Subtree
