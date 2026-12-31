@@ -272,6 +272,113 @@ final class BrowserAXCompactorTests: XCTestCase {
         XCTAssertLessThan(avgDiffMs, 5.0, "Diff 500-node compaction took \(avgDiffMs) ms (budget < 5 ms)")
     }
 
+    // MARK: - 7. Bug #5 Regression: Tag-Matched Tab Indicator Drops Entire Subtree
+
+    func testTagMatchedTabIndicatorWithoutDomIdDropsEntireSubtree() {
+        let compactor = BrowserAXCompactor()
+
+        // Tree-linked form: <usemac-tab-indicator> has tagName only (domId == nil) with child Stop/Resume controls.
+        let treeNodes: [BrowserAXWireNode] = [
+            BrowserAXWireNode(nodeId: "top:ax:1", role: "RootWebArea", name: "App", childIds: ["@b1", "top:ax:2"]),
+            BrowserAXWireNode(nodeId: "@b1", backendNodeId: 10, refId: "@b1", role: "button", name: "Real Action"),
+            BrowserAXWireNode(nodeId: "top:ax:2", backendNodeId: 20, role: "generic", tagName: "usemac-tab-indicator", childIds: ["top:ax:3", "top:ax:4"]),
+            BrowserAXWireNode(nodeId: "top:ax:3", backendNodeId: 21, role: "StaticText", name: "Agent Claude is working"),
+            BrowserAXWireNode(nodeId: "top:ax:4", backendNodeId: 22, role: "button", name: "Stop")
+        ]
+
+        let treeResult = compactor.compact(tabKey: "ind:tree", url: "https://example.com", title: "App", nodes: treeNodes, mode: .full)
+        XCTAssertTrue(treeResult.outline.contains("@b1 btn Real Action"), treeResult.outline)
+        XCTAssertFalse(treeResult.outline.contains("Agent Claude"), "Indicator child text must never be reparented: \(treeResult.outline)")
+        XCTAssertFalse(treeResult.outline.contains("Stop"), "Indicator child button must never be reparented: \(treeResult.outline)")
+
+        // Depth-flattened form (no explicit childIds/parentId): indicator subtree at deeper depth must also be dropped.
+        let flatNodes: [BrowserAXWireNode] = [
+            BrowserAXWireNode(nodeId: "top:ax:1", role: "RootWebArea", name: "App", depth: 0),
+            BrowserAXWireNode(nodeId: "top:ax:2", role: "generic", tagName: "usemac-tab-indicator", depth: 1),
+            BrowserAXWireNode(nodeId: "top:ax:3", role: "button", name: "Resume", depth: 2),
+            BrowserAXWireNode(nodeId: "@b1", backendNodeId: 10, refId: "@b1", role: "button", name: "Submit", depth: 1)
+        ]
+
+        let flatResult = compactor.compact(tabKey: "ind:flat", url: "https://example.com", title: "App", nodes: flatNodes, mode: .full)
+        XCTAssertTrue(flatResult.outline.contains("@b1 btn Submit"), flatResult.outline)
+        XCTAssertFalse(flatResult.outline.contains("Resume"), "Flat indicator child must be dropped: \(flatResult.outline)")
+    }
+
+    // MARK: - 8. Bug #6 Regression: Exact @bN Preservation, Wire Decode & Navigation Reset
+
+    func testWireNodeDecodingOnlyPromotesAtBIdsToRefId() throws {
+        let json = #"""
+        [
+          {"id":"top:ax:1","nodeId":"top:ax:1","role":"RootWebArea","name":"Demo"},
+          {"id":"ax:2","nodeId":"ax:2","role":"StaticText","name":"Hello"},
+          {"id":"@b3","nodeId":"@b3","backendNodeId":303,"role":"button","name":"Click"}
+        ]
+        """#
+        let decoded = try JSONDecoder().decode([BrowserAXWireNode].self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.count, 3)
+        XCTAssertNil(decoded[0].refId, "top:ax:1 must never be promoted to refId")
+        XCTAssertNil(decoded[1].refId, "ax:2 must never be promoted to refId")
+        XCTAssertEqual(decoded[2].refId, "@b3", "@b3 must be promoted to refId")
+    }
+
+    func testChromePreferredRefsPreservedVerbatimWithRootWebAreaAndAcrossNavigation() {
+        let compactor = BrowserAXCompactor()
+
+        // Turn 1: RootWebArea + nav + StaticText (no refId) precede clickable @b1/@b2 buttons.
+        let turn1: [BrowserAXWireNode] = [
+            BrowserAXWireNode(nodeId: "top:ax:1", backendNodeId: 10, role: "RootWebArea", name: "Checkout", childIds: ["top:ax:2", "top:ax:3", "@b1", "@b2"]),
+            BrowserAXWireNode(nodeId: "top:ax:2", backendNodeId: 11, role: "navigation", name: "Main Nav"),
+            BrowserAXWireNode(nodeId: "top:ax:3", backendNodeId: 12, role: "StaticText", name: "Loading coupon..."),
+            BrowserAXWireNode(nodeId: "@b1", backendNodeId: 101, refId: "@b1", role: "button", name: "Pay Now"),
+            BrowserAXWireNode(nodeId: "@b2", backendNodeId: 102, refId: "@b2", role: "link", name: "Cancel", url: "https://shop.example/cancel")
+        ]
+
+        let res1 = compactor.compact(tabKey: "nav:1", url: "https://shop.example/checkout", title: "Checkout", nodes: turn1, mode: .full)
+        XCTAssertFalse(res1.isDiff)
+        XCTAssertTrue(res1.outline.contains("web Checkout"), "Structural RootWebArea must omit @bN prefix: \(res1.outline)")
+        XCTAssertFalse(res1.outline.contains("@b1 web"), "RootWebArea must NEVER steal @b1: \(res1.outline)")
+        XCTAssertTrue(res1.outline.contains("@b1 btn Pay Now"), "Chrome @b1 must stay @b1 verbatim: \(res1.outline)")
+        XCTAssertTrue(res1.outline.contains("@b2 link Cancel -> shop.example/cancel"), res1.outline)
+        XCTAssertEqual(res1.refToBackendNodeId["@b1"], 101)
+        XCTAssertEqual(res1.refToBackendNodeId["@b2"], 102)
+        XCTAssertEqual(res1.refToBackendNodeId.count, 2, "Only Chrome @bN refs should populate refToBackendNodeId")
+
+        // Turn 2 (same path, query change): remove structural "Loading coupon...", add @b3 button and new StaticText.
+        let turn2: [BrowserAXWireNode] = [
+            BrowserAXWireNode(nodeId: "top:ax:1", backendNodeId: 10, role: "RootWebArea", name: "Checkout", childIds: ["top:ax:2", "top:ax:4", "@b1", "@b2", "@b3"]),
+            BrowserAXWireNode(nodeId: "top:ax:2", backendNodeId: 11, role: "navigation", name: "Main Nav"),
+            BrowserAXWireNode(nodeId: "top:ax:4", backendNodeId: 13, role: "StaticText", name: "Coupon applied"),
+            BrowserAXWireNode(nodeId: "@b1", backendNodeId: 101, refId: "@b1", role: "button", name: "Pay Now"),
+            BrowserAXWireNode(nodeId: "@b2", backendNodeId: 102, refId: "@b2", role: "link", name: "Cancel", url: "https://shop.example/cancel"),
+            BrowserAXWireNode(nodeId: "@b3", backendNodeId: 103, refId: "@b3", role: "button", name: "Apply Gift Card")
+        ]
+        let res2 = compactor.compact(tabKey: "nav:1", url: "https://shop.example/checkout?promo=1", title: "Checkout", nodes: turn2, mode: .diff)
+        XCTAssertTrue(res2.isDiff, "Query change on same path should preserve SPA diff baseline")
+        XCTAssertTrue(res2.outline.contains("+\t\t@b3 btn Apply Gift Card"), res2.outline)
+        XCTAssertTrue(res2.outline.contains("-\t\ttext Loading coupon..."), "Removed structural node should render cleanly without internal s: key: \(res2.outline)")
+        XCTAssertFalse(res2.outline.contains("s:b:"), "Internal diff key must never leak into outline: \(res2.outline)")
+        XCTAssertEqual(res2.refToBackendNodeId["@b3"], 103)
+
+        // Turn 3 (top-frame navigation to new path): Chrome resets ref counter back to @b1 with brand-new backendNodeId 999.
+        let turn3: [BrowserAXWireNode] = [
+            BrowserAXWireNode(nodeId: "top:ax:1", backendNodeId: 900, role: "RootWebArea", name: "Receipt", childIds: ["@b1"]),
+            BrowserAXWireNode(nodeId: "@b1", backendNodeId: 999, refId: "@b1", role: "button", name: "Download PDF")
+        ]
+        let res3 = compactor.compact(tabKey: "nav:1", url: "https://shop.example/receipt", title: "Receipt", nodes: turn3, mode: .diff)
+        XCTAssertFalse(res3.isDiff, "Top-frame document navigation must reset baseline and emit full outline")
+        XCTAssertTrue(res3.outline.contains("@b1 btn Download PDF"), "New page @b1 must stay @b1 verbatim: \(res3.outline)")
+        XCTAssertEqual(res3.refToBackendNodeId["@b1"], 999)
+
+        // Turn 4 (same-URL reload where Chrome reassigns @b1 to new backendNodeId 1234 without prior reset):
+        let turn4: [BrowserAXWireNode] = [
+            BrowserAXWireNode(nodeId: "top:ax:1", backendNodeId: 901, role: "RootWebArea", name: "Receipt", childIds: ["@b1"]),
+            BrowserAXWireNode(nodeId: "@b1", backendNodeId: 1234, refId: "@b1", role: "button", name: "Print Receipt")
+        ]
+        let res4 = compactor.compact(tabKey: "nav:1", url: "https://shop.example/receipt", title: "Receipt", nodes: turn4, mode: .full)
+        XCTAssertTrue(res4.outline.contains("@b1 btn Print Receipt"), "Reloaded @b1 must still stay @b1 verbatim: \(res4.outline)")
+        XCTAssertEqual(res4.refToBackendNodeId["@b1"], 1234)
+    }
+
     // MARK: - Helpers
 
     private func makeSyntheticTree(count: Int) -> [BrowserAXWireNode] {

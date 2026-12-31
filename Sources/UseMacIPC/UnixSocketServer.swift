@@ -529,12 +529,15 @@ public final class UnixSocketServer: @unchecked Sendable {
         }
     }
 
-    /// Per-target FIFO ordering map so concurrent requests on different tabs/apps/tasks run in parallel
-    /// while mutations aimed at the same target strictly preserve arrival order and self-clean when idle.
+    /// Per-target FIFO ordering map with true barrier support so concurrent requests on different tabs/apps
+    /// run in parallel while mutations aimed at the same target preserve arrival order and global/task_complete
+    /// barriers drain all currently in-flight requests and hold subsequent enqueues until the barrier completes.
     internal final class OrderedTargetQueueMap: @unchecked Sendable {
-        // @unchecked: `lock` guards `tails`.
+        // @unchecked: `lock` guards `tails`, `concurrentTasks`, and `activeBarrier`.
         private let lock = NSLock()
         private var tails: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+        private var concurrentTasks: [UUID: Task<Void, Never>] = [:]
+        private var activeBarrier: (id: UUID, task: Task<Void, Never>)?
 
         func enqueue(
             key: String,
@@ -542,7 +545,7 @@ public final class UnixSocketServer: @unchecked Sendable {
             operation: @escaping @Sendable () async -> Void
         ) -> Task<Void, Never> {
             lock.lock()
-            let previous = tails[key]?.task
+            let previous = tails[key]?.task ?? activeBarrier?.task
             let task = Task {
                 defer { self.removeIfCurrent(key: key, id: id) }
                 if let previous {
@@ -555,6 +558,51 @@ public final class UnixSocketServer: @unchecked Sendable {
             return task
         }
 
+        func enqueueConcurrent(
+            id: UUID,
+            operation: @escaping @Sendable () async -> Void
+        ) -> Task<Void, Never> {
+            lock.lock()
+            let barrier = activeBarrier?.task
+            let task = Task {
+                defer { self.removeConcurrent(id: id) }
+                if let barrier {
+                    _ = await barrier.value
+                }
+                await operation()
+            }
+            concurrentTasks[id] = task
+            lock.unlock()
+            return task
+        }
+
+        func enqueueBarrier(
+            id: UUID,
+            operation: @escaping @Sendable () async -> Void
+        ) -> Task<Void, Never> {
+            lock.lock()
+            var dependencies: [Task<Void, Never>] = []
+            dependencies.reserveCapacity(tails.count + concurrentTasks.count + 1)
+            if let existingBarrier = activeBarrier?.task {
+                dependencies.append(existingBarrier)
+            }
+            dependencies.append(contentsOf: tails.values.map(\.task))
+            dependencies.append(contentsOf: concurrentTasks.values)
+            tails.removeAll()
+            concurrentTasks.removeAll()
+            let capturedDependencies = dependencies
+            let task = Task {
+                defer { self.removeBarrierIfCurrent(id: id) }
+                for dep in capturedDependencies {
+                    _ = await dep.value
+                }
+                await operation()
+            }
+            activeBarrier = (id, task)
+            lock.unlock()
+            return task
+        }
+
         private func removeIfCurrent(key: String, id: UUID) {
             lock.lock()
             if tails[key]?.id == id {
@@ -563,10 +611,24 @@ public final class UnixSocketServer: @unchecked Sendable {
             lock.unlock()
         }
 
+        private func removeConcurrent(id: UUID) {
+            lock.lock()
+            concurrentTasks.removeValue(forKey: id)
+            lock.unlock()
+        }
+
+        private func removeBarrierIfCurrent(id: UUID) {
+            lock.lock()
+            if activeBarrier?.id == id {
+                activeBarrier = nil
+            }
+            lock.unlock()
+        }
+
         var activeQueueCount: Int {
             lock.lock()
             defer { lock.unlock() }
-            return tails.count
+            return tails.count + concurrentTasks.count + (activeBarrier == nil ? 0 : 1)
         }
     }
 
@@ -599,6 +661,29 @@ public final class UnixSocketServer: @unchecked Sendable {
             return nil
         }
         return trimmed
+    }
+
+    /// True when `request` must execute immediately without waiting behind any barrier (e.g. inspecting or
+    /// cancelling an in-flight `human_handoff`).
+    internal static func bypassesOrdering(for request: RPCRequest) -> Bool {
+        let hasTaskLifecycle = request.taskStart != nil || request.taskComplete != nil
+        if request.method == .humanHandoff,
+           !hasTaskLifecycle,
+           let operation = request.humanHandoff?.effectiveOperation,
+           operation == .status || operation == .cancel {
+            return true
+        }
+        return false
+    }
+
+    /// True when `request` must act as a full connection barrier (draining all current in-flight target/concurrent
+    /// requests and holding subsequent requests until it finishes): `"global"` mutations (`set_policy`, `pair_app`,
+    /// `skill_save`, `browser_reload_extension`, untargeted mutations) and `task_complete`.
+    internal static func isOrderingBarrier(for request: RPCRequest) -> Bool {
+        if request.method == .taskComplete || request.taskComplete != nil {
+            return true
+        }
+        return orderingKey(for: request) == "global"
     }
 
     /// Returns the per-target ordering key for `request`, or `nil` when `request` can execute concurrently
@@ -744,10 +829,14 @@ public final class UnixSocketServer: @unchecked Sendable {
                                 sendResponse(response)
                             }
                             let task: Task<Void, Never>
-                            if let targetKey {
+                            if Self.bypassesOrdering(for: request) {
+                                task = Task { await body() }
+                            } else if Self.isOrderingBarrier(for: request) {
+                                task = orderedQueues.enqueueBarrier(id: taskId, operation: body)
+                            } else if let targetKey {
                                 task = orderedQueues.enqueue(key: targetKey, id: taskId, operation: body)
                             } else {
-                                task = Task { await body() }
+                                task = orderedQueues.enqueueConcurrent(id: taskId, operation: body)
                             }
                             taskRegistry.register(taskId, task: task)
                         } catch {

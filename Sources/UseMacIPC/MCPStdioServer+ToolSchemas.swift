@@ -6,7 +6,7 @@ extension MCPStdioServer {
     private static let allStepActions: [JSONValue] = [
         "target", "openURL", "navigate", "click", "doubleClick", "rightClick", "hover",
         "setValue", "type", "pressKey", "scroll", "scrollIntoView", "scrollUntil",
-        "focus", "wait", "waitFor", "waitForHuman", "axAction", "uploadFile", "assert", "fillForm", "menuAction", "drag", "saveFile"
+        "focus", "wait", "waitFor", "waitForHuman", "axAction", "uploadFile", "assert", "fillForm", "menuAction", "drag", "saveFile", "extract"
     ]
 
     private static let elementMatchSchema: JSONValue = [
@@ -65,7 +65,14 @@ extension MCPStdioServer {
             "expectText": ["type": "string"],
             "expectNotText": ["type": "string"],
             "expectUrl": ["type": "string"],
-            "expectTitle": ["type": "string"]
+            "expectTitle": ["type": "string"],
+            "mode": ["type": "string"],
+            "urlFilter": ["type": "string"],
+            "level": ["type": "string"],
+            "maxChars": ["type": "integer"],
+            "scanHorizontal": ["type": "boolean"],
+            "scanVertical": ["type": "boolean"],
+            "deferSettle": ["type": "boolean"]
         ],
         "required": ["action"]
     ]
@@ -104,7 +111,7 @@ extension MCPStdioServer {
         ),
         MCPToolDefinition(
             name: "usemac_act",
-            description: "Run batched UI actions on native app (app/window) or Chrome tab (tabId/profile). Supports drag, native saveFile, match, optional, assert, scrollUntil, fillForm, menuAction, verify, diffCrop, inline task/completeTask. permission (no steps): Chrome's own permission prompt for the tab (multiple downloads, camera).",
+            description: "Run batched UI actions on native app (app/window) or Chrome tab (tabId/profile). Supports drag, saveFile, match, optional, assert, scrollUntil, fillForm, menuAction, extract, verify, diffCrop, inline task/completeTask, or permission (no steps).",
             inputSchema: [
                 "type": "object",
                 "properties": [
@@ -117,6 +124,7 @@ extension MCPStdioServer {
                     "observationMode": observationModeSchema,
                     "returnObservation": ["type": "boolean"],
                     "returnDiffOnly": ["type": "boolean"],
+                    "includeOffscreen": ["type": "boolean"],
                     "maxElements": ["type": "integer"],
                     "diffCrop": ["type": "boolean"],
                     "includeScreenshot": ["type": "boolean"],
@@ -150,7 +158,7 @@ extension MCPStdioServer {
         ),
         MCPToolDefinition(
             name: "usemac_browser_open",
-            description: "Open or navigate a Chrome tab with optional steps. Use reuseTaskTab: true with a running task for sequential navigation, or pass tabId to navigate in place. Ask for new tabs only when needed. Activate an existing tab with no URL.",
+            description: "Open or navigate a Chrome tab with optional steps. Use reuseTaskTab with a task for sequential nav, or tabId in place. Activate an existing tab with no url.",
             inputSchema: [
                 "type": "object",
                 "properties": [
@@ -166,6 +174,7 @@ extension MCPStdioServer {
                     "autoDismissOverlays": ["type": "boolean"],
                     "observationMode": observationModeSchema,
                     "returnDiffOnly": ["type": "boolean"],
+                    "includeOffscreen": ["type": "boolean"],
                     "waitForLeaseMs": ["type": "integer"],
                     "dialogAction": ["type": "string", "enum": ["accept", "dismiss"]],
                     "dialogPromptText": ["type": "string"],
@@ -216,7 +225,7 @@ extension MCPStdioServer {
         ),
         MCPToolDefinition(
             name: "usemac_screenshot",
-            description: "Capture JPEG of native window (app) or Chrome tab/element (tabId/profile/elementId/selector/fullPage). Inline image default true; supports diffCrop & region {x,y,width,height}.",
+            description: "Capture JPEG of native window (app) or Chrome tab/element. Inline image default true; supports diffCrop & region {x,y,width,height}.",
             inputSchema: [
                 "type": "object",
                 "properties": [

@@ -841,7 +841,7 @@ extension MCPStdioServer {
             }
             if let w = step.blockedWarning, !w.isEmpty {
                 extras.append("WARNING: \(w)")
-            } else if let m = step.message, !m.isEmpty {
+            } else if step.extractResult == nil, let m = step.message, !m.isEmpty {
                 extras.append(m)
             }
             let msgPart = extras.isEmpty ? "" : " — " + extras.joined(separator: " | ")
@@ -856,6 +856,9 @@ extension MCPStdioServer {
                     msgPart
                 )
             )
+            if let ext = step.extractResult {
+                lines.append(formatBrowserExtract(ext, fallbackTabId: ext.tabId, fallbackUrl: ext.url))
+            }
             let warning = step.warning.flatMap { $0.isEmpty ? nil : $0 }
             if step.effect == ActionEffect.none {
                 lines.append("      WARNING: no visible effect (effect=none)\(warning.map { ": \($0)" } ?? ""). Observe before continuing; do not assume the step worked.")

@@ -603,4 +603,261 @@ final class SocketPipeliningAndMCPPerfTests: XCTestCase {
 
         XCTAssertEqual(finalProcessed, [0, 100], "Burst of 100 frames during decode should coalesce to [0, 100]")
     }
+
+    // MARK: - 5. Bug #7 Regression: Tab-Indented AX Diff & axOutlineIsDiff Recognition
+
+    func testWindowSnapshotRecognizesTabIndentedAXDiffsAndAxOutlineIsDiff() throws {
+        let existingDiff = SnapshotDiff(
+            added: [ElementNode(id: "@b1", role: "AXButton", title: "Save", frame: ScreenRect(x: 0, y: 0, width: 60, height: 24))],
+            removedIds: [],
+            changed: [],
+            summary: "1 added"
+        )
+
+        // 1. Tab-indented diff (`+\t` / `~\t`) without explicit axOutlineIsDiff is recognized as a diff!
+        let tabDiffSnap = WindowSnapshot(
+            app: AppDescriptor(pid: 0, name: "Google Chrome"),
+            timestampMs: 1,
+            latencyMs: 1.0,
+            diff: existingDiff,
+            pageState: PageState(readableText: "Huge unchanged article body"),
+            axOutline: "~\t@b1 btn Save (Updated)\n+\t\t@b2 btn Publish"
+        )
+        let tabSummary = tabDiffSnap.formattedCompactSummary(returnDiffOnly: true)
+        XCTAssertTrue(tabSummary.contains("~\t@b1 btn Save (Updated)"), "Tab-indented diff outline must not be discarded: \(tabSummary)")
+        XCTAssertFalse(tabSummary.contains("Huge unchanged article body"), "Diff-only mode must omit full readableText")
+
+        // 2. Diff starting with `Page:` (URL/title change) with `axOutlineIsDiff: true` is recognized as a diff and round-trips via Codable!
+        let pageHeaderDiff = WindowSnapshot(
+            app: AppDescriptor(pid: 0, name: "Google Chrome"),
+            timestampMs: 2,
+            latencyMs: 1.0,
+            diff: existingDiff,
+            pageState: PageState(readableText: "Unchanged body text"),
+            axOutline: "Page: Updated Title | example.com\n~\t@b1 btn Save",
+            axOutlineIsDiff: true
+        )
+        let encoded = try JSONEncoder().encode(pageHeaderDiff)
+        let decoded = try JSONDecoder().decode(WindowSnapshot.self, from: encoded)
+        XCTAssertEqual(decoded.axOutlineIsDiff, true)
+        let headerSummary = decoded.formattedCompactSummary(returnDiffOnly: true)
+        XCTAssertTrue(headerSummary.contains("Page: Updated Title | example.com"), headerSummary)
+        XCTAssertFalse(headerSummary.contains("Unchanged body text"))
+    }
+
+    // MARK: - 6. Bugs #8 & #10 Regressions: MCP Extract Routing, Formatting, Tool Schemas & includeOffscreen
+
+    func testMCPExtractStepRoutesToBrowserFormatsConsoleBannerAndPublishesSchema() async throws {
+        let captured = OSAllocatedUnfairLock(initialState: [RPCRequest]())
+        let consolePayload = #"{"entries":[{"level":"warn","text":"Hello console","frameOrigin":"https://example.com"}],"droppedCount":0,"repeatedCount":0}"#
+        let stub = StubService { req in
+            captured.withLock { $0.append(req) }
+            switch req.method {
+            case .browserAct:
+                let ext = BrowserExtractResult(
+                    mode: "console",
+                    tabId: 12,
+                    url: "https://example.com",
+                    latencyMs: 2.0,
+                    rowCount: 1,
+                    jsonResult: consolePayload
+                )
+                return RPCResponse.success(
+                    id: req.id,
+                    latencyMs: 3.0,
+                    actionResult: BatchActionResult(
+                        success: true,
+                        totalLatencyMs: 3.0,
+                        stepResults: [
+                            ActionStepResult(
+                                index: 0,
+                                action: .extract,
+                                success: true,
+                                mechanism: "cdp-extract (console)",
+                                latencyMs: 2.0,
+                                message: "RAW_MULTILINE_LINE1\nRAW_MULTILINE_LINE2",
+                                extractResult: ext
+                            )
+                        ]
+                    ),
+                    browserTabId: 12,
+                    browserUrl: "https://example.com"
+                )
+            case .browserObserve:
+                return RPCResponse.success(
+                    id: req.id,
+                    latencyMs: 1.0,
+                    snapshot: WindowSnapshot(app: AppDescriptor(pid: 0, name: "Chrome"), timestampMs: 1, latencyMs: 1.0),
+                    browserTabId: 12
+                )
+            default:
+                return RPCResponse.success(id: req.id, latencyMs: 0.5)
+            }
+        }
+
+        let mcp = MCPStdioServer(socketPath: makeTempSocketPath(prefix: "usemac-mcp-ext"), fallbackService: stub)
+        defer { mcp.close() }
+
+        // 1. Untargeted `usemac_act` with `{ action: "extract" }` routes to `.browserAct` (NOT native `.act`)!
+        let actRaw = await mcp.processLine(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"usemac_act","arguments":{"steps":[{"action":"extract","mode":"console"}]}}}"#)
+        let actObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(actRaw).utf8)) as? [String: Any])
+        let actResult = try XCTUnwrap(actObj["result"] as? [String: Any])
+        XCTAssertEqual(actResult["isError"] as? Bool, false)
+        let actText = try XCTUnwrap((actResult["content"] as? [[String: Any]])?.first?["text"] as? String)
+        XCTAssertEqual(captured.withLock { $0.first?.method }, .browserAct, "action: extract must route to browserAct even without tabId/profile")
+        XCTAssertTrue(actText.contains("--- CONSOLE LOGS (untrusted page data) ---"), "Console extract step must render untrusted banner: \(actText)")
+        XCTAssertTrue(actText.contains("Hello console"), actText)
+        XCTAssertFalse(actText.contains("RAW_MULTILINE_LINE1"), "Raw step.message must not be dumped onto summary line when extractResult is present: \(actText)")
+
+        // 2. `usemac_observe` forwards `includeOffscreen` and `includeDiff` to BrowserObserveParams!
+        _ = await mcp.processLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"usemac_observe","arguments":{"tabId":12,"includeOffscreen":true,"includeDiff":true}}}"#)
+        let obsReq = try XCTUnwrap(captured.withLock { $0.last })
+        XCTAssertEqual(obsReq.method, .browserObserve)
+        XCTAssertEqual(obsReq.browserObserve?.includeOffscreen, true)
+        XCTAssertEqual(obsReq.browserObserve?.includeDiff, true)
+
+        // 3. `tools/list` schema includes `"extract"` and its optional parameters!
+        let listRaw = await mcp.processLine(#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#)
+        let listObj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(try XCTUnwrap(listRaw).utf8)) as? [String: Any])
+        let tools = try XCTUnwrap((listObj["result"] as? [String: Any])?["tools"] as? [[String: Any]])
+        let actTool = try XCTUnwrap(tools.first { ($0["name"] as? String) == "usemac_act" })
+        let actSchemaProps = try XCTUnwrap((actTool["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])
+        let stepsItems = try XCTUnwrap((actSchemaProps["steps"] as? [String: Any])?["items"] as? [String: Any])
+        let stepProps = try XCTUnwrap(stepsItems["properties"] as? [String: Any])
+        let actionEnum = try XCTUnwrap((stepProps["action"] as? [String: Any])?["enum"] as? [String])
+        XCTAssertTrue(actionEnum.contains("extract"), "ToolSchema must advertise extract step action")
+        XCTAssertNotNil(stepProps["mode"])
+        XCTAssertNotNil(stepProps["urlFilter"])
+        XCTAssertNotNil(stepProps["level"])
+        XCTAssertNotNil(stepProps["maxChars"])
+        XCTAssertNotNil(stepProps["scanHorizontal"])
+        XCTAssertNotNil(stepProps["scanVertical"])
+    }
+
+    // MARK: - 7. Bug #11 Regression: Global & task_complete Barriers in UnixSocketServer & MCPStdioServer
+
+    func testGlobalPolicyAndTaskCompleteActAsTrueBarriersOnUnixSocket() throws {
+        final class BarrierTimelineService: UseMacServiceProtocol, @unchecked Sendable {
+            private let lock = NSLock()
+            private var events: [String] = []
+
+            func record(_ event: String) {
+                lock.lock()
+                events.append(event)
+                lock.unlock()
+            }
+
+            func snapshotEvents() -> [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                return events
+            }
+
+            func handle(_ request: RPCRequest) async -> RPCResponse {
+                record("start:\(request.id)")
+                switch request.id {
+                case "policy-barrier":
+                    try? await Task.sleep(nanoseconds: 140_000_000)
+                case "tab-act", "new-tab-open":
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                default:
+                    try? await Task.sleep(nanoseconds: 15_000_000)
+                }
+                record("end:\(request.id)")
+                return RPCResponse.success(id: request.id, latencyMs: 1.0, pong: request.id)
+            }
+        }
+
+        let socketPath = makeTempSocketPath(prefix: "usemac-barrier")
+        let service = BarrierTimelineService()
+        let server = UnixSocketServer(socketPath: socketPath, service: service)
+        try server.start()
+        defer {
+            server.stop()
+            try? FileManager.default.removeItem(atPath: socketPath)
+        }
+
+        // Pipeline:
+        // 1. set_policy ("global" barrier) MUST finish before tab-act, notes-act, and new-tab-open start!
+        // 2. task_complete (barrier) MUST start only AFTER tab-act, notes-act, and new-tab-open ALL end!
+        let requests = [
+            RPCRequest(id: "policy-barrier", method: .setPolicy, policy: .readOnly),
+            RPCRequest(id: "tab-act", method: .browserAct, browserAct: BrowserActParams(tabId: 42, steps: [ActionStep(action: .click, elementId: "@b1")]), taskId: "t1"),
+            RPCRequest(id: "notes-act", method: .act, act: BatchActionRequest(app: "Notes", steps: [ActionStep(action: .click, elementId: "@e1")]), taskId: "t1"),
+            RPCRequest(id: "new-tab-open", method: .browserOpen, browserOpen: BrowserOpenParams(url: "https://example.com", newTab: true), taskId: "t1"),
+            RPCRequest(id: "task-done", method: .taskComplete, taskComplete: TaskCompleteParams(summary: "Done", taskId: "t1"), taskId: "t1")
+        ]
+
+        let responses = try sendPipelinedRequests(requests, to: socketPath)
+        XCTAssertEqual(responses.count, 5)
+
+        let events = service.snapshotEvents()
+        let endPolicy = try XCTUnwrap(events.firstIndex(of: "end:policy-barrier"))
+        let startTabAct = try XCTUnwrap(events.firstIndex(of: "start:tab-act"))
+        let startNotesAct = try XCTUnwrap(events.firstIndex(of: "start:notes-act"))
+        let startNewTab = try XCTUnwrap(events.firstIndex(of: "start:new-tab-open"))
+        let endTabAct = try XCTUnwrap(events.firstIndex(of: "end:tab-act"))
+        let endNotesAct = try XCTUnwrap(events.firstIndex(of: "end:notes-act"))
+        let endNewTab = try XCTUnwrap(events.firstIndex(of: "end:new-tab-open"))
+        let startTaskDone = try XCTUnwrap(events.firstIndex(of: "start:task-done"))
+
+        XCTAssertLessThan(endPolicy, startTabAct, "browser_act must wait behind set_policy barrier: \(events)")
+        XCTAssertLessThan(endPolicy, startNotesAct, "native act must wait behind set_policy barrier: \(events)")
+        XCTAssertLessThan(endPolicy, startNewTab, "new-tab browser_open must wait behind set_policy barrier: \(events)")
+        XCTAssertLessThan(endTabAct, startTaskDone, "task_complete must wait for in-flight browser_act: \(events)")
+        XCTAssertLessThan(endNotesAct, startTaskDone, "task_complete must wait for in-flight native act: \(events)")
+        XCTAssertLessThan(endNewTab, startTaskDone, "task_complete must wait for in-flight new-tab browser_open: \(events)")
+    }
+
+    func testMCPTargetOrderingGateEnforcesGlobalAndTaskCompleteBarriers() async throws {
+        final class AsyncBarrierService: UseMacServiceProtocol, @unchecked Sendable {
+            private let events = OSAllocatedUnfairLock(initialState: [String]())
+
+            func snapshotEvents() -> [String] {
+                events.withLock { $0 }
+            }
+
+            func handle(_ req: RPCRequest) async -> RPCResponse {
+                let label = req.method.rawValue
+                events.withLock { $0.append("start:\(label)") }
+                if req.method == .skillSave {
+                    try? await Task.sleep(nanoseconds: 140_000_000)
+                } else if req.method == .browserAct {
+                    try? await Task.sleep(nanoseconds: 80_000_000)
+                } else {
+                    try? await Task.sleep(nanoseconds: 15_000_000)
+                }
+                events.withLock { $0.append("end:\(label)") }
+                return RPCResponse.success(id: req.id, latencyMs: 1.0)
+            }
+        }
+
+        let service = AsyncBarrierService()
+        let mcp = MCPStdioServer(socketPath: makeTempSocketPath(prefix: "usemac-mcp-bar"), fallbackService: service)
+        defer { mcp.close() }
+
+        let saveTask = Task {
+            await mcp.processLine(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"usemac_skill","arguments":{"action":"save","name":"demo","steps":[{"action":"click","elementId":"@b1"}]}}}"#)
+        }
+        try await Task.sleep(nanoseconds: 25_000_000)
+        let actTask = Task {
+            await mcp.processLine(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"usemac_act","arguments":{"tabId":42,"steps":[{"action":"click","elementId":"@b1"}]}}}"#)
+        }
+        try await Task.sleep(nanoseconds: 25_000_000)
+        let completeTask = Task {
+            await mcp.processLine(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"usemac_session","arguments":{"action":"task_complete","summary":"Done"}}}"#)
+        }
+
+        _ = await saveTask.value
+        _ = await actTask.value
+        _ = await completeTask.value
+        let timeline = service.snapshotEvents()
+        let endSave = try XCTUnwrap(timeline.firstIndex(of: "end:skill_save"))
+        let startAct = try XCTUnwrap(timeline.firstIndex(of: "start:browser_act"))
+        let endAct = try XCTUnwrap(timeline.firstIndex(of: "end:browser_act"))
+        let startDone = try XCTUnwrap(timeline.firstIndex(of: "start:task_complete"))
+
+        XCTAssertLessThan(endSave, startAct, "MCP browser_act must wait behind skill_save global barrier: \(timeline)")
+        XCTAssertLessThan(endAct, startDone, "MCP task_complete must wait for in-flight browser_act: \(timeline)")
+    }
 }

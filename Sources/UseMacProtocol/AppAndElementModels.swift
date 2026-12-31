@@ -381,6 +381,8 @@ public struct WindowSnapshot: Codable, Equatable, Sendable {
     public var offscreenCount: Int?
     /// Optional pre-compacted accessibility tree outline (e.g. from BrowserAXCompactor) for token-lean rendering.
     public var axOutline: String?
+    /// True when `axOutline` is an incremental diff (e.g. from `BrowserAXCompactor` with `isDiff == true`).
+    public var axOutlineIsDiff: Bool?
 
     public init(
         app: AppDescriptor,
@@ -394,7 +396,8 @@ public struct WindowSnapshot: Codable, Equatable, Sendable {
         pageState: PageState? = nil,
         agentFeedback: AgentFeedback? = nil,
         offscreenCount: Int? = nil,
-        axOutline: String? = nil
+        axOutline: String? = nil,
+        axOutlineIsDiff: Bool? = nil
     ) {
         self.app = app
         self.timestampMs = timestampMs
@@ -408,12 +411,25 @@ public struct WindowSnapshot: Codable, Equatable, Sendable {
         self.agentFeedback = agentFeedback
         self.offscreenCount = offscreenCount
         self.axOutline = axOutline
+        self.axOutlineIsDiff = axOutlineIsDiff
+    }
+
+    private var isAxOutlineDiff: Bool {
+        if axOutlineIsDiff == true { return true }
+        if axOutlineIsDiff == false { return false }
+        guard let trimmed = axOutline?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return false
+        }
+        return Self.isDiffOutline(trimmed)
     }
 
     private static func isDiffOutline(_ outline: String) -> Bool {
         if outline == "No changes." { return true }
         let firstLine = outline.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first ?? ""
-        return firstLine.hasPrefix("+ ")
+        return firstLine.hasPrefix("+\t")
+            || firstLine.hasPrefix("~\t")
+            || firstLine.hasPrefix("-\t")
+            || firstLine.hasPrefix("+ ")
             || firstLine.hasPrefix("~ ")
             || firstLine.hasPrefix("- ")
             || firstLine.hasPrefix("Removed:")
@@ -507,14 +523,15 @@ public struct WindowSnapshot: Codable, Equatable, Sendable {
         }
 
         let trimmedOutline = axOutline?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outlineIsDiff = isAxOutlineDiff
         let useAxOutline = trimmedOutline.map { outline in
-            !outline.isEmpty && !(returnDiffOnly && diff != nil && !Self.isDiffOutline(outline))
+            !outline.isEmpty && !(returnDiffOnly && diff != nil && !outlineIsDiff)
         } ?? false
 
         if useAxOutline, let outline = trimmedOutline {
             lines.append("---")
             lines.append(outline)
-            if returnDiffOnly && Self.isDiffOutline(outline) {
+            if returnDiffOnly && outlineIsDiff {
                 return lines.joined(separator: "\n")
             }
         } else if returnDiffOnly, let diff {

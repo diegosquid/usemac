@@ -45,12 +45,14 @@ public final class MCPStdioServer: Sendable {
         return ["tools": .array(tools)]
     }()
 
-    /// Serializes concurrent MCP calls targeting the same tab/app/task while allowing independent calls
-    /// to execute concurrently over overflow socket connections without blocking each other.
+    /// Serializes concurrent MCP calls targeting the same tab/app/task, runs independent calls concurrently
+    /// over overflow socket connections, and enforces true barriers for `"global"` mutations and `task_complete`.
     private final class TargetOrderingGate: @unchecked Sendable {
-        // @unchecked: `lock` guards `tails`.
+        // @unchecked: `lock` guards `tails`, `concurrentTasks`, and `activeBarrier`.
         private let lock = NSLock()
         private var tails: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+        private var concurrentTasks: [UUID: Task<Void, Never>] = [:]
+        private var activeBarrier: (id: UUID, task: Task<Void, Never>)?
 
         func run<T: Sendable>(
             key: String,
@@ -63,7 +65,7 @@ public final class MCPStdioServer: Sendable {
             }
 
             let waitTask = lock.withLock { () -> Task<Void, Never>? in
-                let prev = tails[key]?.task
+                let prev = tails[key]?.task ?? activeBarrier?.task
                 tails[key] = (token, myCompletionTask)
                 return prev
             }
@@ -79,6 +81,72 @@ public final class MCPStdioServer: Sendable {
 
             if let waitTask {
                 _ = await waitTask.value
+            }
+            return try await operation()
+        }
+
+        func runConcurrent<T: Sendable>(
+            operation: @escaping @Sendable () async throws -> T
+        ) async throws -> T {
+            let token = UUID()
+            let signalBox = ContinuationBox()
+            let myCompletionTask = Task<Void, Never> {
+                await signalBox.wait()
+            }
+
+            let waitTask = lock.withLock { () -> Task<Void, Never>? in
+                let barrier = activeBarrier?.task
+                concurrentTasks[token] = myCompletionTask
+                return barrier
+            }
+
+            defer {
+                signalBox.signal()
+                lock.withLock {
+                    _ = concurrentTasks.removeValue(forKey: token)
+                }
+            }
+
+            if let waitTask {
+                _ = await waitTask.value
+            }
+            return try await operation()
+        }
+
+        func runBarrier<T: Sendable>(
+            operation: @escaping @Sendable () async throws -> T
+        ) async throws -> T {
+            let token = UUID()
+            let signalBox = ContinuationBox()
+            let myCompletionTask = Task<Void, Never> {
+                await signalBox.wait()
+            }
+
+            let dependencies = lock.withLock { () -> [Task<Void, Never>] in
+                var deps: [Task<Void, Never>] = []
+                deps.reserveCapacity(tails.count + concurrentTasks.count + 1)
+                if let existingBarrier = activeBarrier?.task {
+                    deps.append(existingBarrier)
+                }
+                deps.append(contentsOf: tails.values.map(\.task))
+                deps.append(contentsOf: concurrentTasks.values)
+                tails.removeAll()
+                concurrentTasks.removeAll()
+                activeBarrier = (token, myCompletionTask)
+                return deps
+            }
+
+            defer {
+                signalBox.signal()
+                lock.withLock {
+                    if activeBarrier?.id == token {
+                        activeBarrier = nil
+                    }
+                }
+            }
+
+            for dep in dependencies {
+                _ = await dep.value
             }
             return try await operation()
         }
@@ -755,6 +823,8 @@ public final class MCPStdioServer: Sendable {
                 let filter = try optionalElementFilter(arguments)
                 let includeText = try optionalBool(arguments, key: "includeText")
                 let includeTables = try optionalBool(arguments, key: "includeTables")
+                let includeOffscreen = try optionalBool(arguments, key: "includeOffscreen")
+                let includeDiff = try optionalBool(arguments, key: "includeDiff")
                 returnImageContent = try optionalBool(arguments, key: "returnImageContent") ?? false
                 let includeScreenshotArg = try optionalBool(arguments, key: "includeScreenshot") ?? false
                 let includeShot = includeScreenshotArg || returnImageContent
@@ -771,7 +841,9 @@ public final class MCPStdioServer: Sendable {
                         includeTables: includeTables ?? true,
                         includeScreenshot: includeShot,
                         returnImageContent: returnImageContent,
-                        filter: filter
+                        filter: filter,
+                        includeOffscreen: includeOffscreen,
+                        includeDiff: includeDiff
                     )
                     rpcRequest = RPCRequest(method: .browserObserve, browserObserve: params)
                 } else {
@@ -780,9 +852,9 @@ public final class MCPStdioServer: Sendable {
                         maxDepth: try optionalPositiveInt(arguments, key: "maxDepth"),
                         maxElements: maxElements,
                         useCache: try optionalBool(arguments, key: "useCache") ?? true,
-                        includeDiff: try optionalBool(arguments, key: "includeDiff") ?? true,
+                        includeDiff: includeDiff ?? true,
                         includeScreenshot: includeShot,
-                        includeOffscreen: try optionalBool(arguments, key: "includeOffscreen"),
+                        includeOffscreen: includeOffscreen,
                         window: window,
                         filter: filter,
                         returnImageContent: returnImageContent ? true : nil
@@ -835,6 +907,7 @@ public final class MCPStdioServer: Sendable {
                 let maxElements = try optionalPositiveInt(arguments, key: "maxElements")
                 let includeText = try optionalBool(arguments, key: "includeText")
                 let includeTables = try optionalBool(arguments, key: "includeTables")
+                let includeOffscreen = try optionalBool(arguments, key: "includeOffscreen")
                 let diffCrop = try optionalBool(arguments, key: "diffCrop")
                 let verify = try optionalString(arguments, key: "verify")
 
@@ -847,6 +920,7 @@ public final class MCPStdioServer: Sendable {
                         || step.toSelector != nil
                         || step.submitSelector != nil
                         || step.action == .navigate
+                        || step.action == .extract
                         || (step.fields?.contains(where: { $0.selector != nil || $0.elementId?.hasPrefix("@b") == true }) ?? false)
                 }
                 let hasDialogHint = dialogAction != nil || dialogPromptText != nil
@@ -871,7 +945,8 @@ public final class MCPStdioServer: Sendable {
                         waitForLeaseMs: waitForLeaseMs,
                         dialogAction: dialogAction,
                         dialogPromptText: dialogPromptText,
-                        emulation: emulation
+                        emulation: emulation,
+                        includeOffscreen: includeOffscreen
                     )
                     rpcRequest = RPCRequest(method: .browserAct, browserAct: params)
                 } else {
@@ -934,7 +1009,8 @@ public final class MCPStdioServer: Sendable {
                     waitForLeaseMs: try optionalInt(arguments, key: "waitForLeaseMs"),
                     dialogAction: dialogAction,
                     dialogPromptText: try optionalString(arguments, key: "dialogPromptText"),
-                    emulation: try optionalObject(BrowserEmulationParams.self, arguments, key: "emulation")
+                    emulation: try optionalObject(BrowserEmulationParams.self, arguments, key: "emulation"),
+                    includeOffscreen: try optionalBool(arguments, key: "includeOffscreen")
                 )
                 rpcRequest = RPCRequest(method: .browserOpen, browserOpen: params)
 
@@ -1268,7 +1344,9 @@ public final class MCPStdioServer: Sendable {
                     filter: try optionalElementFilter(arguments),
                     viewportWidth: try optionalInt(arguments, key: "viewportWidth"),
                     viewportHeight: try optionalInt(arguments, key: "viewportHeight"),
-                    deviceScaleFactor: try optionalNumber(arguments, key: "deviceScaleFactor")
+                    deviceScaleFactor: try optionalNumber(arguments, key: "deviceScaleFactor"),
+                    includeOffscreen: try optionalBool(arguments, key: "includeOffscreen"),
+                    includeDiff: try optionalBool(arguments, key: "includeDiff")
                 )
                 rpcRequest = RPCRequest(method: .browserObserve, browserObserve: params)
 
@@ -1311,7 +1389,8 @@ public final class MCPStdioServer: Sendable {
                     waitForLeaseMs: try optionalInt(arguments, key: "waitForLeaseMs"),
                     dialogAction: dialogAction,
                     dialogPromptText: try optionalString(arguments, key: "dialogPromptText"),
-                    emulation: try optionalObject(BrowserEmulationParams.self, arguments, key: "emulation")
+                    emulation: try optionalObject(BrowserEmulationParams.self, arguments, key: "emulation"),
+                    includeOffscreen: try optionalBool(arguments, key: "includeOffscreen")
                 )
                 rpcRequest = RPCRequest(method: .browserAct, browserAct: params)
 
@@ -1471,12 +1550,22 @@ public final class MCPStdioServer: Sendable {
     }
 
     private func dispatch(_ rpcRequest: RPCRequest, timeoutMs: Int) async throws -> RPCResponse {
+        if UnixSocketServer.bypassesOrdering(for: rpcRequest) {
+            return try await dispatchUnordered(rpcRequest, timeoutMs: timeoutMs)
+        }
+        if UnixSocketServer.isOrderingBarrier(for: rpcRequest) {
+            return try await targetOrdering.runBarrier {
+                try await self.dispatchUnordered(rpcRequest, timeoutMs: timeoutMs)
+            }
+        }
         if let key = UnixSocketServer.orderingKey(for: rpcRequest) {
             return try await targetOrdering.run(key: key) {
                 try await self.dispatchUnordered(rpcRequest, timeoutMs: timeoutMs)
             }
         }
-        return try await dispatchUnordered(rpcRequest, timeoutMs: timeoutMs)
+        return try await targetOrdering.runConcurrent {
+            try await self.dispatchUnordered(rpcRequest, timeoutMs: timeoutMs)
+        }
     }
 
     private func dispatchUnordered(_ rpcRequest: RPCRequest, timeoutMs: Int) async throws -> RPCResponse {

@@ -38,6 +38,7 @@ public final class BrowserAXCompactor: @unchecked Sendable {
         var url: String?
         let domId: String?
         let placeholder: String?
+        let isIndicator: Bool
         let ignored: Bool
         let disabled: Bool
         let focused: Bool
@@ -56,7 +57,10 @@ public final class BrowserAXCompactor: @unchecked Sendable {
     }
 
     private struct CompactedRecord {
-        let refId: String
+        /// Internal diff key (`"@bN"` for ref-bearing nodes, or `"s:..."` for structural nodes when Chrome refs are present).
+        let diffKey: String
+        /// Public `@bN` ref rendered on the outline line (`nil` for non-interactive structural nodes when Chrome refs are present).
+        let displayRefId: String?
         let backendNodeId: Int?
         let role: String
         let depth: Int
@@ -75,7 +79,7 @@ public final class BrowserAXCompactor: @unchecked Sendable {
         var previousOrder: [String] = []
         var previousUrl: String = ""
         var previousTitle: String = ""
-        var previousFocusedRef: String? = nil
+        var previousFocusedKey: String? = nil
         var previousOffscreenCount: Int = 0
         var hasBaseline: Bool = false
 
@@ -141,6 +145,37 @@ public final class BrowserAXCompactor: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Returns true when the top-level document origin or path changed (ignoring query/hash SPA updates).
+    public static func didNavigateDocument(from oldURL: String, to newURL: String) -> Bool {
+        let oldTrimmed = oldURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newTrimmed = newURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !oldTrimmed.isEmpty, !newTrimmed.isEmpty, oldTrimmed != newTrimmed else { return false }
+        guard let oldParsed = URLComponents(string: oldTrimmed),
+              let newParsed = URLComponents(string: newTrimmed) else {
+            return true
+        }
+        let oldScheme = oldParsed.scheme?.lowercased() ?? ""
+        let newScheme = newParsed.scheme?.lowercased() ?? ""
+        let oldHost = oldParsed.host?.lowercased() ?? ""
+        let newHost = newParsed.host?.lowercased() ?? ""
+        let oldPath = oldParsed.path.isEmpty ? "/" : oldParsed.path
+        let newPath = newParsed.path.isEmpty ? "/" : newParsed.path
+        return oldScheme != newScheme || oldHost != newHost || oldParsed.port != newParsed.port || oldPath != newPath
+    }
+
+    private static func structuralDiffKey(for identity: NodeIdentity) -> String {
+        switch identity {
+        case .backend(let targetId, let backendNodeId):
+            return "s:b:\(targetId):\(backendNodeId)"
+        case .ref(let ref):
+            return "s:r:\(ref)"
+        case .nodeId(let targetId, let nodeId):
+            return "s:n:\(targetId):\(nodeId)"
+        case .synthetic(let role, let name, let occurrence):
+            return "s:x:\(role):\(occurrence):\(name)"
+        }
+    }
+
     // MARK: - Public API
 
     /// Compacts a Chrome CDP Accessibility wire tree for `tabKey` and optionally emits a gated incremental diff.
@@ -154,6 +189,11 @@ public final class BrowserAXCompactor: @unchecked Sendable {
     ) -> BrowserCompactedAXResult {
         // 1. Build working forest and apply structural compaction passes off-lock.
         let flattened = Self.compactTree(nodes)
+        let usesExternalRefs = nodes.contains { node in
+            if let ref = node.refId, ref.hasPrefix("@b") { return true }
+            if let nid = node.nodeId, nid.hasPrefix("ax:") || nid.contains(":ax:") { return true }
+            return false
+        }
 
         // 2. Lock only for per-tab identity assignment, diff calculation, and baseline update.
         lock.lock()
@@ -161,6 +201,9 @@ public final class BrowserAXCompactor: @unchecked Sendable {
 
         var session = sessions[tabKey] ?? TabSession()
         touchSessionOrderLocked(tabKey)
+        if session.hasBaseline, Self.didNavigateDocument(from: session.previousUrl, to: url) {
+            session = TabSession()
+        }
 
         var syntheticCounts: [String: Int] = [:]
         var records: [CompactedRecord] = []
@@ -186,15 +229,32 @@ public final class BrowserAXCompactor: @unchecked Sendable {
                 identity = .synthetic(role: node.role, name: node.name, occurrence: occ)
             }
 
-            let refId = session.resolveRef(identity: identity, preferredRef: node.preferredRefId)
-            if let backendId = node.backendNodeId {
-                refToBackend[refId] = backendId
+            let displayRefId: String?
+            let diffKey: String
+            if usesExternalRefs {
+                if let pref = node.preferredRefId, pref.hasPrefix("@b") {
+                    // Preserve Chrome's interactive `@bN` refs verbatim so structural nodes or navigations
+                    // can never shift clickable refs.
+                    displayRefId = pref
+                    diffKey = pref
+                } else {
+                    displayRefId = nil
+                    diffKey = Self.structuralDiffKey(for: identity)
+                }
+            } else {
+                let synthesized = session.resolveRef(identity: identity, preferredRef: node.preferredRefId)
+                displayRefId = synthesized
+                diffKey = synthesized
+            }
+            if let displayRefId, let backendId = node.backendNodeId {
+                refToBackend[displayRefId] = backendId
             }
 
-            let line = Self.formatNodeLine(refId: refId, node: node)
+            let line = Self.formatNodeLine(refId: displayRefId, node: node)
             let sig = "\(entry.depth)|\(node.offscreen ? "o" : "v")|\(line)"
             let record = CompactedRecord(
-                refId: refId,
+                diffKey: diffKey,
+                displayRefId: displayRefId,
                 backendNodeId: node.backendNodeId,
                 role: node.role,
                 depth: entry.depth,
@@ -228,15 +288,15 @@ public final class BrowserAXCompactor: @unchecked Sendable {
         )
         let fullBytes = fullOutline.utf8.count
 
-        // Build lookup map of current emitted records (preserve first occurrence on duplicate refId).
+        // Build lookup map of current emitted records (preserve first occurrence on duplicate diffKey).
         var currentMap: [String: CompactedRecord] = [:]
         currentMap.reserveCapacity(emittedRecords.count)
         var currentOrder: [String] = []
         currentOrder.reserveCapacity(emittedRecords.count)
         for rec in emittedRecords {
-            if currentMap[rec.refId] == nil {
-                currentMap[rec.refId] = rec
-                currentOrder.append(rec.refId)
+            if currentMap[rec.diffKey] == nil {
+                currentMap[rec.diffKey] = rec
+                currentOrder.append(rec.diffKey)
             }
         }
 
@@ -244,11 +304,12 @@ public final class BrowserAXCompactor: @unchecked Sendable {
         var addedRecords: [CompactedRecord] = []
         var changedRecords: [CompactedRecord] = []
         var removedRefs: [String] = []
+        var removedStructural: [CompactedRecord] = []
 
         if hasPrevious {
-            for refId in currentOrder {
-                guard let cur = currentMap[refId] else { continue }
-                if let prev = session.previousNodes[refId] {
+            for key in currentOrder {
+                guard let cur = currentMap[key] else { continue }
+                if let prev = session.previousNodes[key] {
                     if prev.signature != cur.signature {
                         changedRecords.append(cur)
                     }
@@ -256,21 +317,28 @@ public final class BrowserAXCompactor: @unchecked Sendable {
                     addedRecords.append(cur)
                 }
             }
-            for prevRef in session.previousOrder where currentMap[prevRef] == nil {
-                removedRefs.append(prevRef)
+            for prevKey in session.previousOrder where currentMap[prevKey] == nil {
+                if let prevRec = session.previousNodes[prevKey] {
+                    if let ref = prevRec.displayRefId {
+                        removedRefs.append(ref)
+                    } else {
+                        removedStructural.append(prevRec)
+                    }
+                }
             }
         }
 
+        let totalRemovedCount = removedRefs.count + removedStructural.count
         let metadataUnchanged = hasPrevious
             && session.previousUrl == url
             && session.previousTitle == title
-            && session.previousFocusedRef == focusedRecord?.refId
+            && session.previousFocusedKey == focusedRecord?.diffKey
             && session.previousOffscreenCount == offscreenRecords.count
         let isNoOp = hasPrevious
             && metadataUnchanged
             && addedRecords.isEmpty
             && changedRecords.isEmpty
-            && removedRefs.isEmpty
+            && totalRemovedCount == 0
 
         let diffOutline: String
         if hasPrevious {
@@ -284,9 +352,10 @@ public final class BrowserAXCompactor: @unchecked Sendable {
                     added: addedRecords,
                     changed: changedRecords,
                     removedRefs: removedRefs,
+                    removedStructural: removedStructural,
                     offscreenCount: offscreenRecords.count,
                     offscreenCountChanged: session.previousOffscreenCount != offscreenRecords.count,
-                    focusedLine: session.previousFocusedRef != focusedRecord?.refId ? focusedLine : nil
+                    focusedLine: session.previousFocusedKey != focusedRecord?.diffKey ? focusedLine : nil
                 )
             }
         } else {
@@ -314,7 +383,7 @@ public final class BrowserAXCompactor: @unchecked Sendable {
         session.previousOrder = currentOrder
         session.previousUrl = url
         session.previousTitle = title
-        session.previousFocusedRef = focusedRecord?.refId
+        session.previousFocusedKey = focusedRecord?.diffKey
         session.previousOffscreenCount = offscreenRecords.count
         session.hasBaseline = true
         sessions[tabKey] = session
@@ -337,7 +406,7 @@ public final class BrowserAXCompactor: @unchecked Sendable {
             savedRatio: actualSavedRatio,
             addedCount: addedRecords.count,
             changedCount: changedRecords.count,
-            removedCount: removedRefs.count,
+            removedCount: totalRemovedCount,
             focusedLine: focusedLine,
             refToBackendNodeId: refToBackend
         )
@@ -581,6 +650,7 @@ public final class BrowserAXCompactor: @unchecked Sendable {
                 url: shortUrl,
                 domId: w.domId?.trimmingCharacters(in: .whitespacesAndNewlines),
                 placeholder: cleanPlaceholder.isEmpty ? nil : cleanPlaceholder,
+                isIndicator: isIndicator,
                 ignored: isIgnored,
                 disabled: w.disabled == true,
                 focused: w.focused == true,
@@ -631,7 +701,19 @@ public final class BrowserAXCompactor: @unchecked Sendable {
         if !hasExplicitTreeLinks {
             var out: [FlattenedEntry] = []
             out.reserveCapacity(nodes.count)
+            var skipIndicatorDepth: Int? = nil
             for node in nodes {
+                let depth = max(0, node.explicitDepth ?? 0)
+                if let indDepth = skipIndicatorDepth {
+                    if depth > indDepth {
+                        continue
+                    }
+                    skipIndicatorDepth = nil
+                }
+                if node.isIndicator {
+                    skipIndicatorDepth = depth
+                    continue
+                }
                 guard !node.ignored else { continue }
                 if collapsibleWrapperRoles.contains(node.role) && !hasOwnSemantics(node) {
                     continue
@@ -639,7 +721,7 @@ public final class BrowserAXCompactor: @unchecked Sendable {
                 if node.role == "text" && node.name.isEmpty && node.value.isEmpty {
                     continue
                 }
-                out.append(FlattenedEntry(node: node, depth: max(0, node.explicitDepth ?? 0)))
+                out.append(FlattenedEntry(node: node, depth: depth))
             }
             return out
         }
@@ -664,8 +746,8 @@ public final class BrowserAXCompactor: @unchecked Sendable {
 
             let node = nodes[idx]
 
-            // Drop InlineTextBox and tab-indicator subtrees completely.
-            if node.role == "inlinetextbox" || node.domId?.lowercased() == "usemac-tab-indicator" {
+            // Drop InlineTextBox and tab-indicator subtrees completely (both domId and tagName matches).
+            if node.role == "inlinetextbox" || node.isIndicator {
                 return []
             }
 
@@ -849,8 +931,9 @@ public final class BrowserAXCompactor: @unchecked Sendable {
 
     // MARK: - Formatting
 
-    private static func formatNodeLine(refId: String, node: WorkingNode) -> String {
-        var parts: [String] = ["\(refId) \(node.role)"]
+    private static func formatNodeLine(refId: String?, node: WorkingNode) -> String {
+        let header = refId.map { "\($0) \(node.role)" } ?? node.role
+        var parts: [String] = [header]
 
         var flags: [String] = []
         if node.focused { flags.append("focused") }
@@ -941,12 +1024,13 @@ public final class BrowserAXCompactor: @unchecked Sendable {
         added: [CompactedRecord],
         changed: [CompactedRecord],
         removedRefs: [String],
+        removedStructural: [CompactedRecord],
         offscreenCount: Int,
         offscreenCountChanged: Bool,
         focusedLine: String?
     ) -> String {
         var lines: [String] = []
-        lines.reserveCapacity(added.count + changed.count + 5)
+        lines.reserveCapacity(added.count + changed.count + removedStructural.count + 5)
 
         if urlChanged {
             let cleanTitle = cleanInlineText(title, maxLength: 100)
@@ -962,6 +1046,16 @@ public final class BrowserAXCompactor: @unchecked Sendable {
 
         if !removedRefs.isEmpty {
             lines.append("Removed: \(compressRemovedRefs(removedRefs))")
+        }
+        if !removedStructural.isEmpty {
+            if removedStructural.count <= 8 {
+                for rec in removedStructural {
+                    let indent = String(repeating: "\t", count: min(rec.depth, 12) + 1)
+                    lines.append("-\(indent)\(rec.line)")
+                }
+            } else {
+                lines.append("Removed: \(removedStructural.count) structural nodes")
+            }
         }
         for rec in changed {
             let indent = String(repeating: "\t", count: min(rec.depth, 12) + 1)

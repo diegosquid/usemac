@@ -320,10 +320,17 @@ extension UseMacEngineService {
                             observationMode: params.observationMode,
                             dialogAction: params.dialogAction,
                             dialogPromptText: params.dialogPromptText,
-                            emulation: governedFollowUp ? params.emulation : nil
+                            emulation: governedFollowUp ? params.emulation : nil,
+                            deferSettle: params.deferSettle,
+                            captureSemanticTargets: params.captureSemanticTargets,
+                            axDiffMode: params.axDiffMode,
+                            includeOffscreen: params.includeOffscreen
                         )
                         var verifiedFollowUpDecision: ChromeExtensionBridge.GovernedSiteDecision?
-                        var needsRedirectApproval = deferredRule == "ask"
+                        let redirectHitNewAskSite = TargetRules.site(ofURL: landedUrl) != TargetRules.site(ofURL: params.url)
+                            || approvalRules.effectiveSitePolicy(url: params.url) != .ask
+                        var needsRedirectApproval = deferredRule == "loading"
+                            || ((deferredRule == "ask" || (governedFollowUp && landedPolicy == .ask)) && redirectHitNewAskSite)
                             || (governedFollowUp && bridgeResp.url.map {
                                 TargetRules.site(ofURL: $0) != TargetRules.site(ofURL: params.url)
                             } == true)

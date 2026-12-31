@@ -113,6 +113,8 @@ extension ChromeExtensionBridge {
         let recorderCommand: String?
         let recorderId: String?
         let tracksPreview: Bool
+        let axDiffMode: BrowserAXDiffMode
+        let includeOffscreen: Bool
         var previewHasStarted = false
     }
 
@@ -218,7 +220,6 @@ extension ChromeExtensionBridge {
             if let req = pendingRequests.removeValue(forKey: key) {
                 failedRequests.append(req)
             }
-            pendingAXDiffModeByRequestId.removeValue(forKey: key)
         }
 
         let wasReady = removedSession?.isReady ?? false

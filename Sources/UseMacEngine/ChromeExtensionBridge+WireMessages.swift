@@ -458,6 +458,8 @@ extension ChromeExtensionBridge {
         let dialogPromptText: String?
         let emulation: BrowserEmulationParams?
         let deferSettle: Bool?
+        let captureSemanticTargets: Bool?
+        let includeOffscreen: Bool?
     }
 
     struct ObserveWireCommand: Encodable {
@@ -474,6 +476,7 @@ extension ChromeExtensionBridge {
         let viewportHeight: Int?
         let deviceScaleFactor: Double?
         let preferCdpAx: Bool?
+        let includeOffscreen: Bool?
     }
 
     struct ExtractWireCommand: Encodable {
@@ -525,6 +528,7 @@ extension ChromeExtensionBridge {
         let emulation: BrowserEmulationParams?
         let deferSettle: Bool?
         let captureSemanticTargets: Bool?
+        let includeOffscreen: Bool?
     }
 
     struct StopStreamWireCommand: Encodable {

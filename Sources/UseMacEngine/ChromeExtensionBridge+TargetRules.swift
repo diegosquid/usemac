@@ -8,30 +8,25 @@ import UseMacProtocol
 extension ChromeExtensionBridge {
     /// Pushes updated compact `siteRules` to every ready extension session advertising `"site_rules"`.
     public func pushSiteRulesToAllSessions(_ rules: TargetRules = TargetRulesStore.shared.rules) {
-        let targets: [NWConnection] = lock.withLock {
-            var conns: [NWConnection] = []
+        let msg = SiteRulesWireMessage(siteRules: WireSiteRules(rules: rules))
+        lock.withLock {
             for session in readySessionsLocked() where session.supportsSiteRules && session.syncedSiteRules != rules {
                 session.syncedSiteRules = rules
-                conns.append(session.connection)
+                // Send while holding `lock` so a concurrent `OpenWireCommand` can never overtake `site_rules`.
+                sendEncodable(msg, on: session.connection)
             }
-            return conns
-        }
-        guard !targets.isEmpty else { return }
-        let msg = SiteRulesWireMessage(siteRules: WireSiteRules(rules: rules))
-        for connection in targets {
-            sendEncodable(msg, on: connection)
         }
     }
 
     /// True when the matched ready session advertises `"site_rules"`, ensuring its synced `siteRules` snapshot
-    /// matches `rules` (synchronously pushing a `site_rules` frame first if needed so WebSocket FIFO ordering
+    /// matches `rules` (synchronously pushing a `site_rules` frame while holding `lock` so WebSocket FIFO ordering
     /// guarantees the extension sees the latest rules before the immediately following command).
     func ensureSiteRulesSynced(
         profileQuery: String?,
         targetSessionId: String? = nil,
         rules: TargetRules = TargetRulesStore.shared.rules
     ) -> Bool {
-        let syncTarget: (supported: Bool, connectionToPush: NWConnection?) = lock.withLock {
+        lock.withLock {
             let session: ExtensionSession?
             if let targetSessionId = targetSessionId ?? UseMacEngineService.activeHandoffBrowserSessionId {
                 session = sessions[targetSessionId].flatMap { $0.isReady ? $0 : nil }
@@ -39,18 +34,14 @@ extension ChromeExtensionBridge {
                 session = resolveSessionLocked(profileQuery: profileQuery)
             }
             guard let session, session.supportsSiteRules else {
-                return (false, nil)
+                return false
             }
             if session.syncedSiteRules != rules {
                 session.syncedSiteRules = rules
-                return (true, session.connection)
+                sendEncodable(SiteRulesWireMessage(siteRules: WireSiteRules(rules: rules)), on: session.connection)
             }
-            return (true, nil)
+            return true
         }
-        if let connection = syncTarget.connectionToPush {
-            sendEncodable(SiteRulesWireMessage(siteRules: WireSiteRules(rules: rules)), on: connection)
-        }
-        return syncTarget.supported
     }
 
     /// True when the matched ready session advertises `"site_rules"`.
