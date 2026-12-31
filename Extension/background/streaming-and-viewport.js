@@ -317,22 +317,67 @@ function clearCapturedConsole(session) {
   // Keep the flood budget across navigations and handoffs so neither resets the rate limit.
 }
 
+async function ensureDomainEnabled(tabId, domain, sessionId = null, params = {}) {
+  const session = state.tabSessions.get(tabId);
+  if (!session || !session.attached || typeof domain !== "string" || !domain) return false;
+  const key = `${sessionId || "top"}:${domain}`;
+  if (domain === "Accessibility" && !sessionId && session.axEnabled) {
+    session.enabledDomains.add(key);
+    return true;
+  }
+  if (session.enabledDomains.has(key)) return true;
+  const inflight = session.enablingDomains?.get(key);
+  if (inflight) return inflight;
+  const promise = sendCDP(tabId, `${domain}.enable`, params || {}, sessionId || null)
+    .then(() => {
+      if (state.tabSessions.get(tabId) === session && session.attached) {
+        session.enabledDomains.add(key);
+        if (domain === "Accessibility" && !sessionId) {
+          session.axEnabled = true;
+        }
+      }
+      return true;
+    })
+    .catch(() => false)
+    .finally(() => {
+      session.enablingDomains?.delete(key);
+    });
+  session.enablingDomains?.set(key, promise);
+  return promise;
+}
+
+async function enableAutoAttach(tabId, childSessionId = null) {
+  const baseParams = {
+    autoAttach: true,
+    waitForDebuggerOnStart: false,
+    flatten: true
+  };
+  try {
+    await sendCDP(tabId, "Target.setAutoAttach", {
+      ...baseParams,
+      filter: [{ type: "iframe", exclude: false }]
+    }, childSessionId);
+  } catch (_) {
+    await sendCDP(tabId, "Target.setAutoAttach", baseParams, childSessionId).catch(() => {});
+  }
+}
+
 async function initChildTargetSession(tabId, childSessionId) {
   const session = state.tabSessions.get(tabId);
   if (!session || !session.attached) return;
   const entry = session.childTargets.get(childSessionId);
   if (!entry) return;
+  const markDomain = (domain) => {
+    if (state.tabSessions.get(tabId) === session && session.attached) {
+      session.enabledDomains.add(`${childSessionId}:${domain}`);
+    }
+  };
+  // Minimal CDP domains for OOPIFs: skip Network.enable (child network events are discarded) and DOM.enable (lazy).
   await Promise.all([
-    sendCDP(tabId, "Runtime.enable", {}, childSessionId).catch(() => {}),
-    sendCDP(tabId, "Log.enable", {}, childSessionId).catch(() => {}),
-    sendCDP(tabId, "DOM.enable", {}, childSessionId).catch(() => {}),
-    sendCDP(tabId, "Page.enable", {}, childSessionId).catch(() => {}),
-    sendCDP(tabId, "Network.enable", { maxPostDataSize: 0 }, childSessionId).catch(() => {}),
-    sendCDP(tabId, "Target.setAutoAttach", {
-      autoAttach: true,
-      waitForDebuggerOnStart: false,
-      flatten: true
-    }, childSessionId).catch(() => {})
+    sendCDP(tabId, "Runtime.enable", {}, childSessionId).then(() => markDomain("Runtime")).catch(() => {}),
+    sendCDP(tabId, "Log.enable", {}, childSessionId).then(() => markDomain("Log")).catch(() => {}),
+    sendCDP(tabId, "Page.enable", {}, childSessionId).then(() => markDomain("Page")).catch(() => {}),
+    enableAutoAttach(tabId, childSessionId)
   ]);
   await serializeEmulation(session, async () => {
     if (session.emulation && session.childTargets.get(childSessionId) === entry) {
@@ -359,7 +404,48 @@ function pruneChildTarget(session, childSessionId) {
         session.executionContexts.delete(ctxKey);
       }
     }
+    if (session.enabledDomains) {
+      for (const domKey of Array.from(session.enabledDomains)) {
+        if (domKey.startsWith(prefix)) session.enabledDomains.delete(domKey);
+      }
+    }
+    if (session.enablingDomains) {
+      for (const domKey of Array.from(session.enablingDomains.keys())) {
+        if (domKey.startsWith(prefix)) session.enablingDomains.delete(domKey);
+      }
+    }
   }
+}
+
+function notifyLoadWaiters(session, reason) {
+  if (!session?.loadWaiters || session.loadWaiters.size === 0) return;
+  for (const cb of Array.from(session.loadWaiters)) {
+    try { cb(reason); } catch (_) {}
+  }
+}
+
+function notifyAXWaiters(session) {
+  if (!session?.axWaiters || session.axWaiters.size === 0) return;
+  for (const cb of Array.from(session.axWaiters)) {
+    try { cb(); } catch (_) {}
+  }
+}
+
+function resetSessionLifecycle(session) {
+  if (!session) return;
+  session.lifecycle = {
+    lastNavStartedAt: 0,
+    domContentLoadedAt: 0,
+    loadEventAt: 0,
+    navigatedWithinDocumentAt: 0,
+    firstContentfulPaintAt: 0,
+    firstMeaningfulPaintAt: 0,
+    networkIdleAt: 0,
+    lastLifecycleEventAt: 0,
+    readyForCurrentNav: false
+  };
+  session.lastAXUpdateMs = 0;
+  session.axLoadCompleteAt = 0;
 }
 
 function clearSessionFrameState(session) {
@@ -367,7 +453,13 @@ function clearSessionFrameState(session) {
   session.childTargets?.clear();
   session.executionContexts?.clear();
   session.elementFrameMap?.clear();
+  session.elementBackendNodes?.clear();
+  session.backendToRef?.clear();
   session.frameSlots?.clear();
+  session.enabledDomains?.clear();
+  session.enablingDomains?.clear();
+  session.axEnabled = false;
+  session.topFrameId = null;
   session.nextFrameSlot = 1;
   session.lastChildFrames = [];
   session.lastSnapshot = null;
@@ -378,6 +470,11 @@ function clearSessionFrameState(session) {
   session.documentId = (session.documentId || 0) + 1;
   session.topLoaderId = null;
   session.navigating = false;
+  resetSessionLifecycle(session);
+  notifyLoadWaiters(session, "detached");
+  notifyAXWaiters(session);
+  session.loadWaiters?.clear();
+  session.axWaiters?.clear();
   if (session.previewDebounceTimer) {
     clearTimeout(session.previewDebounceTimer);
     session.previewDebounceTimer = null;
@@ -432,8 +529,12 @@ function startTabActivity(tabId, requestId, agentName) {
   const session = getOrCreateTabSession(tabId);
   session.agentName = typeof agentName === "string" ? agentName.trim().slice(0, 80) : "";
   session.activity = { requestId, startedAt: Date.now(), blocked: false, socket: state.ws };
+  session.previewPendingAfterActivity = false;
+  if (session.previewDebounceTimer) {
+    clearTimeout(session.previewDebounceTimer);
+    session.previewDebounceTimer = null;
+  }
   sendWS({ type: "tab_activity", tabId, requestId, state: "started" });
-  if (session.streaming) schedulePreviewFrame(tabId);
   scheduleTabIndicatorRender(tabId);
   return session;
 }
@@ -442,10 +543,37 @@ function endTabActivity(session, requestId) {
   const activity = session?.activity;
   if (!activity || activity.requestId !== requestId) return;
   session.activity = null;
+  const now = Date.now();
+  session.lastActivityEndedAt = now;
+  session.previewPendingAfterActivity = false;
+  if (session.previewDebounceTimer) {
+    clearTimeout(session.previewDebounceTimer);
+    session.previewDebounceTimer = null;
+  }
   if (state.ws === activity.socket) {
     sendWS({ type: "tab_activity", tabId: session.tabId, requestId, state: "ended" });
   }
   scheduleTabIndicatorRender(session.tabId);
+  if (session.attached && session.streaming && !session.privateHandoff) {
+    applyCapturePump(session.tabId, session);
+    // Emit 1 clean preview frame once the command finishes (unless this request already emitted one, e.g. screenshot),
+    // throttled to >= PREVIEW_TIMING.minPreviewIntervalMs (400 ms) between frames.
+    if (session.lastPreviewRequestId !== requestId) {
+      const elapsed = session.lastFrameAt ? now - session.lastFrameAt : Infinity;
+      if (elapsed >= PREVIEW_TIMING.minPreviewIntervalMs) {
+        captureAndEmitFrame(session.tabId, { finalActivity: activity }).catch(() => {});
+      } else {
+        const waitMs = Math.max(20, PREVIEW_TIMING.minPreviewIntervalMs - elapsed);
+        session.previewDebounceTimer = setTimeout(() => {
+          session.previewDebounceTimer = null;
+          if (state.tabSessions.get(session.tabId) === session && !session.activity &&
+              session.attached && session.streaming && !session.privateHandoff) {
+            captureAndEmitFrame(session.tabId, { finalActivity: activity }).catch(() => {});
+          }
+        }, waitMs);
+      }
+    }
+  }
 }
 
 function setTabActivityBlocked(tabId, blocked) {
@@ -459,17 +587,23 @@ function setTabActivityBlocked(tabId, blocked) {
 function emitPreviewFrameData(tabId, jpegBase64, {
   verifiedClean = false,
   indicator = undefined,
-  activity = state.tabSessions.get(tabId)?.activity
+  activity = state.tabSessions.get(tabId)?.activity,
+  allowEndedActivity = false
 } = {}) {
   const session = state.tabSessions.get(tabId);
   if (!session || session.privateHandoff || !jpegBase64) return;
   const showsIndicator = verifiedClean ? false : (indicator !== undefined ? indicator : tabIndicatorFrameFlag(tabId));
   session.lastFrameAt = Date.now();
   const viewport = effectiveViewport(session);
+  const matchesActivity = activity && activity.socket === state.ws && (
+    activity === session.activity || (allowEndedActivity && session.activity === null)
+  );
+  const frameRequestId = matchesActivity ? activity.requestId : undefined;
+  if (frameRequestId) session.lastPreviewRequestId = frameRequestId;
   sendWS({
     type: "frame",
     tabId,
-    requestId: activity && activity === session.activity && activity.socket === state.ws ? activity.requestId : undefined,
+    requestId: frameRequestId,
     profileName: state.profileName,
     url: session.url,
     title: session.title,
@@ -480,14 +614,14 @@ function emitPreviewFrameData(tabId, jpegBase64, {
   });
 }
 
-async function captureAndEmitFrame(tabId) {
+async function captureAndEmitFrame(tabId, { finalActivity = null } = {}) {
   const session = state.tabSessions.get(tabId);
   if (!session || !session.attached || session.privateHandoff || session.captureInFlight) {
     return;
   }
   const handoffEpoch = session.handoffEpoch;
   const documentId = session.documentId;
-  const activity = session.activity;
+  const activity = finalActivity || session.activity;
   const indicatorBefore = Boolean(tabIndicatorFrameFlag(tabId));
   session.captureInFlight = true;
   session.lastPreviewCaptureAt = Date.now();
@@ -509,7 +643,8 @@ async function captureAndEmitFrame(tabId) {
         emitPreviewFrameData(tabId, res.data, {
           verifiedClean: !showsIndicator,
           indicator: showsIndicator ? true : false,
-          activity: activity ?? null
+          activity: activity ?? null,
+          allowEndedActivity: Boolean(finalActivity)
         });
       }
     }
@@ -517,39 +652,67 @@ async function captureAndEmitFrame(tabId) {
     // Tab may have navigated or detached
   } finally {
     session.captureInFlight = false;
-    if (state.tabSessions.get(tabId) === session && session.activity && session.activity !== activity) {
-      schedulePreviewFrame(tabId);
-    }
   }
 }
 
 function schedulePreviewFrame(tabId) {
   const session = state.tabSessions.get(tabId);
   if (!session?.attached || session.privateHandoff) return;
+  // Never fire mid-command preview captures while an operation is actively running;
+  // endTabActivity emits 1 clean preview frame once the command finishes.
+  if (session.activity) {
+    session.previewPendingAfterActivity = true;
+    return;
+  }
+  const now = Date.now();
+  const elapsed = session.lastFrameAt ? now - session.lastFrameAt : Infinity;
+  const delayMs = elapsed >= PREVIEW_TIMING.minPreviewIntervalMs
+    ? PREVIEW_DEBOUNCE_MS
+    : Math.max(PREVIEW_DEBOUNCE_MS, PREVIEW_TIMING.minPreviewIntervalMs - elapsed);
   if (session.previewDebounceTimer) {
     clearTimeout(session.previewDebounceTimer);
   }
   session.previewDebounceTimer = setTimeout(() => {
     session.previewDebounceTimer = null;
-    captureAndEmitFrame(tabId).catch(() => {});
-  }, PREVIEW_DEBOUNCE_MS);
+    if (!session.activity) captureAndEmitFrame(tabId).catch(() => {});
+  }, delayMs);
 }
 
 function startCapturePump(tabId) {
   const session = getOrCreateTabSession(tabId);
   stopCapturePump(session);
+  session.pumpStartedAt = Date.now();
   session.capturePumpTimer = setInterval(() => {
     // A tab the user can see gets its frames from the screencast; polling screenshots there forces repaints.
     // A covered window's tab is the exception (see checkCoveredWhileVisible).
     const onScreen = session.visibleToUser && !session.coveredWhileVisible;
     const controlled = session.tabIndicator ? (session.tabIndicator.controlled || session.tabIndicator.recording) : true;
-    if (!session.streaming || !session.attached || session.captureInFlight || onScreen || !controlled) {
+    // Pause pump while a command is actively running on this tab to eliminate screenshot contention.
+    if (!session.streaming || !session.attached || session.captureInFlight || session.activity || onScreen || !controlled) {
       return;
     }
-    if (Date.now() - session.lastFrameAt > CAPTURE_STALE_MS) {
+    const now = Date.now();
+    const recording = state.recorder?.tabId === tabId;
+    if (!recording) {
+      const idleBase = Math.max(session.lastActivityEndedAt || 0, session.lastActiveAt || 0, session.pumpStartedAt || 0);
+      const idleMs = now - idleBase;
+      // Decay idle background pump cleanly: stop after 15 s idle while keeping debugger attached.
+      if (idleMs >= PREVIEW_TIMING.idleStopAfterMs) {
+        stopCapturePump(session);
+        return;
+      }
+      const staleThreshold = idleMs >= PREVIEW_TIMING.idleSlowAfterMs
+        ? PREVIEW_TIMING.idleSlowIntervalMs
+        : PREVIEW_TIMING.captureStaleMs;
+      if (now - session.lastFrameAt > staleThreshold) {
+        captureAndEmitFrame(tabId);
+      }
+      return;
+    }
+    if (now - session.lastFrameAt > PREVIEW_TIMING.captureStaleMs) {
       captureAndEmitFrame(tabId);
     }
-  }, CAPTURE_INTERVAL_MS);
+  }, PREVIEW_TIMING.captureIntervalMs);
 }
 
 function clearPendingFileChooser(session, value = null) {
@@ -709,9 +872,9 @@ async function syncTabVisibility(tabId, { remeasure = false } = {}) {
   if (changed || remeasure) await refreshLiveViewport(tabId, session);
   if (!changed) return;
   applyCapturePump(tabId, session);
-  if (visible && session.streaming) {
-    // One fresh frame, so the preview does not wait for the screencast's next one.
-    await captureAndEmitFrame(tabId);
+  if (visible && session.streaming && !session.activity) {
+    // Fire-and-forget one fresh frame so switching tabs never blocks state.tabQueues behind Page.captureScreenshot.
+    captureAndEmitFrame(tabId).catch(() => {});
   }
 }
 
@@ -814,7 +977,7 @@ async function checkCoveredWhileVisible(tabId, session) {
     const controlled = session.tabIndicator ? (session.tabIndicator.controlled || session.tabIndicator.recording) : true;
     if (controlled) {
       startCapturePump(tabId);
-      await captureAndEmitFrame(tabId);
+      if (!session.activity) captureAndEmitFrame(tabId).catch(() => {});
     }
   } else if (hidden === false && session.coveredWhileVisible) {
     session.coveredWhileVisible = false;
@@ -853,25 +1016,28 @@ async function ensureAttached(tabId) {
     session.title = tab.title || session.title || "";
   }
 
-  // Parallel cold attach: enable all CDP domains + focus emulation + auto-attach + viewport/visibility in one wave.
-  const [, , , , , , frameTreeRes, visible] = await Promise.all([
-    sendCDP(tabId, "Page.enable"),
-    sendCDP(tabId, "Runtime.enable"),
-    sendCDP(tabId, "DOM.enable"),
-    sendCDP(tabId, "Network.enable", { maxPostDataSize: 0 }).catch(() => {}),
-    sendCDP(tabId, "Target.setAutoAttach", {
-      autoAttach: true,
-      waitForDebuggerOnStart: false,
-      flatten: true
-    }).catch(() => {}),
+  // Parallel cold attach: minimal CDP domains + lifecycle events + focus emulation + filtered auto-attach + viewport/visibility.
+  // DOM and Accessibility domains are enabled lazily via ensureDomainEnabled(tabId, domain, sessionId).
+  const markTopDomain = (domain) => {
+    if (state.tabSessions.get(tabId) === session && session.attached) {
+      session.enabledDomains.add(`top:${domain}`);
+    }
+  };
+  const [, , , , , , , frameTreeRes, visible] = await Promise.all([
+    sendCDP(tabId, "Page.enable").then(() => markTopDomain("Page")),
+    sendCDP(tabId, "Runtime.enable").then(() => markTopDomain("Runtime")),
+    sendCDP(tabId, "Network.enable", { maxPostDataSize: 0 }).then(() => markTopDomain("Network")).catch(() => {}),
+    sendCDP(tabId, "Log.enable").then(() => markTopDomain("Log")).catch(() => {}),
+    sendCDP(tabId, "Page.setLifecycleEventsEnabled", { enabled: true }).catch(() => {}),
     sendCDP(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {}),
+    enableAutoAttach(tabId),
     sendCDP(tabId, "Page.getFrameTree").catch(() => null),
     isTabVisibleToUser(tabId, tab),
-    refreshLiveViewport(tabId, session, tab),
-    sendCDP(tabId, "Log.enable").catch(() => {})
+    refreshLiveViewport(tabId, session, tab)
   ]);
 
   if (state.userCancelledTabs.has(tabId)) throw CANCELLED_ERROR;
+  session.topFrameId = frameTreeRes?.frameTree?.frame?.id || session.topFrameId || null;
   session.topLoaderId ||= frameTreeRes?.frameTree?.frame?.loaderId || null;
   await emulationStoreQueue;
   const desired = (await readTabEmulations().catch(() => ({})))[tabId];
@@ -884,10 +1050,6 @@ async function ensureAttached(tabId) {
     }
   }
   session.visibleToUser = visible;
-  // Wait briefly for OOPIF Target.attachedToTarget events ONLY when Page.getFrameTree actually reports child frames.
-  if (Array.isArray(frameTreeRes?.frameTree?.childFrames) && frameTreeRes.frameTree.childFrames.length > 0) {
-    await sleep(25);
-  }
 }
 
 async function ensureStreaming(tabId) {
@@ -902,15 +1064,15 @@ async function ensureStreaming(tabId) {
         quality: 76,
         maxWidth: 960,
         maxHeight: 600,
-        everyNthFrame: 1
+        everyNthFrame: 3
       });
     } catch (_) {}
     if (!session.visibleToUser) {
       startCapturePump(tabId);
     }
     startScreencastStallWatch(tabId);
-    // Non-blocking initial preview frame so observe/act never stalls waiting on a preview JPEG.
-    captureAndEmitFrame(tabId).catch(() => {});
+  } else {
+    applyCapturePump(tabId, session);
   }
   resetIdleTimer(tabId);
 }
@@ -1042,17 +1204,84 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     clearPendingFileChooser(session, { ...(params || {}), sessionId: source.sessionId || null });
     return;
   }
+  if (method === "Accessibility.loadComplete") {
+    const now = Date.now();
+    session.lastAXUpdateMs = now;
+    session.axLoadCompleteAt = now;
+    notifyAXWaiters(session);
+    return;
+  }
+  if (method === "Accessibility.nodesUpdated") {
+    session.lastAXUpdateMs = Date.now();
+    notifyAXWaiters(session);
+    return;
+  }
   if ((method === "Page.frameStartedNavigating" || method === "Page.frameStartedLoading") && !source.sessionId) {
     session.navigating = true;
+    session.lifecycle.lastNavStartedAt = Date.now();
+    session.lifecycle.readyForCurrentNav = false;
     sendWS({ type: "tab_url", tabId: source.tabId, loading: true });
     return;
   }
+  if (method === "Page.domContentEventFired" && !source.sessionId) {
+    const now = Date.now();
+    session.lifecycle.domContentLoadedAt = now;
+    session.lifecycle.lastLifecycleEventAt = now;
+    session.lifecycle.readyForCurrentNav = true;
+    notifyLoadWaiters(session, "domContentEventFired");
+    return;
+  }
   if (method === "Page.loadEventFired" && !source.sessionId) {
+    const now = Date.now();
     session.navigating = false;
+    session.lifecycle.loadEventAt = now;
+    session.lifecycle.lastLifecycleEventAt = now;
+    session.lifecycle.readyForCurrentNav = true;
+    notifyLoadWaiters(session, "loadEventFired");
+    return;
+  }
+  if (method === "Page.navigatedWithinDocument" && !source.sessionId) {
+    const isTop = !session.topFrameId || !params?.frameId || params.frameId === session.topFrameId;
+    if (isTop) {
+      const now = Date.now();
+      session.lifecycle.navigatedWithinDocumentAt = now;
+      session.lifecycle.lastLifecycleEventAt = now;
+      session.lifecycle.readyForCurrentNav = true;
+      if (params?.url) session.url = params.url;
+      notifyLoadWaiters(session, "navigatedWithinDocument");
+    }
+    return;
+  }
+  if (method === "Page.lifecycleEvent" && !source.sessionId) {
+    const isTop = !session.topFrameId || !params?.frameId || params.frameId === session.topFrameId;
+    if (isTop && typeof params?.name === "string") {
+      const now = Date.now();
+      if (params.name === "firstContentfulPaint") {
+        session.lifecycle.firstContentfulPaintAt = now;
+        session.lifecycle.lastLifecycleEventAt = now;
+        session.lifecycle.readyForCurrentNav = true;
+        notifyLoadWaiters(session, "firstContentfulPaint");
+      } else if (params.name === "firstMeaningfulPaint") {
+        session.lifecycle.firstMeaningfulPaintAt = now;
+        session.lifecycle.lastLifecycleEventAt = now;
+      } else if (params.name === "networkIdle") {
+        session.lifecycle.networkIdleAt = now;
+        session.lifecycle.lastLifecycleEventAt = now;
+      }
+    }
     return;
   }
   if (method === "Page.frameNavigated" && !source.sessionId && params?.frame && !params.frame.parentId) {
     session.navigating = false;
+    if (params.frame.id) session.topFrameId = params.frame.id;
+    // Clear element ref & frame caches on every top-frame navigation so refs never leak across documents.
+    session.elementFrameMap?.clear();
+    session.frameSlots?.clear();
+    session.nextFrameSlot = 1;
+    session.elementBackendNodes?.clear();
+    session.backendToRef?.clear();
+    session.lastChildFrames = [];
+    session.lastSnapshot = null;
     const nextLoaderId = params.frame.loaderId || null;
     if (nextLoaderId && nextLoaderId !== session.topLoaderId) {
       // Without an initial loader, a frame event for the URL we already attached to only establishes a baseline.
@@ -1183,10 +1412,17 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
     if (sessionId !== undefined) {
       sendCDP(source.tabId, "Page.screencastFrameAck", { sessionId }).catch(() => {});
     }
-    session.lastFrameAt = Date.now();
-    session.lastScreencastFrameAt = session.lastFrameAt;
+    const now = Date.now();
+    session.lastScreencastFrameAt = now;
     const capturedAt = params.metadata?.timestamp;
     if (session.privateHandoff || (Number.isFinite(capturedAt) && capturedAt * 1000 < session.handoffEndedAt)) return;
+    // Enforce SW-side min interval (~150 ms / ~6-7 fps cap) while acking promptly above so animations never flood WS.
+    const minIntervalMs = PREVIEW_TIMING.screencastMinIntervalMs;
+    if (minIntervalMs > 0 && session.lastScreencastEmitAt && now - session.lastScreencastEmitAt < minIntervalMs) {
+      return;
+    }
+    session.lastFrameAt = now;
+    session.lastScreencastEmitAt = now;
     const activity = session.activity;
     const belongsToActivity = activity && activity.socket === state.ws && Number.isFinite(capturedAt) && capturedAt * 1000 >= activity.startedAt;
     const indicator = tabIndicatorFrameFlag(source.tabId);
@@ -1264,6 +1500,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     session.title = tab?.title || changeInfo.title || session.title;
   }
   if (session && changeInfo?.status === "loading") {
+    if (!session.navigating) {
+      session.lifecycle.lastNavStartedAt = Date.now();
+      session.lifecycle.readyForCurrentNav = false;
+    }
     session.navigating = true;
   } else if (session && changeInfo?.status === "complete") {
     session.navigating = false;
@@ -1351,16 +1591,175 @@ async function waitForAnimationFrames(tabId, maxWaitMs = 40) {
   } catch (_) {}
 }
 
-async function waitForTabLoad(tabId, timeoutMs = 4500) {
-  let completed = false;
-  try {
-    const existing = await chrome.tabs.get(tabId);
-    if (existing?.status === "complete" && existing.url && existing.url !== "about:blank") {
-      completed = true;
+const AX_QUIET_POST_NAV_MS = 50;
+const AX_QUIET_STEADY_MS = 100;
+
+async function waitForAXQuiet(tabId, { postNav = false, maxWaitMs = 750 } = {}) {
+  const session = state.tabSessions.get(tabId);
+  if (!session || !session.attached) return { quiet: true, waitedMs: 0 };
+  const quietWindowMs = postNav ? AX_QUIET_POST_NAV_MS : AX_QUIET_STEADY_MS;
+  const budgetMs = Math.max(0, Number(maxWaitMs) || 0);
+  const startedAt = Date.now();
+
+  const isLoading = () => Boolean(
+    session.navigating &&
+    !session.lifecycle?.readyForCurrentNav &&
+    !(session.axLoadCompleteAt > 0 && session.axLoadCompleteAt >= (session.lifecycle?.lastNavStartedAt || 0))
+  );
+  const remainingQuietMs = () => {
+    const last = session.lastAXUpdateMs || 0;
+    if (last === 0) return isLoading() ? quietWindowMs : 0;
+    const elapsed = Date.now() - last;
+    return elapsed >= quietWindowMs ? 0 : quietWindowMs - elapsed;
+  };
+
+  if (!isLoading() && remainingQuietMs() === 0) {
+    return { quiet: true, waitedMs: 0 };
+  }
+  if (budgetMs === 0) {
+    return { quiet: false, waitedMs: 0 };
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let quietTimer = null;
+    let maxTimer = null;
+
+    const finish = (quiet) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(quietTimer);
+      clearTimeout(maxTimer);
+      session.axWaiters?.delete(reschedule);
+      session.loadWaiters?.delete(reschedule);
+      resolve({ quiet, waitedMs: Date.now() - startedAt });
+    };
+
+    const reschedule = () => {
+      if (settled) return;
+      if (!session.attached || state.tabSessions.get(tabId) !== session) {
+        finish(false);
+        return;
+      }
+      clearTimeout(quietTimer);
+      const elapsed = Date.now() - startedAt;
+      const leftBudget = budgetMs - elapsed;
+      if (leftBudget <= 0) {
+        finish(false);
+        return;
+      }
+      if (isLoading() && !session.lastAXUpdateMs) {
+        return;
+      }
+      const rem = remainingQuietMs();
+      if (rem <= 0 && !isLoading()) {
+        finish(true);
+        return;
+      }
+      quietTimer = setTimeout(() => {
+        if (!isLoading() && remainingQuietMs() <= 0) {
+          finish(true);
+        } else {
+          reschedule();
+        }
+      }, Math.min(Math.max(rem, 1), leftBudget));
+    };
+
+    session.axWaiters.add(reschedule);
+    session.loadWaiters.add(reschedule);
+    maxTimer = setTimeout(() => finish(false), budgetMs);
+    reschedule();
+  });
+}
+
+const LIGHTWEIGHT_LOAD_SETTLE_EXPR = `new Promise((resolve) => {
+  const INTERACTIVE_SEL = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[tabindex]';
+  const inspect = () => {
+    const body = document.body;
+    const rawText = typeof body?.textContent === 'string' ? body.textContent : (body?.innerText || '');
+    const textLen = rawText.trim().length;
+    const hasInteractive = Boolean(body?.querySelector?.(INTERACTIVE_SEL));
+    const busy = Boolean(document.querySelector?.('[aria-busy="true"], [role="progressbar"]'));
+    const readyState = document.readyState || 'complete';
+    return { readyState, textLen, hasInteractive, busy };
+  };
+  const ready = (s) => (s.readyState === 'interactive' || s.readyState === 'complete')
+    && !s.busy && (s.hasInteractive || s.textLen >= 20);
+  const initial = inspect();
+  if (ready(initial) || typeof MutationObserver !== 'function' || !document.documentElement) {
+    resolve(true);
+    return;
+  }
+  const startedAt = Date.now();
+  let done = false;
+  let mo = null;
+  let quietTimer = null;
+  let capLimit = initial.hasInteractive ? 180 : 250;
+  let maxTimer = null;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    if (mo) try { mo.disconnect(); } catch (_) {}
+    if (typeof document.removeEventListener === 'function') {
+      document.removeEventListener('DOMContentLoaded', onCheck);
     }
+    clearTimeout(quietTimer);
+    clearTimeout(maxTimer);
+    resolve(true);
+  };
+  const onCheck = () => {
+    const cur = inspect();
+    if (cur.hasInteractive && capLimit > 180) {
+      capLimit = 180;
+      clearTimeout(maxTimer);
+      const rem = capLimit - (Date.now() - startedAt);
+      if (rem <= 0) { finish(); return; }
+      maxTimer = setTimeout(finish, rem);
+    }
+    if (ready(cur)) {
+      clearTimeout(quietTimer);
+      const rem = capLimit - (Date.now() - startedAt);
+      quietTimer = setTimeout(finish, Math.max(0, Math.min(60, rem)));
+    }
+  };
+  maxTimer = setTimeout(finish, capLimit);
+  if (initial.readyState === 'loading' && typeof document.addEventListener === 'function') {
+    document.addEventListener('DOMContentLoaded', onCheck, { once: true });
+  }
+  mo = new MutationObserver(onCheck);
+  mo.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['aria-busy', 'role', 'hidden', 'disabled']
+  });
+})`;
+
+async function waitForTabLoad(tabId, timeoutMs = 4500) {
+  let existing = null;
+  try {
+    existing = await chrome.tabs.get(tabId);
   } catch (_) {
     return null;
   }
+
+  const session = state.tabSessions.get(tabId);
+  const isAttached = Boolean(session?.attached);
+  const hasRealUrl = Boolean(existing?.url && existing.url !== "about:blank");
+  const lifecycleReady = Boolean(
+    isAttached &&
+    session.lifecycle?.readyForCurrentNav &&
+    session.lifecycle.lastNavStartedAt > 0 &&
+    session.lifecycle.lastLifecycleEventAt >= session.lifecycle.lastNavStartedAt
+  );
+  let completed = Boolean(
+    hasRealUrl &&
+    !existing?.pendingUrl &&
+    (
+      (existing?.status === "complete" && !(isAttached && session.navigating && !lifecycleReady)) ||
+      lifecycleReady
+    )
+  );
 
   if (!completed) {
     await new Promise((resolve) => {
@@ -1369,8 +1768,14 @@ async function waitForTabLoad(tabId, timeoutMs = 4500) {
         if (settled) return;
         settled = true;
         chrome.tabs.onUpdated.removeListener(onUpdated);
+        if (session?.loadWaiters) session.loadWaiters.delete(onCdpLifecycle);
         clearTimeout(timer);
         resolve();
+      };
+      const onCdpLifecycle = (reason) => {
+        // If debugger detached mid-navigation (e.g. restricted page), stay waiting on tabs.onUpdated complete.
+        if (reason === "detached") return;
+        finish();
       };
       const onUpdated = (updatedTabId, info) => {
         if (updatedTabId === tabId && info.status === "complete") {
@@ -1379,43 +1784,24 @@ async function waitForTabLoad(tabId, timeoutMs = 4500) {
       };
       const timer = setTimeout(finish, timeoutMs);
       chrome.tabs.onUpdated.addListener(onUpdated);
+      if (isAttached && session?.loadWaiters) {
+        session.loadWaiters.add(onCdpLifecycle);
+      }
     });
   }
 
-  // Event-driven settle: double-rAF + MutationObserver only if body is sparse/busy (replaces blind 160ms + 700ms poll).
-  const session = state.tabSessions.get(tabId);
-  if (session?.attached) {
-    await waitForAnimationFrames(tabId, 40);
+  // Lightweight layout-free settle: checks document.readyState + textContent/interactive presence without innerText.
+  // Resolves immediately when mounted, or after a ~60 ms quiet window (capped <= 180 ms w/ interactive, <= 250 ms otherwise).
+  const currentSession = state.tabSessions.get(tabId);
+  if (currentSession?.attached) {
     try {
       await Promise.race([
         sendCDP(tabId, "Runtime.evaluate", {
-          expression: `new Promise((resolve) => {
-            const ready = () => {
-              const len = (document.body?.innerText || '').trim().length;
-              const busy = Boolean(document.querySelector('[aria-busy="true"], [role="progressbar"]'));
-              return len >= 60 && !busy;
-            };
-            if (ready() || typeof MutationObserver !== 'function' || !document.documentElement) {
-              resolve(true);
-              return;
-            }
-            let done = false;
-            let mo = null;
-            const finish = () => {
-              if (done) return;
-              done = true;
-              if (mo) try { mo.disconnect(); } catch (_) {}
-              clearTimeout(timer);
-              resolve(true);
-            };
-            mo = new MutationObserver(() => { if (ready()) finish(); });
-            mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
-            const timer = setTimeout(finish, 450);
-          })`,
+          expression: LIGHTWEIGHT_LOAD_SETTLE_EXPR,
           returnByValue: true,
           awaitPromise: true
         }),
-        sleep(500)
+        sleep(280)
       ]);
     } catch (_) {}
   }
