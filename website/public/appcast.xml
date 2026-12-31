@@ -6,6 +6,29 @@
     <description>Official automatic updates for UseMac (macOS 15+ Apple Silicon).</description>
     <language>en</language>
     <item>
+      <title>Version 1.6.0</title>
+      <sparkle:version>82</sparkle:version>
+      <sparkle:shortVersionString>1.6.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <pubDate>Thu, 31 Dec 2026 14:06:45 GMT</pubDate>
+      <description><![CDATA[
+        <h3>What's New in UseMac 1.6.0</h3>
+        <ul>
+          <li><strong>Much faster Chrome automation.</strong> Opening pages, clicking, filling forms and running parallel tabs are dramatically faster: UseMac now settles on Chrome lifecycle events instead of waiting on slow subresources, runs multi-tab opens and socket commands in parallel, and executes <code>browser_open</code> with inline steps in one round trip while keeping all site rules enforced.</li>
+          <li><strong>Native Accessibility observation &amp; smart diffs.</strong> Chrome observations now read Chrome's native accessibility and DOM snapshot directly (zero page-JS layout thrashing) and compact them in Swift with stable <code>@bN</code> references and automatic incremental diffs, cutting agent payload size by up to 90%+ on dense pages.</li>
+          <li><strong>Calmer, non-blocking previews and actions.</strong> Background preview capture pauses while actions run, frames coalesce without blocking RPCs or the main thread, screenshots downscale in Chrome instead of the extension worker, and <code>browser_act</code> supports inline <code>extract</code> steps and deferred settling.</li>
+        </ul>
+        <p>After updating, reload the UseMac Browser Bridge from Settings → Chrome Extension.</p>
+      ]]></description>
+      <enclosure
+        url="https://usemac.app/downloads/usemac-1.6.0-arm64.dmg"
+        sparkle:edSignature="g+g+K2yDOec4ZLzKeNPqvmuT3D5YziXZrQsfv1p0xWMu634jtU/gDJuHbj1i1vCQdDzH4EU2rFQhxYCCF6PJDQ=="
+        length="15039943"
+        type="application/octet-stream"
+        sparkle:os="macos"
+      />
+    </item>
+    <item>
       <title>Version 1.5.0</title>
       <sparkle:version>81</sparkle:version>
       <sparkle:shortVersionString>1.5.0</sparkle:shortVersionString>
