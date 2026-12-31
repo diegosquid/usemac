@@ -117,10 +117,16 @@ extension ChromeExtensionBridge {
     }
 
     public func open(_ params: BrowserOpenParams) async -> BridgeResponse {
-        await open(params, workTab: nil, targetSessionId: nil)
+        await open(params, workTab: nil, targetSessionId: nil, taskGroup: nil, verifiedDecision: nil)
     }
 
-    func open(_ params: BrowserOpenParams, workTab: TaskTabRegistry.WorkTab?, targetSessionId: String?, taskGroup: BrowserTaskGroup? = nil) async -> BridgeResponse {
+    func open(
+        _ params: BrowserOpenParams,
+        workTab: TaskTabRegistry.WorkTab?,
+        targetSessionId: String?,
+        taskGroup: BrowserTaskGroup? = nil,
+        verifiedDecision: GovernedSiteDecision? = nil
+    ) async -> BridgeResponse {
         if let refusal = invalidWirePayload(steps: params.steps ?? [], emulation: params.emulation, profile: params.profile) { return refusal }
         let url = params.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let openIsMutating = (params.steps?.contains(where: Self.isMutatingStep) == true)
@@ -131,7 +137,8 @@ extension ChromeExtensionBridge {
             tabId: params.tabId,
             url: url.isEmpty ? nil : url,
             checksTab: params.tabId != nil,
-            isMutating: openIsMutating
+            isMutating: openIsMutating,
+            verifiedDecision: verifiedDecision
         ) {
             return blocked
         }
@@ -153,6 +160,7 @@ extension ChromeExtensionBridge {
         if let existingTabId = params.tabId {
             invalidateCachedTabURL(profileQuery: params.profile, tabId: existingTabId)
         }
+        let axDiffMode = params.axDiffMode
         return await sendCommand(
             profileQuery: params.profile,
             timeoutSeconds: timeoutSec,
@@ -164,7 +172,10 @@ extension ChromeExtensionBridge {
             checksReservation: workTab != nil || params.tabId != nil || (params.newTab == false && params.newWindow != true),
             tracksPreview: !url.isEmpty
         ) { requestId in
-            OpenWireCommand(
+            if let axDiffMode {
+                setPendingAXDiffMode(axDiffMode, forRequestId: requestId)
+            }
+            return OpenWireCommand(
                 id: requestId,
                 url: params.url,
                 tabId: params.tabId,
@@ -180,7 +191,8 @@ extension ChromeExtensionBridge {
                 observationMode: params.observationMode,
                 dialogAction: params.dialogAction,
                 dialogPromptText: params.dialogPromptText,
-                emulation: params.emulation
+                emulation: params.emulation,
+                deferSettle: params.deferSettle
             )
         }
     }
@@ -224,9 +236,9 @@ extension ChromeExtensionBridge {
         }
     }
 
-    /// Returns the live cached URL for `tabId` in the matched profile when that session pushes `tab_url` events
+    /// Returns the live cached URL for `tabId` in the matched profile when that session pushes `tabs_snapshot` or `tab_url` events
     /// and the tab is not mid-navigation (`loading == false`). Returns nil on cache miss, while navigating, or
-    /// for older extensions that do not push `tab_url` updates.
+    /// for older extensions that do not push live tab URL updates.
     func liveCachedTabURL(profileQuery: String?, tabId: Int) -> (url: String, profileName: String)? {
         lock.lock()
         defer { lock.unlock() }
@@ -238,6 +250,23 @@ extension ChromeExtensionBridge {
             return nil
         }
         return (entry.url, session.profileName)
+    }
+
+    /// Returns the last active/used tab ID for the matched profile when live tab URL push caching is warm.
+    func liveLastActiveTabId(profileQuery: String?) -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let session = resolveSessionLocked(profileQuery: profileQuery),
+              tabUrlPushSessions.contains(session.id) else {
+            return nil
+        }
+        return lastActiveTabIdBySession[session.id]
+    }
+
+    func setPendingAXDiffMode(_ mode: BrowserAXDiffMode, forRequestId requestId: String) {
+        lock.lock()
+        pendingAXDiffModeByRequestId[requestId] = mode
+        lock.unlock()
     }
 
     /// Snapshot of cached `tabId -> url` entries for the matched profile (diagnostics & tests).
@@ -326,8 +355,12 @@ extension ChromeExtensionBridge {
         if let blocked = await targetRulesPreflight(profile: params.profile, tabId: params.tabId) {
             return blocked
         }
+        let axDiffMode = params.axDiffMode
         return await sendCommand(profileQuery: params.profile, cancelTabId: params.tabId, checksReservation: true, tracksPreview: true) { requestId in
-            ObserveWireCommand(
+            if let axDiffMode {
+                setPendingAXDiffMode(axDiffMode, forRequestId: requestId)
+            }
+            return ObserveWireCommand(
                 id: requestId,
                 tabId: params.tabId,
                 maxElements: params.maxElements,
@@ -337,17 +370,28 @@ extension ChromeExtensionBridge {
                 filter: params.filter,
                 viewportWidth: params.viewportWidth,
                 viewportHeight: params.viewportHeight,
-                deviceScaleFactor: params.deviceScaleFactor
+                deviceScaleFactor: params.deviceScaleFactor,
+                preferCdpAx: params.preferCdpAx
             )
         }
     }
 
     public func extract(_ params: BrowserExtractParams) async -> BridgeResponse {
+        await extract(params, verifiedDecision: nil)
+    }
+
+    func extract(_ params: BrowserExtractParams, verifiedDecision: GovernedSiteDecision?) async -> BridgeResponse {
         let mode = params.normalizedMode
         if mode == "console", let refusal = capabilityRefusal("console", profileQuery: params.profile) { return refusal }
         let isEval = (mode == "eval")
         let tabId = params.isDownloads ? nil : params.tabId
-        if let blocked = await targetRulesPreflight(profile: params.profile, tabId: tabId, checksTab: !params.isDownloads, isMutating: isEval) {
+        if let blocked = await targetRulesPreflight(
+            profile: params.profile,
+            tabId: tabId,
+            checksTab: !params.isDownloads,
+            isMutating: isEval,
+            verifiedDecision: verifiedDecision
+        ) {
             return blocked
         }
         let timeoutSec: TimeInterval = (params.scanHorizontal == true || params.scanVertical == true) ? 30.0 : 18.0
@@ -392,6 +436,10 @@ extension ChromeExtensionBridge {
     }
 
     public func act(_ params: BrowserActParams) async -> BridgeResponse {
+        await act(params, verifiedDecision: nil)
+    }
+
+    func act(_ params: BrowserActParams, verifiedDecision: GovernedSiteDecision?) async -> BridgeResponse {
         if let refusal = invalidWirePayload(steps: params.steps, emulation: params.emulation, profile: params.profile) { return refusal }
         let actIsMutating = params.steps.contains(where: Self.isMutatingStep) || params.dialogAction != nil || params.emulation != nil
         // A batch that opens or navigates to a blocked or Read-only site never runs, nor one on a tab that is on one.
@@ -400,13 +448,19 @@ extension ChromeExtensionBridge {
                 return blocked
             }
         }
-        if let blocked = await targetRulesPreflight(profile: params.profile, tabId: params.tabId, isMutating: actIsMutating) {
+        if let blocked = await targetRulesPreflight(
+            profile: params.profile,
+            tabId: params.tabId,
+            isMutating: actIsMutating,
+            verifiedDecision: verifiedDecision
+        ) {
             return blocked
         }
         if params.steps.contains(where: { $0.action == .openURL || $0.action == .navigate }) {
             invalidateCachedTabURL(profileQuery: params.profile, tabId: params.tabId)
         }
         let timeoutSec = computeStepsTimeoutSeconds(params.steps)
+        let axDiffMode = params.axDiffMode
 
         return await sendCommand(
             profileQuery: params.profile,
@@ -417,7 +471,10 @@ extension ChromeExtensionBridge {
             checksReservation: true,
             tracksPreview: true
         ) { requestId in
-            ActWireCommand(
+            if let axDiffMode {
+                setPendingAXDiffMode(axDiffMode, forRequestId: requestId)
+            }
+            return ActWireCommand(
                 id: requestId,
                 tabId: params.tabId,
                 steps: params.steps,
@@ -431,7 +488,9 @@ extension ChromeExtensionBridge {
                 includeTables: params.includeTables,
                 dialogAction: params.dialogAction,
                 dialogPromptText: params.dialogPromptText,
-                emulation: params.emulation
+                emulation: params.emulation,
+                deferSettle: params.deferSettle,
+                captureSemanticTargets: params.captureSemanticTargets
             )
         }
     }

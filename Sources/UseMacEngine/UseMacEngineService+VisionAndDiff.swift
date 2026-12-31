@@ -355,7 +355,7 @@ extension UseMacEngineService {
                 latencyMs: latencyMs
             )
         }
-        if let tooSmall = Self.tooSmallCaptureMessage(path: input.path) {
+        if let tooSmall = Self.tooSmallCaptureMessage(path: input.path, jpegData: input.jpegData) {
             let latencyMs = elapsedMs(since: startNs)
             return .failure(id: request.id, code: "CAPTURE_TOO_SMALL", message: tooSmall, latencyMs: latencyMs)
         }
@@ -372,13 +372,33 @@ extension UseMacEngineService {
             browserTabId: input.tabId ?? params.tabId,
             browserProfile: input.profileName ?? params.profile
         ))
-        let result = await localVision.query(
-            mode: params.mode,
-            query: params.query,
-            imagePath: input.path,
-            viewportWidth: input.width,
-            viewportHeight: input.height
-        )
+        let result: VisionQueryResult
+        if let jpegData = input.jpegData {
+            result = await Self.runInMemoryOCRQuery(
+                mode: params.mode,
+                query: params.query,
+                jpegData: jpegData,
+                imagePath: input.path,
+                viewportWidth: input.width,
+                viewportHeight: input.height
+            )
+        } else if let path = input.path {
+            result = await localVision.query(
+                mode: params.mode,
+                query: params.query,
+                imagePath: path,
+                viewportWidth: input.width,
+                viewportHeight: input.height
+            )
+        } else {
+            let latencyMs = elapsedMs(since: startNs)
+            return .failure(
+                id: request.id,
+                code: "NO_IMAGE_SOURCE",
+                message: "No screenshot or active browser frame available for vision_query.",
+                latencyMs: latencyMs
+            )
+        }
         let latencyMs = elapsedMs(since: startNs)
         if result.answer.hasPrefix("CAPTURE_TOO_SMALL:") {
             let message = result.answer.dropFirst("CAPTURE_TOO_SMALL:".count).trimmingCharacters(in: .whitespaces)
@@ -432,7 +452,7 @@ extension UseMacEngineService {
         return .success(id: request.id, latencyMs: latencyMs, visionResult: result)
     }
 
-    private typealias VisionInputImage = (path: String, width: Double, height: Double, tabId: Int?, profileName: String?, title: String?)
+    private typealias VisionInputImage = (path: String?, jpegData: Data?, width: Double, height: Double, tabId: Int?, profileName: String?, title: String?)
 
     private enum VisionInputResolution {
         case image(VisionInputImage)
@@ -447,9 +467,9 @@ extension UseMacEngineService {
             if FileManager.default.fileExists(atPath: explicit) {
                 if let data = try? Data(contentsOf: URL(fileURLWithPath: explicit)),
                    let cg = LocalVisionEngine.decodeCGImage(fromJPEG: data) {
-                    return .image((explicit, Double(cg.width), Double(cg.height), params.tabId, params.profile, nil))
+                    return .image((explicit, data, Double(cg.width), Double(cg.height), params.tabId, params.profile, nil))
                 }
-                return .image((explicit, 1280, 800, params.tabId, params.profile, nil))
+                return .image((explicit, nil, 1280, 800, params.tabId, params.profile, nil))
             }
         }
 
@@ -470,6 +490,7 @@ extension UseMacEngineService {
                 if cropResp.ok, let shot = cropResp.screenshot {
                     return .image((
                         shot.path,
+                        cropResp.screenshotData,
                         Double(shot.width),
                         Double(shot.height),
                         cropResp.tabId ?? params.tabId,
@@ -479,23 +500,19 @@ extension UseMacEngineService {
                 }
             }
 
-            // Use cached live stream frame when fresh (< 1.5s old) for zero capture latency
+            // Use cached live stream frame when fresh (< 1.5s old) directly in memory (zero temp file I/O).
             if let cached = chromeBridge.latestFrame(profileQuery: params.profile, tabId: params.tabId),
                Date().timeIntervalSince(cached.capturedAt) < 1.5,
                !cached.showsIndicator {
-                let dir = UseMacDefaults.captureDirectory
-                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                let path = (dir as NSString).appendingPathComponent("vision-browser-\(cached.tabId ?? 0)-\(Int(Date().timeIntervalSince1970 * 1000)).jpg")
-                if (try? cached.jpegData.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil {
-                    return .image((
-                        path,
-                        Double(cached.viewportWidth),
-                        Double(cached.viewportHeight),
-                        cached.tabId,
-                        cached.profileName,
-                        cached.title
-                    ))
-                }
+                return .image((
+                    nil,
+                    cached.jpegData,
+                    Double(cached.viewportWidth),
+                    Double(cached.viewportHeight),
+                    cached.tabId,
+                    cached.profileName,
+                    cached.title
+                ))
             }
 
             // Otherwise capture a fresh local-only JPEG directly from the background Chrome tab (~35ms, never sent to cloud)
@@ -509,6 +526,7 @@ extension UseMacEngineService {
             if freshResp.ok, let shot = freshResp.screenshot {
                 return .image((
                     shot.path,
+                    freshResp.screenshotData,
                     Double(shot.width),
                     Double(shot.height),
                     freshResp.tabId ?? params.tabId,
@@ -517,22 +535,18 @@ extension UseMacEngineService {
                 ))
             }
 
-            // Fallback to slightly older cached frame if fresh capture wasn't possible (never one showing the pill)
+            // Fallback to slightly older cached frame directly in memory if fresh capture wasn't possible (never one showing the pill)
             if let cached = chromeBridge.latestFrame(profileQuery: params.profile, tabId: params.tabId),
                !cached.showsIndicator {
-                let dir = UseMacDefaults.captureDirectory
-                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                let path = (dir as NSString).appendingPathComponent("vision-browser-\(cached.tabId ?? 0)-\(Int(Date().timeIntervalSince1970 * 1000)).jpg")
-                if (try? cached.jpegData.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil {
-                    return .image((
-                        path,
-                        Double(cached.viewportWidth),
-                        Double(cached.viewportHeight),
-                        cached.tabId,
-                        cached.profileName,
-                        cached.title
-                    ))
-                }
+                return .image((
+                    nil,
+                    cached.jpegData,
+                    Double(cached.viewportWidth),
+                    Double(cached.viewportHeight),
+                    cached.tabId,
+                    cached.profileName,
+                    cached.title
+                ))
             }
         }
 
@@ -556,7 +570,7 @@ extension UseMacEngineService {
         if let shot = try? await screenCapturer.capture(shotReq, targetApp: targetApp, streamer: liveStreamer) {
             let w = targetApp?.windowBounds?.width ?? Double(shot.width)
             let h = targetApp?.windowBounds?.height ?? Double(shot.height)
-            return .image((shot.path, w, h, nil, nil, targetApp?.windowTitle ?? targetApp?.name))
+            return .image((shot.path, nil, w, h, nil, nil, targetApp?.windowTitle ?? targetApp?.name))
         }
         return .unavailable
     }
@@ -568,9 +582,16 @@ extension UseMacEngineService {
 
     /// A capture this small is almost certainly the wrong window (e.g. a 52x20 helper strip); answering from
     /// it would be a confident guess. Returns the refusal message, or nil when the image is usable.
-    static func tooSmallCaptureMessage(path: String?) -> String? {
-        guard let path,
-              let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+    static func tooSmallCaptureMessage(path: String?, jpegData: Data? = nil) -> String? {
+        let source: CGImageSource?
+        if let jpegData {
+            source = CGImageSourceCreateWithData(jpegData as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        } else if let path {
+            source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+        } else {
+            source = nil
+        }
+        guard let source,
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
               let height = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue else {
@@ -578,6 +599,199 @@ extension UseMacEngineService {
         }
         guard min(width, height) < 64 else { return nil }
         return "The captured image is only \(width)x\(height) px, which means the wrong window was captured. Nothing was analyzed. Observe the app again or pass a tabId/selector."
+    }
+
+    /// Runs local Apple Vision OCR directly from in-memory JPEG bytes without writing a temp file to disk.
+    static func runInMemoryOCRQuery(
+        mode: String,
+        query: String?,
+        jpegData: Data,
+        imagePath: String?,
+        viewportWidth: Double,
+        viewportHeight: Double
+    ) async -> VisionQueryResult {
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        let normalizedMode = mode.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveMode = normalizedMode.isEmpty ? "ask" : normalizedMode
+
+        if let tooSmall = tooSmallCaptureMessage(path: nil, jpegData: jpegData) {
+            let latencyMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
+            return VisionQueryResult(
+                mode: effectiveMode,
+                backend: "size-check",
+                modelId: nil,
+                latencyMs: (latencyMs * 100).rounded() / 100,
+                answer: "\(LocalVisionEngine.captureTooSmallPrefix) \(tooSmall)",
+                verified: effectiveMode == "verify" ? false : nil,
+                blockingDetected: false,
+                detections: [],
+                imagePath: imagePath
+            )
+        }
+
+        return await Task.detached(priority: .userInitiated) {
+            guard let cgImage = LocalVisionEngine.decodeCGImage(fromJPEG: jpegData) else {
+                let latencyMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
+                return VisionQueryResult(
+                    mode: effectiveMode,
+                    backend: "apple-vision-ocr",
+                    modelId: nil,
+                    latencyMs: (latencyMs * 100).rounded() / 100,
+                    answer: "Apple Vision OCR could not decode the captured image.",
+                    verified: nil,
+                    blockingDetected: false,
+                    detections: [],
+                    imagePath: imagePath
+                )
+            }
+            let detailed = LocalVisionEngine.recognizeTextDetailed(
+                in: cgImage,
+                viewportWidth: viewportWidth,
+                viewportHeight: viewportHeight,
+                fast: LocalVisionEngine.prefersCPUComputeDevice
+            )
+            if let ocrError = detailed.error {
+                let latencyMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0
+                return VisionQueryResult(
+                    mode: effectiveMode,
+                    backend: "apple-vision-ocr",
+                    modelId: nil,
+                    latencyMs: (latencyMs * 100).rounded() / 100,
+                    answer: "Apple Vision OCR failed: \(ocrError)",
+                    verified: nil,
+                    blockingDetected: false,
+                    detections: [],
+                    imagePath: imagePath
+                )
+            }
+            let detections = detailed.detections.sorted { a, b in
+                let rowA = Int(a.y / 14.0)
+                let rowB = Int(b.y / 14.0)
+                if rowA != rowB { return rowA < rowB }
+                return a.x < b.x
+            }
+            let latencyMs = (Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1_000_000.0 * 100).rounded() / 100
+
+            if effectiveMode == "ocr" || effectiveMode == "describe" {
+                let preview = detections.prefix(32).map(\.label).joined(separator: " | ")
+                let prefix = effectiveMode == "describe"
+                    ? "Visible screen text (Apple Vision OCR, \(detections.count) blocks): "
+                    : "Detected \(detections.count) text blocks: "
+                return VisionQueryResult(
+                    mode: effectiveMode,
+                    backend: "apple-vision-ocr",
+                    modelId: nil,
+                    latencyMs: latencyMs,
+                    answer: detections.isEmpty ? "No readable text detected." : prefix + preview,
+                    blockingDetected: false,
+                    detections: Array(detections.prefix(32)),
+                    imagePath: imagePath
+                )
+            }
+
+            if effectiveMode == "verify" {
+                let trimmedQuery = (query ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let allText = detections.map(\.label).joined(separator: " | ")
+                guard !trimmedQuery.isEmpty else {
+                    return VisionQueryResult(
+                        mode: "verify",
+                        backend: "apple-vision-ocr",
+                        modelId: nil,
+                        latencyMs: latencyMs,
+                        answer: detections.isEmpty ? "No readable text detected." : "Visible screen text: \(allText)",
+                        verified: nil,
+                        blockingDetected: false,
+                        detections: Array(detections.prefix(20)),
+                        imagePath: imagePath
+                    )
+                }
+                let check = LocalVisionEngine.verifyAssertion(trimmedQuery, againstOCRText: allText)
+                return VisionQueryResult(
+                    mode: "verify",
+                    backend: "apple-vision-ocr",
+                    modelId: nil,
+                    latencyMs: latencyMs,
+                    answer: check.evidence,
+                    verified: check.verified,
+                    blockingDetected: false,
+                    detections: Array(detections.prefix(20)),
+                    imagePath: imagePath
+                )
+            }
+
+            let foldedQuery = (query ?? "").folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            let tokens = foldedQuery
+                .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+                .map(String.init)
+                .filter { $0.count >= 2 }
+
+            if effectiveMode == "ask" {
+                let searchTokens = tokens.filter { $0.count >= 3 }
+                let matched = detections.filter { det in
+                    let lower = det.label.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                    return searchTokens.contains(where: { lower.contains($0) })
+                }
+                let matchedPreview = matched.prefix(12).map(\.label).joined(separator: " | ")
+                let allPreview = detections.prefix(20).map(\.label).joined(separator: " | ")
+                let ans = matched.isEmpty
+                    ? "Visible screen text (Apple Vision OCR): \(allPreview)"
+                    : "Relevant screen text (Apple Vision OCR): \(matchedPreview) | Context: \(allPreview)"
+                return VisionQueryResult(
+                    mode: "ask",
+                    backend: "apple-vision-ocr",
+                    modelId: nil,
+                    latencyMs: latencyMs,
+                    answer: detections.isEmpty ? "No readable text detected on screen." : ans,
+                    blockingDetected: false,
+                    detections: Array((matched.isEmpty ? detections : matched).prefix(20)),
+                    imagePath: imagePath
+                )
+            }
+
+            let dismissKeywords = ["fechar", "close", "nao", "agora nao", "recusar", "rejeitar", "no thanks", "not now", "x", "×"]
+            let popupKeywords = ["notificac", "cookies", "permitir", "eu quero", "newsletter", "assine"]
+            let hasPopupHint = detections.contains { det in
+                let lower = det.label.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                return popupKeywords.contains(where: { lower.contains($0) })
+            }
+            var best: VisionDetection?
+            var bestScore = 0
+            for det in detections {
+                let lower = det.label.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                var score = 0
+                if !foldedQuery.isEmpty && lower == foldedQuery { score += 20 }
+                if !foldedQuery.isEmpty && lower.contains(foldedQuery) { score += 12 }
+                for tok in tokens where lower.contains(tok) { score += 4 }
+                if effectiveMode == "diagnose" || foldedQuery.contains("fechar") || foldedQuery.contains("close") || foldedQuery.contains("x") {
+                    if dismissKeywords.contains(where: { lower == $0 || lower.contains($0) }) { score += 8 }
+                }
+                if score > bestScore {
+                    bestScore = score
+                    best = det
+                }
+            }
+            let answer: String
+            if let best {
+                answer = "Apple Vision OCR matched \"\(best.label)\" at (\(Int(best.x)), \(Int(best.y)))."
+            } else if hasPopupHint {
+                answer = "Apple Vision OCR detected popup/notification text on screen, but no text close button. Use observe or screenshot to inspect non-text controls."
+            } else {
+                answer = "Apple Vision OCR scanned \(detections.count) text blocks; no exact match for \"\(query ?? "")\"."
+            }
+            return VisionQueryResult(
+                mode: effectiveMode,
+                backend: "apple-vision-ocr",
+                modelId: nil,
+                latencyMs: latencyMs,
+                answer: answer,
+                x: best?.x,
+                y: best?.y,
+                frame: best?.frame,
+                blockingDetected: hasPopupHint,
+                detections: Array(detections.prefix(30)),
+                imagePath: imagePath
+            )
+        }.value
     }
 
     private func isAllowedVisionImagePath(_ rawPath: String) -> Bool {
@@ -726,13 +940,25 @@ extension UseMacEngineService {
 
         // Tier 2 fallback via resolved capture image when no in-memory JPEG is available.
         if case .image(let input) = await resolveVisionInputImage(params: visionParams) {
-            return await localVision.query(
-                mode: "verify",
-                query: assertion,
-                imagePath: input.path,
-                viewportWidth: viewportWidth ?? input.width,
-                viewportHeight: viewportHeight ?? input.height
-            )
+            if let jpegData = input.jpegData {
+                return await Self.runInMemoryOCRQuery(
+                    mode: "verify",
+                    query: assertion,
+                    jpegData: jpegData,
+                    imagePath: input.path,
+                    viewportWidth: viewportWidth ?? input.width,
+                    viewportHeight: viewportHeight ?? input.height
+                )
+            }
+            if let path = input.path {
+                return await localVision.query(
+                    mode: "verify",
+                    query: assertion,
+                    imagePath: path,
+                    viewportWidth: viewportWidth ?? input.width,
+                    viewportHeight: viewportHeight ?? input.height
+                )
+            }
         }
 
         return tier1Result
@@ -782,22 +1008,76 @@ extension UseMacEngineService {
         viewportWidth: Double,
         viewportHeight: Double
     ) -> InMemoryDiagnosis {
-        guard let cgImage = LocalVisionEngine.decodeCGImage(fromJPEG: jpegData),
-              min(cgImage.width, cgImage.height) >= LocalVisionEngine.minimumImageSide else {
+        guard let cgImage = LocalVisionEngine.decodeCGImage(fromJPEG: jpegData) else {
+            return InMemoryDiagnosis(blockingDetected: false, summary: "", deltaText: "", closeX: nil, closeY: nil)
+        }
+        return diagnoseInMemoryWithAppleVision(
+            cgImage: cgImage,
+            dirtyRect: dirtyRect,
+            viewportWidth: viewportWidth,
+            viewportHeight: viewportHeight
+        )
+    }
+
+    /// Runs a SINGLE fast Apple Vision OCR pass (on `dirtyRect` if present, else the full `cgImage`)
+    /// rather than two sequential OCR passes.
+    static func diagnoseInMemoryWithAppleVision(
+        cgImage: CGImage,
+        dirtyRect: ScreenRect?,
+        viewportWidth: Double,
+        viewportHeight: Double
+    ) -> InMemoryDiagnosis {
+        guard min(cgImage.width, cgImage.height) >= LocalVisionEngine.minimumImageSide else {
             return InMemoryDiagnosis(blockingDetected: false, summary: "", deltaText: "", closeX: nil, closeY: nil)
         }
 
-        var deltaText = ""
-        if let dirtyRect {
-            deltaText = LocalVisionEngine.recognizeText(in: cgImage, region: dirtyRect, fast: true).text
+        let detections: [VisionDetection]
+        let deltaText: String
+        if let dirtyRect,
+           let cropped = LocalVisionEngine.cropCGImage(from: cgImage, rect: dirtyRect, padding: 16, maxDimension: 1280),
+           cropped.width >= 16,
+           cropped.height >= 16 {
+            let pad = 16.0
+            let cropOriginX = min(Double(cgImage.width - 1), max(0.0, floor(dirtyRect.x - pad)))
+            let cropOriginY = min(Double(cgImage.height - 1), max(0.0, floor(dirtyRect.y - pad)))
+            let cropSpanX = min(Double(cgImage.width), max(cropOriginX + 1.0, ceil(dirtyRect.x + dirtyRect.width + pad))) - cropOriginX
+            let cropSpanY = min(Double(cgImage.height), max(cropOriginY + 1.0, ceil(dirtyRect.y + dirtyRect.height + pad))) - cropOriginY
+            let scaleX = viewportWidth / Double(max(1, cgImage.width))
+            let scaleY = viewportHeight / Double(max(1, cgImage.height))
+            let localDets = LocalVisionEngine.recognizeText(
+                in: cropped,
+                viewportWidth: cropSpanX * scaleX,
+                viewportHeight: cropSpanY * scaleY,
+                fast: true
+            )
+            let offsetX = cropOriginX * scaleX
+            let offsetY = cropOriginY * scaleY
+            detections = localDets.map { det in
+                let shiftedFrame = det.frame.map { f in
+                    ScreenRect(x: ((f.x + offsetX) * 10).rounded() / 10, y: ((f.y + offsetY) * 10).rounded() / 10, width: f.width, height: f.height)
+                }
+                return VisionDetection(
+                    label: det.label,
+                    x: ((det.x + offsetX) * 10).rounded() / 10,
+                    y: ((det.y + offsetY) * 10).rounded() / 10,
+                    frame: shiftedFrame,
+                    confidence: det.confidence,
+                    source: det.source
+                )
+            }
+            deltaText = detections.sorted { a, b in
+                let rA = Int(a.y / 14.0), rB = Int(b.y / 14.0)
+                return rA != rB ? rA < rB : a.x < b.x
+            }.map(\.label).joined(separator: " | ")
+        } else {
+            detections = LocalVisionEngine.recognizeText(
+                in: cgImage,
+                viewportWidth: viewportWidth,
+                viewportHeight: viewportHeight,
+                fast: true
+            )
+            deltaText = ""
         }
-
-        let detections = LocalVisionEngine.recognizeText(
-            in: cgImage,
-            viewportWidth: viewportWidth,
-            viewportHeight: viewportHeight,
-            fast: true
-        )
         let dismissKeywords = ["fechar", "close", "nao", "agora nao", "recusar", "rejeitar", "no thanks", "not now", "x", "×"]
         let popupKeywords = ["notificac", "cookies", "permitir", "eu quero", "newsletter", "assine", "consent", "privacy"]
 
@@ -978,26 +1258,88 @@ extension UseMacEngineService {
             ) {
                 return (cropped, region)
             }
-            return (original, nil)
+            var fallback = original
+            if !includeBase64 { fallback.base64Data = nil }
+            return (fallback, nil)
         }
 
         if diffCrop, let previousJPEG {
-            let dirty = LocalVisionEngine.computeDirtyRegion(beforeJPEG: previousJPEG, afterJPEG: jpegData)
-            if let dirtyRect = dirty.dirtyRect,
-               let cropped = saveCroppedJPEG(
-                fromJPEG: jpegData,
-                rect: dirtyRect,
-                padding: 24,
-                maxDimension: maxDimension,
-                quality: quality,
-                includeBase64: includeBase64,
-                latencyMs: original.latencyMs
-               ) {
-                return (cropped, dirtyRect)
+            let afterCG = LocalVisionEngine.decodeCGImage(fromJPEG: jpegData)
+            let dirty: DirtyRegionResult
+            if let beforeCG = LocalVisionEngine.decodeCGImage(fromJPEG: previousJPEG), let afterCG {
+                dirty = LocalVisionEngine.computeDirtyRegion(before: beforeCG, after: afterCG)
+            } else {
+                dirty = LocalVisionEngine.computeDirtyRegion(beforeJPEG: previousJPEG, afterJPEG: jpegData)
+            }
+            if let dirtyRect = dirty.dirtyRect {
+                let cropped: ScreenshotResult?
+                if let afterCG {
+                    cropped = saveCroppedJPEG(
+                        fromCGImage: afterCG,
+                        rect: dirtyRect,
+                        padding: 24,
+                        maxDimension: maxDimension,
+                        quality: quality,
+                        includeBase64: includeBase64,
+                        latencyMs: original.latencyMs
+                    )
+                } else {
+                    cropped = saveCroppedJPEG(
+                        fromJPEG: jpegData,
+                        rect: dirtyRect,
+                        padding: 24,
+                        maxDimension: maxDimension,
+                        quality: quality,
+                        includeBase64: includeBase64,
+                        latencyMs: original.latencyMs
+                    )
+                }
+                if let cropped {
+                    return (cropped, dirtyRect)
+                }
             }
         }
 
-        return (original, nil)
+        var fallback = original
+        if !includeBase64 { fallback.base64Data = nil }
+        return (fallback, nil)
+    }
+
+    /// Crops a JPEG/CGImage and returns `(data, width, height)` directly without re-decoding the cropped JPEG.
+    static func cropJPEGWithDimensions(
+        fromCGImage cgImage: CGImage,
+        rect: ScreenRect,
+        padding: Double,
+        maxDimension: Int,
+        quality: Double
+    ) -> (data: Data, width: Int, height: Int)? {
+        guard let croppedCG = LocalVisionEngine.cropCGImage(
+            from: cgImage,
+            rect: rect,
+            padding: padding,
+            maxDimension: maxDimension
+        ),
+              let croppedData = LocalVisionEngine.encodeJPEG(croppedCG, quality: quality) else {
+            return nil
+        }
+        return (croppedData, croppedCG.width, croppedCG.height)
+    }
+
+    static func cropJPEGWithDimensions(
+        fromJPEG data: Data,
+        rect: ScreenRect,
+        padding: Double,
+        maxDimension: Int,
+        quality: Double
+    ) -> (data: Data, width: Int, height: Int)? {
+        guard let cgImage = LocalVisionEngine.decodeCGImage(fromJPEG: data) else { return nil }
+        return cropJPEGWithDimensions(
+            fromCGImage: cgImage,
+            rect: rect,
+            padding: padding,
+            maxDimension: maxDimension,
+            quality: quality
+        )
     }
 
     func saveCroppedJPEG(
@@ -1009,32 +1351,59 @@ extension UseMacEngineService {
         includeBase64: Bool,
         latencyMs: Double
     ) -> ScreenshotResult? {
-        guard let croppedData = LocalVisionEngine.cropJPEG(
+        guard let cropped = Self.cropJPEGWithDimensions(
             fromJPEG: data,
             rect: rect,
             padding: padding,
             maxDimension: maxDimension,
             quality: quality
-        ),
-              let croppedCG = LocalVisionEngine.decodeCGImage(fromJPEG: croppedData) else {
+        ) else {
             return nil
         }
+        return writeCroppedJPEG(cropped, includeBase64: includeBase64, latencyMs: latencyMs)
+    }
 
+    func saveCroppedJPEG(
+        fromCGImage cgImage: CGImage,
+        rect: ScreenRect,
+        padding: Double,
+        maxDimension: Int,
+        quality: Double,
+        includeBase64: Bool,
+        latencyMs: Double
+    ) -> ScreenshotResult? {
+        guard let cropped = Self.cropJPEGWithDimensions(
+            fromCGImage: cgImage,
+            rect: rect,
+            padding: padding,
+            maxDimension: maxDimension,
+            quality: quality
+        ) else {
+            return nil
+        }
+        return writeCroppedJPEG(cropped, includeBase64: includeBase64, latencyMs: latencyMs)
+    }
+
+    private func writeCroppedJPEG(
+        _ cropped: (data: Data, width: Int, height: Int),
+        includeBase64: Bool,
+        latencyMs: Double
+    ) -> ScreenshotResult? {
         let dir = UseMacDefaults.captureDirectory
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let path = "\(dir)/crop-\(nowMs)-\(UUID().uuidString.prefix(4)).jpg"
-        guard (try? croppedData.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil else {
+        guard (try? cropped.data.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil else {
             return nil
         }
         return ScreenshotResult(
             path: path,
             mimeType: "image/jpeg",
-            width: croppedCG.width,
-            height: croppedCG.height,
-            byteCount: croppedData.count,
+            width: cropped.width,
+            height: cropped.height,
+            byteCount: cropped.data.count,
             latencyMs: latencyMs,
-            base64Data: includeBase64 ? croppedData.base64EncodedString() : nil
+            base64Data: includeBase64 ? cropped.data.base64EncodedString() : nil
         )
     }
 }

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import UseMacProtocol
 
@@ -185,12 +186,15 @@ extension UseMacEngineService {
         }
 
         let approvalRules = TargetRulesStore.shared.rules
+        var verifiedOpenDecision: ChromeExtensionBridge.GovernedSiteDecision?
         if openHasMutating || openHasSensitive {
             var validatedOpen = request
             validatedOpen.browserOpen = params
-            if let refusal = await approvalRefusal(for: validatedOpen, startNs: startNs) {
+            let approval = await evaluateApproval(for: validatedOpen, startNs: startNs)
+            if let refusal = approval.refusal {
                 return refusal
             }
+            verifiedOpenDecision = approval.browserSiteDecision
         }
 
         if let reason = killSwitch.isBlocked(forSensitiveAction: openHasSensitive, isMutatingAction: openHasMutating) {
@@ -208,27 +212,44 @@ extension UseMacEngineService {
             browserProfile: targetProfile
         ))
 
-        // When site rules or per-site Ask/Read-only policies are active, never dispatch overlay clicks or inline steps
-        // inside `open` before the committed redirect destination URL has passed TargetRules on the daemon side.
-        let deferMutationsForSiteRules = TargetRulesStore.shared.rules.hasGovernedSiteRules
-            && (requestedAutoDismiss || !requestedSteps.isEmpty || params.emulation != nil)
+        // When site rules or per-site Ask/Read-only policies are active:
+        // - Extensions advertising `"site_rules"` receive synced `TargetRules` and validate the committed redirect
+        //   URL before executing inline steps/dismiss/emulation in ONE round-trip (returning `deferredMutationsForRule`
+        //   whenever a redirect hits a governed rule so the daemon enforces refusal / Ask approval).
+        // - Older extensions without `"site_rules"` keep the split path, skipping full observation on the first `open`
+        //   leg whenever follow-up steps/emulation will run immediately after and `blockingOverlay` is not needed.
+        let currentRules = TargetRulesStore.shared.rules
+        let hasInlineMutations = requestedAutoDismiss || !requestedSteps.isEmpty || params.emulation != nil
+        let sessionEnforcesSiteRules = currentRules.hasGovernedSiteRules
+            && hasInlineMutations
+            && chromeBridge.ensureSiteRulesSynced(profileQuery: params.profile, rules: currentRules)
+        let deferMutationsForSiteRules = currentRules.hasGovernedSiteRules
+            && hasInlineMutations
+            && !sessionEnforcesSiteRules
         var wireOpenParams = params
         if deferMutationsForSiteRules {
             wireOpenParams.steps = nil
             wireOpenParams.autoDismissOverlays = nil
             wireOpenParams.emulation = nil
+            if !requestedAutoDismiss && (!requestedSteps.isEmpty || params.emulation != nil) {
+                wireOpenParams.observationMode = ObservationMode.none
+            }
         }
 
         wireOpenParams.taskId = request.namedTaskId
-        let bridgeResp = await openBrowserTab(wireOpenParams, taskId: request.namedTaskId ?? TaskActivityContext.taskId,
-                                              recordOwnership: recordOwnership)
+        let bridgeResp = await openBrowserTab(
+            wireOpenParams,
+            taskId: request.namedTaskId ?? TaskActivityContext.taskId,
+            recordOwnership: recordOwnership,
+            verifiedDecision: verifiedOpenDecision
+        )
         let resolvedProfile = bridgeResp.profileName ?? params.profile ?? "Browser"
         let resolvedLabel = "Chrome (\(resolvedProfile))"
         if bridgeResp.ok {
             var finalSnapshot = bridgeResp.snapshot ?? bridgeResp.actionResult?.observation
             var finalActionResult = bridgeResp.actionResult
             var finalScreenshot = bridgeResp.screenshot
-            var finalUrl = bridgeResp.url
+            let finalUrl = bridgeResp.url
             var finalTitle = bridgeResp.title
             var followUpFailure: (code: String, message: String, hint: String?)?
             if bridgeResp.restricted == true, params.emulation != nil {
@@ -237,12 +258,47 @@ extension UseMacEngineService {
             let openDialogs = bridgeResp.actionResult?.dialogs
                 ?? (bridgeResp.snapshot?.pageState?.lastDialog.map { [$0] } ?? [])
 
-            // Governed follow-up act: runs when (a) mutations were deferred until after redirect verification, or
-            // (b) a legacy extension returned ok for `open` while silently ignoring inline `steps`.
-            let legacySkippedSteps = !deferMutationsForSiteRules && !requestedSteps.isEmpty && bridgeResp.actionResult == nil
-            if bridgeResp.restricted != true && (deferMutationsForSiteRules || legacySkippedSteps) {
+            // Defense-in-depth validation of the committed redirect URL even on 1-turn `site_rules` extensions.
+            let postOpenRules = TargetRulesStore.shared.rules
+            let landedUrl = finalUrl ?? params.url
+            let landedPolicy = postOpenRules.effectiveSitePolicy(url: landedUrl)
+            let deferredRule = bridgeResp.deferredMutationsForRule?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if deferredRule == "denied" || landedPolicy == .block {
+                var denied = targetBlockedResponse(
+                    request: request,
+                    startNs: startNs,
+                    targetApp: resolvedLabel,
+                    activityTitle: "Browser open blocked",
+                    message: TargetRules.blockedSiteMessage(host: nil, afterResult: true)
+                )
+                denied.browserTabId = bridgeResp.tabId
+                return denied
+            }
+            if hasInlineMutations, (deferredRule == "readonly" || landedPolicy == .readOnly) {
+                var denied = targetReadOnlyResponse(
+                    request: request,
+                    startNs: startNs,
+                    targetApp: resolvedLabel,
+                    activityTitle: "Browser open blocked",
+                    message: TargetRules.readOnlySiteMessage(host: TargetRules.host(ofURL: landedUrl))
+                )
+                denied.browserTabId = bridgeResp.tabId
+                return denied
+            }
+
+            // Governed follow-up act: runs when (a) mutations were deferred on daemon side for older extensions,
+            // (b) a `site_rules`-capable extension deferred inline mutations after a redirect hit a governed rule
+            // (`ask` / `readOnly`), or (c) a legacy extension returned ok for `open` while silently ignoring inline `steps`.
+            let extensionDeferredForRule = (deferredRule != nil)
+                || (sessionEnforcesSiteRules && landedPolicy == .ask && bridgeResp.actionResult == nil && hasInlineMutations)
+            let governedFollowUp = deferMutationsForSiteRules || extensionDeferredForRule
+            let legacySkippedSteps = !governedFollowUp && !requestedSteps.isEmpty && bridgeResp.actionResult == nil
+            var resolvedFinalUrl = finalUrl
+            if bridgeResp.restricted != true && (governedFollowUp || legacySkippedSteps) {
                 var followUpSteps: [ActionStep] = []
-                if deferMutationsForSiteRules && requestedAutoDismiss,
+                if governedFollowUp && requestedAutoDismiss,
                    let ov = bridgeResp.snapshot?.pageState?.blockingOverlay {
                     if let closeId = ov.closeElementId, !closeId.isEmpty {
                         followUpSteps.append(ActionStep(action: .click, elementId: closeId, optional: true))
@@ -264,12 +320,14 @@ extension UseMacEngineService {
                             observationMode: params.observationMode,
                             dialogAction: params.dialogAction,
                             dialogPromptText: params.dialogPromptText,
-                            emulation: deferMutationsForSiteRules ? params.emulation : nil
+                            emulation: governedFollowUp ? params.emulation : nil
                         )
-                        var needsRedirectApproval = deferMutationsForSiteRules && bridgeResp.url.map {
-                            TargetRules.site(ofURL: $0) != TargetRules.site(ofURL: params.url)
-                        } == true
-                        if deferMutationsForSiteRules, params.emulation != nil {
+                        var verifiedFollowUpDecision: ChromeExtensionBridge.GovernedSiteDecision?
+                        var needsRedirectApproval = deferredRule == "ask"
+                            || (governedFollowUp && bridgeResp.url.map {
+                                TargetRules.site(ofURL: $0) != TargetRules.site(ofURL: params.url)
+                            } == true)
+                        if governedFollowUp, params.emulation != nil {
                             let landed = await chromeBridge.governedSiteDecision(
                                 profile: followUpParams.profile, tabId: targetTabId, candidateURLs: [], checksTab: true
                             )
@@ -285,6 +343,7 @@ extension UseMacEngineService {
                                 denied.browserTabId = targetTabId
                                 return denied
                             }
+                            verifiedFollowUpDecision = landed
                             if landed.policy == .ask,
                                landed.site != TargetRules.site(ofURL: params.url) || approvalRules.effectiveSitePolicy(url: params.url) != .ask {
                                 needsRedirectApproval = true
@@ -298,10 +357,14 @@ extension UseMacEngineService {
                                 taskId: request.namedTaskId,
                                 agent: request.agent
                             )
-                            if let refusal = await approvalRefusal(for: redirectedAct, startNs: startNs, browserAct: followUpParams) {
+                            let followUpApproval = await evaluateApproval(for: redirectedAct, startNs: startNs, browserAct: followUpParams)
+                            if let refusal = followUpApproval.refusal {
                                 var denied = refusal
                                 denied.browserTabId = targetTabId
                                 return denied
+                            }
+                            if let decision = followUpApproval.browserSiteDecision {
+                                verifiedFollowUpDecision = decision
                             }
                         }
                         let followUpMutates = followUpSteps.contains(where: isMutatingStepForPolicy)
@@ -316,7 +379,7 @@ extension UseMacEngineService {
                         if let abort = Self.activeHandoffExecution?.failure {
                             return .failure(id: request.id, code: abort.code, message: abort.message)
                         }
-                        let actResp = await chromeBridge.act(followUpParams)
+                        let actResp = await chromeBridge.act(followUpParams, verifiedDecision: verifiedFollowUpDecision)
                         if actResp.ok {
                             var mergedResult = actResp.actionResult
                             if Self.activeHandoffOperationId != nil, followUpSteps.count > requestedSteps.count, var result = mergedResult {
@@ -340,7 +403,7 @@ extension UseMacEngineService {
                             }
                             finalSnapshot = mergedSnap
                             finalScreenshot = actResp.screenshot ?? finalScreenshot
-                            finalUrl = actResp.url ?? finalUrl
+                            resolvedFinalUrl = actResp.url ?? resolvedFinalUrl
                             finalTitle = actResp.title ?? finalTitle
                         } else {
                             followUpFailure = (
@@ -383,21 +446,21 @@ extension UseMacEngineService {
                 let auditId = appendAudit(
                     method: request.method.rawValue,
                     targetApp: resolvedLabel,
-                    summary: "Opened \(finalUrl ?? params.url)",
+                    summary: "Opened \(resolvedFinalUrl ?? params.url)",
                     latencyMs: latencyMs,
                     success: true
                 )
                 if finalActionResult?.success != false {
                     recordSessionTrace(auditId: auditId, method: .browserOpen, steps: requestedSteps,
                                        results: finalActionResult?.stepResults ?? [], profile: resolvedProfile,
-                                       url: finalUrl ?? params.url, openURL: params.url)
+                                       url: resolvedFinalUrl ?? params.url, openURL: params.url)
                 }
                 emitLiveActivity(LiveActivityItem(
                     kind: .actionComplete,
                     appName: resolvedLabel,
                     windowTitle: finalTitle,
                     title: "Opened \(finalTitle ?? params.url)",
-                    subtitle: finalUrl,
+                    subtitle: resolvedFinalUrl,
                     latencyMs: latencyMs,
                     success: true,
                     isInProgress: false,
@@ -411,7 +474,7 @@ extension UseMacEngineService {
                     actionResult: finalActionResult,
                     screenshot: finalScreenshot,
                     browserTabId: bridgeResp.tabId,
-                    browserUrl: finalUrl,
+                    browserUrl: resolvedFinalUrl,
                     browserTitle: finalTitle
                 )
             }
@@ -488,11 +551,15 @@ extension UseMacEngineService {
                 browserTabId: bridgeResp.tabId ?? params.tabId,
                 browserProfile: resolvedProfile
             ))
+            var obsScreenshot = bridgeResp.screenshot
+            if params.returnImageContent != true {
+                obsScreenshot?.base64Data = nil
+            }
             return .success(
                 id: request.id,
                 latencyMs: latencyMs,
                 snapshot: snapshot,
-                screenshot: bridgeResp.screenshot,
+                screenshot: obsScreenshot,
                 browserTabId: bridgeResp.tabId,
                 browserUrl: bridgeResp.url,
                 browserTitle: bridgeResp.title
@@ -527,10 +594,11 @@ extension UseMacEngineService {
                 reason: blockReason
             )
         }
-        if let refusal = await approvalRefusal(for: request, startNs: startNs) {
+        let approval = await evaluateApproval(for: request, startNs: startNs)
+        if let refusal = approval.refusal {
             return refusal
         }
-        let bridgeResp = await chromeBridge.extract(params)
+        let bridgeResp = await chromeBridge.extract(params, verifiedDecision: approval.browserSiteDecision)
         let latencyMs = elapsedMs(since: startNs)
         let resolvedProfile = bridgeResp.profileName ?? params.profile ?? "Browser"
         let resolvedLabel = "Chrome (\(resolvedProfile))"
@@ -615,9 +683,11 @@ extension UseMacEngineService {
 
         if bridgeResp.ok, let rawShot = bridgeResp.screenshot {
             var shot = rawShot
+            let includeBase64 = params.returnImageContent != false
             let resolvedTabId = bridgeResp.tabId ?? params.tabId
             let targetKey = "browser:\(resolvedProfile.lowercased()):\(resolvedTabId ?? -1)"
-            let rawData = rawShot.base64Data.flatMap { Data(base64Encoded: $0) }
+            let rawData = bridgeResp.screenshotData
+                ?? rawShot.base64Data.flatMap { Data(base64Encoded: $0) }
                 ?? (try? Data(contentsOf: URL(fileURLWithPath: rawShot.path)))
             if let rawData {
                 if params.diffCrop == true, cachedScreenshotJPEG(forKey: targetKey) == nil,
@@ -634,9 +704,12 @@ extension UseMacEngineService {
                     diffCrop: params.diffCrop == true,
                     maxDimension: maxDim,
                     quality: quality,
-                    includeBase64: params.returnImageContent != false
+                    includeBase64: includeBase64
                 )
                 shot = cropped.screenshot
+            }
+            if !includeBase64 {
+                shot.base64Data = nil
             }
             appendAudit(
                 method: request.method.rawValue,
@@ -765,8 +838,13 @@ extension UseMacEngineService {
         if params.emulation != nil, let unsupported = chromeBridge.capabilityRefusal("emulation", profileQuery: params.profile) {
             return .failure(id: request.id, code: "INVALID_ARGUMENT", message: unsupported.error?.message ?? "Emulation is unavailable.")
         }
-        if let refusal = await approvalRefusal(for: request, startNs: startNs, browserAct: params) {
+        let approval = await evaluateApproval(for: request, startNs: startNs, browserAct: params)
+        if let refusal = approval.refusal {
             return refusal
+        }
+        if let decision = approval.browserSiteDecision {
+            if params.tabId == nil { params.tabId = decision.tabId }
+            if params.profile == nil { params.profile = decision.profile }
         }
         if let reason = killSwitch.isBlocked(forSensitiveAction: hasSensitive, isMutatingAction: hasMutating) {
             return blockedPolicyResponse(request: request, startNs: startNs, targetApp: params.profile,
@@ -784,9 +862,8 @@ extension UseMacEngineService {
         ))
 
         let beforeFrame = chromeBridge.latestFrame(profileQuery: params.profile, tabId: params.tabId)
-        let bridgeResp = await chromeBridge.act(params)
+        let bridgeResp = await chromeBridge.act(params, verifiedDecision: approval.browserSiteDecision)
         let afterFrame = chromeBridge.latestFrame(profileQuery: bridgeResp.profileName ?? params.profile, tabId: bridgeResp.tabId ?? params.tabId)
-        let latencyMs = elapsedMs(since: startNs)
         let resolvedProfile = bridgeResp.profileName ?? params.profile ?? "Browser"
         let resolvedLabel = "Chrome (\(resolvedProfile))"
 
@@ -799,7 +876,8 @@ extension UseMacEngineService {
 
             let resolvedTabId = bridgeResp.tabId ?? params.tabId
             let browserTargetKey = "browser:\(resolvedProfile.lowercased()):\(resolvedTabId ?? -1)"
-            let afterShotJPEG: Data? = bridgeResp.screenshot?.base64Data.flatMap { Data(base64Encoded: $0) }
+            let afterShotJPEG: Data? = bridgeResp.screenshotData
+                ?? bridgeResp.screenshot?.base64Data.flatMap { Data(base64Encoded: $0) }
                 ?? (bridgeResp.screenshot.flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0.path)) })
             let effectiveAfterJPEG = afterShotJPEG ?? afterFrame?.jpegData
             let effectiveBeforeJPEG: Data? = {
@@ -812,9 +890,35 @@ extension UseMacEngineService {
                 return cachedScreenshotJPEG(forKey: browserTargetKey)
             }()
 
-            if let beforeJPEG = effectiveBeforeJPEG,
+            let verifyPromptTrimmed = params.verify?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let hasVerifyPrompt = !verifyPromptTrimmed.isEmpty
+            let lastNonWaitStepAction: ActionStepType? = {
+                if let steps = enrichedActionResult?.stepResults, !steps.isEmpty {
+                    let idx = steps.lastIndex(where: { $0.action != .wait }) ?? (steps.count - 1)
+                    return steps[idx].action
+                }
+                return params.steps.last(where: { $0.action != .wait })?.action
+            }()
+            let hasObservation = params.returnObservation
+                && params.observationMode != ObservationMode.none
+                && (enrichedActionResult?.observation != nil)
+            let scrollStallEligible = hasObservation && lastNonWaitStepAction == .scroll
+            let shouldComputeDirtyRegion = params.diffCrop == true || hasVerifyPrompt || scrollStallEligible
+
+            // Decode `afterCG` at most ONCE across dirty-region diff, dirty-rect OCR, crop, and auto-reflex.
+            var decodedAfterCG: CGImage?
+
+            if shouldComputeDirtyRegion,
+               let beforeJPEG = effectiveBeforeJPEG,
                let afterJPEG = effectiveAfterJPEG {
-                let dirty = LocalVisionEngine.computeDirtyRegion(beforeJPEG: beforeJPEG, afterJPEG: afterJPEG)
+                let afterCG = LocalVisionEngine.decodeCGImage(fromJPEG: afterJPEG)
+                decodedAfterCG = afterCG
+                let dirty: DirtyRegionResult
+                if let beforeCG = LocalVisionEngine.decodeCGImage(fromJPEG: beforeJPEG), let afterCG {
+                    dirty = LocalVisionEngine.computeDirtyRegion(before: beforeCG, after: afterCG)
+                } else {
+                    dirty = LocalVisionEngine.computeDirtyRegion(beforeJPEG: beforeJPEG, afterJPEG: afterJPEG)
+                }
                 computedDirty = dirty
                 let diffPct = dirty.overallDiffPercent
 
@@ -830,10 +934,7 @@ extension UseMacEngineService {
                         let isDownloadClick = mechLower.contains("download") || actionRes.stepResults[lastActionIdx].downloadPath != nil
                         // Only flag low visual diff on scroll, or no-effect click/key when BOTH DOM is unchanged AND max 16x10 tile diff < 0.8%.
                         let urlChanged = beforeFrame?.url != nil && afterFrame?.url != nil && beforeFrame?.url != afterFrame?.url
-                        let domUnchanged: Bool = {
-                            guard let diff = actionRes.observation?.diff else { return true }
-                            return diff.added.isEmpty && diff.changed.isEmpty && diff.removedIds.isEmpty
-                        }()
+                        let domUnchanged = Self.isDOMUnchanged(actionResult: actionRes, params: params)
                         if diffPct < 1.2 && !isDownloadClick && !urlChanged && stepAction == .scroll && actionRes.stepResults[lastActionIdx].blockedWarning == nil {
                             actionRes.stepResults[lastActionIdx].blockedWarning = String(
                                 format: "Visual diff after %@ was only %.2f%% — screen barely changed (possible popup/overlay or scroll lock).",
@@ -853,8 +954,12 @@ extension UseMacEngineService {
                         if let dirtyRect = dirty.dirtyRect,
                            dirty.maxTileDiffPercent >= 0.8,
                            (domUnchanged || params.diffCrop == true) {
+                            let ocrCG = afterCG
                             let deltaOCR = await Task.detached(priority: .userInitiated) {
-                                LocalVisionEngine.recognizeText(inJPEG: afterJPEG, region: dirtyRect, fast: true)
+                                if let ocrCG {
+                                    return LocalVisionEngine.recognizeText(in: ocrCG, region: dirtyRect, fast: true)
+                                }
+                                return LocalVisionEngine.recognizeText(inJPEG: afterJPEG, region: dirtyRect, fast: true)
                             }.value
                             if !deltaOCR.text.isEmpty {
                                 actionRes.visualDeltaOCR = deltaOCR.text
@@ -868,19 +973,38 @@ extension UseMacEngineService {
                 storeScreenshotJPEG(effectiveAfterJPEG, forKey: browserTargetKey)
             }
 
-            // Wire `diffCrop: true` on browser_act: crop post-action JPEG to dirtyRect.
+            let includeActBase64: Bool = {
+                if let explicit = params.returnImageContent { return explicit }
+                return params.diffCrop == true
+            }()
+
+            // Wire `diffCrop: true` on browser_act: crop post-action JPEG to dirtyRect without re-decoding.
             if params.diffCrop == true,
                let afterJPEG = effectiveAfterJPEG,
                let dirtyRect = computedDirty?.dirtyRect {
-                if let croppedShot = saveCroppedJPEG(
-                    fromJPEG: afterJPEG,
-                    rect: dirtyRect,
-                    padding: 24,
-                    maxDimension: 1024,
-                    quality: 0.80,
-                    includeBase64: params.returnImageContent != false,
-                    latencyMs: bridgeResp.screenshot?.latencyMs ?? 0
-                ) {
+                let croppedShot: ScreenshotResult?
+                if let cg = decodedAfterCG {
+                    croppedShot = saveCroppedJPEG(
+                        fromCGImage: cg,
+                        rect: dirtyRect,
+                        padding: 24,
+                        maxDimension: 1024,
+                        quality: 0.80,
+                        includeBase64: includeActBase64,
+                        latencyMs: bridgeResp.screenshot?.latencyMs ?? 0
+                    )
+                } else {
+                    croppedShot = saveCroppedJPEG(
+                        fromJPEG: afterJPEG,
+                        rect: dirtyRect,
+                        padding: 24,
+                        maxDimension: 1024,
+                        quality: 0.80,
+                        includeBase64: includeActBase64,
+                        latencyMs: bridgeResp.screenshot?.latencyMs ?? 0
+                    )
+                }
+                if let croppedShot {
                     responseScreenshot = croppedShot
                     enrichedActionResult?.screenshot = croppedShot
                     enrichedActionResult?.observation?.screenshotPath = croppedShot.path
@@ -910,8 +1034,17 @@ extension UseMacEngineService {
                         let vpW = Double(afterFrame?.viewportWidth ?? Int(actionRes.observation?.pageState?.viewportWidth ?? 1280))
                         let vpH = Double(afterFrame?.viewportHeight ?? Int(actionRes.observation?.pageState?.viewportHeight ?? 800))
                         let reflexRegion = computedDirty?.dirtyRect
+                        let preDecodedCG = decodedAfterCG
                         let diag = await Task.detached(priority: .userInitiated) {
-                            Self.diagnoseInMemoryWithAppleVision(
+                            if let preDecodedCG {
+                                return Self.diagnoseInMemoryWithAppleVision(
+                                    cgImage: preDecodedCG,
+                                    dirtyRect: reflexRegion,
+                                    viewportWidth: vpW,
+                                    viewportHeight: vpH
+                                )
+                            }
+                            return Self.diagnoseInMemoryWithAppleVision(
                                 jpegData: afterJPEG,
                                 dirtyRect: reflexRegion,
                                 viewportWidth: vpW,
@@ -965,13 +1098,13 @@ extension UseMacEngineService {
                 }
 
                 // Tiered fast inline verification (`params.verify`): DOM text first (<1 ms), then negation-safe Apple Vision OCR (~20 ms).
-                if let verifyPrompt = params.verify?.trimmingCharacters(in: .whitespacesAndNewlines), !verifyPrompt.isEmpty {
+                if hasVerifyPrompt {
                     let verifyRes = await runTieredVerify(
-                        assertion: verifyPrompt,
+                        assertion: verifyPromptTrimmed,
                         snapshot: bridgeResp.snapshot ?? actionRes.observation,
                         visionParams: VisionQueryParams(
                             mode: "verify",
-                            query: verifyPrompt,
+                            query: verifyPromptTrimmed,
                             profile: resolvedProfile,
                             tabId: resolvedTabId
                         ),
@@ -996,6 +1129,10 @@ extension UseMacEngineService {
                 }
             }
 
+            if !includeActBase64 {
+                responseScreenshot?.base64Data = nil
+                enrichedActionResult?.screenshot?.base64Data = nil
+            }
             if let shot = responseScreenshot {
                 enrichedActionResult?.screenshot = shot
                 if enrichedActionResult?.observation != nil && enrichedActionResult?.observation?.screenshotPath == nil {
@@ -1005,6 +1142,7 @@ extension UseMacEngineService {
             let stepCount = enrichedActionResult?.stepResults.count ?? params.steps.count
             let actionSuccess = enrichedActionResult?.success ?? true
             incrementActionCount(by: stepCount)
+            let latencyMs = elapsedMs(since: startNs)
             let auditId = appendAudit(
                 method: request.method.rawValue,
                 targetApp: resolvedLabel,
@@ -1046,6 +1184,7 @@ extension UseMacEngineService {
                 browserTitle: bridgeResp.title
             )
         } else {
+            let latencyMs = elapsedMs(since: startNs)
             let code = bridgeResp.error?.code ?? "BROWSER_ACT_FAILED"
             let message = bridgeResp.error?.message ?? "Failed to execute browser action"
             appendAudit(method: request.method.rawValue, targetApp: resolvedLabel, summary: message, latencyMs: latencyMs, success: false)
@@ -1061,6 +1200,17 @@ extension UseMacEngineService {
             ))
             return .failure(id: request.id, code: code, message: message, latencyMs: latencyMs, hint: bridgeResp.error?.hint)
         }
+    }
+
+    /// True ONLY when an observation was actually requested and returned with an explicit empty DOM diff.
+    /// Prevents false-positive OCR / visual-reflex triggers when `returnObservation == false` or `observationMode == .none`.
+    static func isDOMUnchanged(actionResult: BatchActionResult, params: BrowserActParams) -> Bool {
+        guard params.returnObservation,
+              params.observationMode != ObservationMode.none,
+              let diff = actionResult.observation?.diff else {
+            return false
+        }
+        return diff.added.isEmpty && diff.changed.isEmpty && diff.removedIds.isEmpty
     }
 
     func handleBrowserBatch(_ request: RPCRequest, startNs: UInt64) async -> RPCResponse {
@@ -1115,7 +1265,10 @@ extension UseMacEngineService {
         let profile = params.profile
         let maxElements = params.maxElements
         let autoDismiss = params.autoDismissOverlays
+        let batchUsesSiteRules = rules.hasGovernedSiteRules && autoDismiss == true && params.emulation == nil
+            && chromeBridge.ensureSiteRulesSynced(profileQuery: profile, rules: rules)
         let deferDismissForSiteRules = rules.hasGovernedSiteRules && autoDismiss == true && params.emulation == nil
+            && !batchUsesSiteRules
         let closeAfter = params.closeAfter == true
         let bridge = self.chromeBridge
 
@@ -1340,7 +1493,8 @@ extension UseMacEngineService {
     private func openBrowserTab(
         _ params: BrowserOpenParams,
         taskId: String?,
-        recordOwnership: Bool = true
+        recordOwnership: Bool = true,
+        verifiedDecision: ChromeExtensionBridge.GovernedSiteDecision? = nil
     ) async -> ChromeExtensionBridge.BridgeResponse {
         let createdFallback = params.tabId == nil && (params.newTab != false || params.newWindow == true)
         taskTabs.beginBrowserOpen()
@@ -1354,8 +1508,13 @@ extension UseMacEngineService {
                   targetReservations.activeReservations.isEmpty else { return nil }
             return (session.id, tab)
         }
-        let response = await chromeBridge.open(params, workTab: reuseTarget?.tab, targetSessionId: reuseTarget?.sessionId,
-                                               taskGroup: taskTabs.browserGroup(for: taskId))
+        let response = await chromeBridge.open(
+            params,
+            workTab: reuseTarget?.tab,
+            targetSessionId: reuseTarget?.sessionId,
+            taskGroup: taskTabs.browserGroup(for: taskId),
+            verifiedDecision: verifiedDecision
+        )
         let didCreateTab = response.createdTab ?? (response.ok && createdFallback)
         if recordOwnership, didCreateTab, let tabId = response.tabId {
             taskTabs.recordOpenedTab(tabId, taskId: taskId, profile: response.ownershipKey ?? response.profileName ?? params.profile)
