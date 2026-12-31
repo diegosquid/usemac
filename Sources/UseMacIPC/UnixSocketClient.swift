@@ -1,6 +1,125 @@
 import Darwin
 import Foundation
+import os
 import UseMacProtocol
+
+/// Lightweight thread-safe pool of compact `JSONEncoder` and `JSONDecoder` instances for wire frames.
+/// Each instance is exclusively owned by a single caller while borrowed.
+internal final class JSONCoderPool: @unchecked Sendable {
+    // @unchecked: `lock` guards `encoders` and `decoders`; instances are never shared concurrently.
+    static let shared = JSONCoderPool()
+
+    private let lock = NSLock()
+    private var encoders: [JSONEncoder] = []
+    private var decoders: [JSONDecoder] = []
+    private let maxPooled = 8
+
+    func encode<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = borrowEncoder()
+        defer { returnEncoder(encoder) }
+        return try encoder.encode(value)
+    }
+
+    func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let decoder = borrowDecoder()
+        defer { returnDecoder(decoder) }
+        return try decoder.decode(type, from: data)
+    }
+
+    private func borrowEncoder() -> JSONEncoder {
+        lock.lock()
+        let existing = encoders.popLast()
+        lock.unlock()
+        if let existing {
+            return existing
+        }
+        // Compact wire JSON (no pretty printing or key sorting).
+        return JSONEncoder()
+    }
+
+    private func returnEncoder(_ encoder: JSONEncoder) {
+        lock.lock()
+        if encoders.count < maxPooled {
+            encoders.append(encoder)
+        }
+        lock.unlock()
+    }
+
+    private func borrowDecoder() -> JSONDecoder {
+        lock.lock()
+        let existing = decoders.popLast()
+        lock.unlock()
+        return existing ?? JSONDecoder()
+    }
+
+    private func returnDecoder(_ decoder: JSONDecoder) {
+        lock.lock()
+        if decoders.count < maxPooled {
+            decoders.append(decoder)
+        }
+        lock.unlock()
+    }
+}
+
+/// Per-key drop-if-busy latest-frame coalescer.
+/// While a worker is busy processing a frame for `key`, newer frames overwrite a single pending slot
+/// (dropping superseded intermediate frames) so bursts never accumulate memory or decode backlog.
+public final class LatestFrameCoalescer<Key: Hashable & Sendable, Frame: Sendable>: @unchecked Sendable {
+    // @unchecked: `lock` guards `inFlight` and `pending`.
+    private let lock = NSLock()
+    private var inFlight: Set<Key> = []
+    private var pending: [Key: Frame] = [:]
+
+    public init() {}
+
+    /// Submits `frame` for `key`. Returns `shouldStart == true` when no worker is currently draining `key`,
+    /// or `shouldStart == false` when the active worker will pick up this latest frame next.
+    @discardableResult
+    public func submit(_ frame: Frame, for key: Key) -> (shouldStart: Bool, droppedPending: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        let dropped = pending.updateValue(frame, forKey: key) != nil
+        if inFlight.contains(key) {
+            return (false, dropped)
+        }
+        inFlight.insert(key)
+        return (true, dropped)
+    }
+
+    /// Pops the newest pending frame for `key`, or marks `key` idle and returns `nil` when caught up.
+    public func takeNext(for key: Key) -> Frame? {
+        lock.lock()
+        defer { lock.unlock() }
+        if let next = pending.removeValue(forKey: key) {
+            return next
+        }
+        inFlight.remove(key)
+        return nil
+    }
+
+    /// Discards unstarted pending frames for `key` (or all keys when `key == nil`).
+    public func clearPending(for key: Key? = nil) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let key {
+            pending.removeValue(forKey: key)
+        } else {
+            pending.removeAll()
+        }
+    }
+
+    public var pendingCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending.count
+    }
+
+    public var inFlightCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return inFlight.count
+    }
+}
 
 public enum UnixSocketClientError: Error, LocalizedError, Sendable {
     case pathTooLong(String, maxBytes: Int)
@@ -52,8 +171,20 @@ public enum UnixSocketClientError: Error, LocalizedError, Sendable {
 }
 
 public final class UnixSocketClient: @unchecked Sendable {
-    // @unchecked: `lock` guards `fd` and `readBuffer`; every other stored property is a `let`.
+    // @unchecked: `lock` guards `fd`, `readBuffer`, `readChunk`, and `responseDecoder`;
+    // `connectionState` guards non-blocking connection/in-flight flags; every other stored property is a `let`.
     public static let maxResponseBytes = 64 * 1024 * 1024
+
+    private static let ioQueue = DispatchQueue(
+        label: "app.usemac.ipc.client.io",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    private struct ConnectionState: Sendable {
+        var connected = false
+        var inFlight = false
+    }
 
     private let socketPath: String
     private let timeoutMs: Int
@@ -62,8 +193,11 @@ public final class UnixSocketClient: @unchecked Sendable {
     private let responseByteLimit: Int
 
     private let lock = NSLock()
+    private let connectionState = OSAllocatedUnfairLock(initialState: ConnectionState())
     private var fd: Int32 = -1
     private var readBuffer = Data()
+    private var readChunk = [UInt8](repeating: 0, count: 65536)
+    private let responseDecoder = JSONDecoder()
 
     public convenience init(
         socketPath: String = UseMacDefaults.defaultSocketPath,
@@ -98,10 +232,25 @@ public final class UnixSocketClient: @unchecked Sendable {
         close()
     }
 
+    /// Lock-free (non-I/O-blocking) check of whether the client currently believes its socket is open.
+    /// Safe to poll from timers/async contexts while a slow RPC holds the I/O lock.
+    public var hasOpenConnection: Bool {
+        connectionState.withLock { $0.connected }
+    }
+
+    /// Lock-free (non-I/O-blocking) check of whether an RPC exchange is currently holding the I/O lock.
+    public var isRequestInFlight: Bool {
+        connectionState.withLock { $0.inFlight }
+    }
+
     public var isConnected: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return isSocketAliveLocked()
+        let alive = isSocketAliveLocked()
+        if !alive {
+            connectionState.withLock { $0.connected = false }
+        }
+        return alive
     }
 
     @discardableResult
@@ -114,6 +263,7 @@ public final class UnixSocketClient: @unchecked Sendable {
         defer { lock.unlock() }
 
         if isSocketAliveLocked() {
+            connectionState.withLock { $0.connected = true }
             return true
         }
 
@@ -121,9 +271,59 @@ public final class UnixSocketClient: @unchecked Sendable {
         do {
             fd = try openAndConnectSocket(connectTimeoutMs: min(timeoutMs, 500))
             readBuffer.removeAll(keepingCapacity: true)
+            connectionState.withLock { $0.connected = true }
             return true
         } catch {
+            connectionState.withLock { $0.connected = false }
             return false
+        }
+    }
+
+    /// Reconnects only when disconnected and no RPC is currently in flight, never contending on the I/O lock
+    /// while connected or while an exchange is running.
+    @discardableResult
+    public func ensureConnectedIfDisconnected() -> Bool {
+        let snapshot = connectionState.withLock { $0 }
+        if snapshot.connected || snapshot.inFlight {
+            return true
+        }
+        return ensureConnected()
+    }
+
+    /// Non-blocking async reconnect helper that executes socket connect/probe off Swift Concurrency's cooperative pool.
+    /// When `onlyIfDisconnected` is true (or an RPC is currently in flight), returns immediately without touching the I/O lock.
+    @discardableResult
+    public func ensureConnectedAsync(onlyIfDisconnected: Bool = false) async -> Bool {
+        let snapshot = connectionState.withLock { $0 }
+        if snapshot.inFlight {
+            return true
+        }
+        if onlyIfDisconnected && snapshot.connected {
+            return true
+        }
+        return await withCheckedContinuation { continuation in
+            Self.ioQueue.async {
+                let connected = onlyIfDisconnected ? self.ensureConnectedIfDisconnected() : self.ensureConnected()
+                continuation.resume(returning: connected)
+            }
+        }
+    }
+
+    /// Executes `send(_:timeoutMs:)` on a dedicated non-cooperative background `DispatchQueue` so blocking
+    /// `Darwin.write`/`Darwin.read` syscalls never starve Swift Concurrency's cooperative thread pool.
+    public func sendAsync(
+        _ request: RPCRequest,
+        timeoutMs overrideTimeoutMs: Int? = nil
+    ) async throws -> (response: RPCResponse, roundTripMs: Double) {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.ioQueue.async {
+                do {
+                    let result = try self.send(request, timeoutMs: overrideTimeoutMs)
+                    continuation.resume(returning: result)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
         }
     }
 
@@ -152,14 +352,18 @@ public final class UnixSocketClient: @unchecked Sendable {
 
         var payload: Data
         do {
-            payload = try JSONEncoder().encode(request)
+            payload = try JSONCoderPool.shared.encode(request)
             payload.append(0x0A)
         } catch {
             throw UnixSocketClientError.encodingFailed(error.localizedDescription)
         }
 
         lock.lock()
-        defer { lock.unlock() }
+        connectionState.withLock { $0.inFlight = true }
+        defer {
+            connectionState.withLock { $0.inFlight = false }
+            lock.unlock()
+        }
 
         if !keepAlive {
             closeLocked()
@@ -169,6 +373,7 @@ public final class UnixSocketClient: @unchecked Sendable {
         if fd < 0 {
             fd = try openAndConnectSocket(connectTimeoutMs: effectiveTimeoutMs)
             readBuffer.removeAll(keepingCapacity: true)
+            connectionState.withLock { $0.connected = true }
         }
 
         if overrideTimeoutMs != nil {
@@ -191,6 +396,7 @@ public final class UnixSocketClient: @unchecked Sendable {
             closeLocked()
             fd = try openAndConnectSocket(connectTimeoutMs: effectiveTimeoutMs)
             readBuffer.removeAll(keepingCapacity: true)
+            connectionState.withLock { $0.connected = true }
             if overrideTimeoutMs != nil {
                 applySocketTimeout(fd: fd, timeoutMs: effectiveTimeoutMs)
             }
@@ -243,6 +449,7 @@ public final class UnixSocketClient: @unchecked Sendable {
             Darwin.close(fd)
             fd = -1
         }
+        connectionState.withLock { $0.connected = false }
         readBuffer.removeAll(keepingCapacity: false)
     }
 
@@ -351,7 +558,7 @@ public final class UnixSocketClient: @unchecked Sendable {
         try writeAllLocked(payload)
         let lineData = try readLineLocked()
         do {
-            return try JSONDecoder().decode(RPCResponse.self, from: lineData)
+            return try responseDecoder.decode(RPCResponse.self, from: lineData)
         } catch {
             throw UnixSocketClientError.decodingFailed(error.localizedDescription)
         }
@@ -385,7 +592,6 @@ public final class UnixSocketClient: @unchecked Sendable {
     }
 
     private func readLineLocked() throws -> Data {
-        var chunk = [UInt8](repeating: 0, count: 65536)
         var searchOffset = 0
 
         while true {
@@ -411,7 +617,10 @@ public final class UnixSocketClient: @unchecked Sendable {
 
             searchOffset = readBuffer.count
 
-            let bytesRead = Darwin.read(fd, &chunk, chunk.count)
+            let chunkCount = readChunk.count
+            let bytesRead = readChunk.withUnsafeMutableBufferPointer { buf in
+                Darwin.read(fd, buf.baseAddress!, chunkCount)
+            }
             if bytesRead < 0 {
                 let err = errno
                 if err == EINTR {
@@ -426,7 +635,7 @@ public final class UnixSocketClient: @unchecked Sendable {
                 throw UnixSocketClientError.disconnected
             }
 
-            readBuffer.append(contentsOf: chunk[..<bytesRead])
+            readBuffer.append(contentsOf: readChunk[..<bytesRead])
         }
     }
 }

@@ -137,8 +137,22 @@ public final class AppState: ObservableObject {
 
     nonisolated static let browserFrameDecodeQueue = DispatchQueue(
         label: "app.usemac.app.browser-frame-decode",
-        qos: .userInitiated
+        qos: .userInitiated,
+        attributes: .concurrent
     )
+
+    nonisolated static let stateRefreshQueue = DispatchQueue(
+        label: "app.usemac.app.state-refresh",
+        qos: .utility
+    )
+
+    struct PendingBrowserFrame: Sendable {
+        let operation: BrowserPreviewOperation
+        let frame: ChromeExtensionBridge.CachedBrowserFrame
+        let receivedAt: TimeInterval
+    }
+
+    nonisolated let browserFrameCoalescer = LatestFrameCoalescer<String, PendingBrowserFrame>()
 
     public let engine: UseMacEngineService
     public private(set) var server: UnixSocketServer?
@@ -198,7 +212,7 @@ public final class AppState: ObservableObject {
     @Published public var hudDeck: [HUDSessionCard] = [] {
         didSet {
             // Each live target appears at most once in the preview list.
-            if PreviewDeckFocus.hasDuplicateIds(hudDeck.map(\.id)) {
+            if hudDeck.count > 1 && PreviewDeckFocus.hasDuplicateIds(hudDeck.map(\.id)) {
                 hudDeck = PreviewDeckFocus.firstOfEachId(hudDeck, id: \.id)
             }
             settleFrontFrame()
@@ -301,6 +315,15 @@ public final class AppState: ObservableObject {
     var taskIdleSettleTask: Task<Void, Never>?
     var refreshDebounceTask: Task<Void, Never>?
     static let refreshDebounceNanoseconds: UInt64 = 250_000_000
+    var stateRefreshGeneration: UInt64 = 0
+    var stateRefreshInFlight: Bool = false
+    var stateRefreshPending: Bool = false
+    var stateRefreshPendingIncludeApps: Bool = false
+    var lastRunningAppsRefreshUptime: TimeInterval = 0
+    static let runningAppsRefreshIntervalSeconds: TimeInterval = 3.0
+    var lastBackTabFrameUpdateAt: [String: TimeInterval] = [:]
+    static let visibleBackTabFrameIntervalSeconds: TimeInterval = 0.35
+    static let hiddenBackTabFrameIntervalSeconds: TimeInterval = 1.0
     /// Ghost-card cleanup and background card stills (AppState+DeckHygiene.swift).
     var deckHygiene = DeckHygieneState()
     var isHUDManuallyPinned: Bool = false
@@ -356,6 +379,7 @@ public final class AppState: ObservableObject {
         self.status = engineService.currentStatus()
         self.pairedApp = engineService.getPairedApp()
         self.runningApps = engineService.listRunningApps()
+        self.lastRunningAppsRefreshUptime = ProcessInfo.processInfo.systemUptime
         self.auditEntries = engineService.recentAuditEntries(limit: 50)
         self.connectedBrowserProfiles = engineService.chromeBridge.connectedProfiles()
         self.pendingBrowserPairings = engineService.pendingBrowserPairings()
@@ -640,6 +664,8 @@ public final class AppState: ObservableObject {
                 wasHUDCollapsedBeforeKillSwitch = isHUDCollapsed
             }
             discardFrontFrame()
+            browserFrameCoalescer.clearPending()
+            lastBackTabFrameUpdateAt.removeAll()
             hudDeck.removeAll()
             isHUDShowingStoppedPill = true
             isHUDCollapsed = true

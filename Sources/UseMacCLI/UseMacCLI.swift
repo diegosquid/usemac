@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import Dispatch
+import os
 import UseMacProtocol
 import UseMacEngine
 import UseMacIPC
@@ -24,6 +25,7 @@ struct UseMacCLI {
     struct GlobalOptions {
         var socketPath: String = UseMacDefaults.defaultSocketPath
         var json: Bool = false
+        var compactJSON: Bool = false
         var standalone: Bool = false
         var requireDaemon: Bool = false
         /// `--help` / `-h` anywhere before a literal `--`: print help for the command instead of running it.
@@ -59,11 +61,27 @@ struct UseMacCLI {
         let error: ErrorBody
     }
 
-    final class ReadOnlyFallbackService: UseMacServiceProtocol {
-        private let engine: UseMacEngineService
+    /// Lazily instantiates `UseMacEngineService` only if the daemon socket is unreachable and a read-only
+    /// fallback call actually arrives, avoiding eager standalone engine startup on `usemac mcp`.
+    final class ReadOnlyFallbackService: UseMacServiceProtocol, @unchecked Sendable {
+        // @unchecked: `lock` guards `_engine`.
+        private let socketPath: String
+        private let lock = NSLock()
+        private var _engine: UseMacEngineService?
 
         init(socketPath: String) {
-            self.engine = UseMacEngineService(socketPath: socketPath)
+            self.socketPath = socketPath
+        }
+
+        private func resolvedEngine() -> UseMacEngineService {
+            lock.lock()
+            defer { lock.unlock() }
+            if let existing = _engine {
+                return existing
+            }
+            let created = UseMacEngineService(socketPath: socketPath)
+            _engine = created
+            return created
         }
 
         func handle(_ request: RPCRequest) async -> RPCResponse {
@@ -74,7 +92,7 @@ struct UseMacCLI {
                     message: "The UseMac app is not running, so actions are disabled. Open UseMac and try again."
                 )
             }
-            return await engine.handle(request)
+            return await resolvedEngine().handle(request)
         }
     }
 
@@ -236,6 +254,8 @@ struct UseMacCLI {
         var options = GlobalOptions()
         do {
             let positionalAndSubFlags = try extractGlobalOptions(from: arguments, into: &options)
+            let isCompactJSON = options.compactJSON
+            compactJSONState.withLock { $0 = isCompactJSON }
             guard let command = positionalAndSubFlags.first else {
                 printUsage()
                 return 0
@@ -426,6 +446,10 @@ struct UseMacCLI {
             case "--json":
                 options.json = true
                 i += 1
+            case "--compact-json":
+                options.json = true
+                options.compactJSON = true
+                i += 1
             case "--standalone":
                 options.standalone = true
                 i += 1
@@ -561,20 +585,23 @@ struct UseMacCLI {
             request.taskStart?.agent = options.agentName
         }
         let handoffTimeoutMs: Int?
-        if request.method == .humanHandoff {
+        switch request.method {
+        case .humanHandoff:
             switch request.humanHandoff?.effectiveOperation {
             case .start, .await:
                 handoffTimeoutMs = HumanHandoffTiming.clampedTimeoutMs(request.humanHandoff?.timeoutMs)
             default:
                 handoffTimeoutMs = nil
             }
-        } else if request.method == .skillRun {
+        case .skillRun:
             // Saved steps are only known to the daemon; a skill may use the maximum handoff timeout.
             handoffTimeoutMs = HumanHandoffTiming.maxTimeoutMs
-        } else {
+        case .act, .browserAct, .browserOpen:
             let steps = request.act?.steps ?? request.browserAct?.steps ?? request.browserOpen?.steps ?? []
             handoffTimeoutMs = steps.first { $0.action == .waitForHuman }
                 .map { HumanHandoffTiming.clampedTimeoutMs($0.timeoutMs) }
+        default:
+            handoffTimeoutMs = nil
         }
         if options.standalone {
             if request.method == .humanHandoff || (handoffTimeoutMs != nil && request.method != .skillRun) {
@@ -909,16 +936,30 @@ struct UseMacCLI {
         }
     }
 
-    static func printEncodableJSON<T: Encodable>(_ value: T) {
+    private static let compactJSONState = OSAllocatedUnfairLock(initialState: false)
+    private static let encoderLock = NSLock()
+    private static let prettyJSONEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? encoder.encode(value), let text = String(data: data, encoding: .utf8) {
+        return encoder
+    }()
+    private static let compactJSONEncoder = JSONEncoder()
+
+    static func printEncodableJSON<T: Encodable>(_ value: T, compact: Bool? = nil) {
+        let useCompact = compact ?? compactJSONState.withLock { $0 }
+        let data: Data? = encoderLock.withLock {
+            let encoder = useCompact ? compactJSONEncoder : prettyJSONEncoder
+            return try? encoder.encode(value)
+        }
+        if let data, let text = String(data: data, encoding: .utf8) {
             print(text)
         }
     }
 
-    static func printJSONObject(_ object: [String: Any]) {
-        if let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]),
+    static func printJSONObject(_ object: [String: Any], compact: Bool? = nil) {
+        let useCompact = compact ?? compactJSONState.withLock { $0 }
+        let options: JSONSerialization.WritingOptions = useCompact ? [] : [.prettyPrinted, .sortedKeys]
+        if let data = try? JSONSerialization.data(withJSONObject: object, options: options),
            let text = String(data: data, encoding: .utf8) {
             print(text)
         }
@@ -943,6 +984,7 @@ struct UseMacCLI {
         Global options:
           --socket <path>     Unix socket path (default: \(UseMacDefaults.defaultSocketPath))
           --json              Output JSON (shape below)
+          --compact-json      Output compact single-line JSON (faster, smaller for agents)
           --standalone        Run in-process without connecting to the UseMac daemon
           --require-daemon    Fail if the UseMac daemon is not reachable
           --task <taskId>     The task ('start' prints it) the request belongs to (default: $USEMAC_TASK)
