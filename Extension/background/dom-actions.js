@@ -133,24 +133,26 @@ async function executeDragStep(tabId, step, cancelToken, resolveTarget) {
     if (!html5) await dispatchMouse("mouseMoved", { button: "none" });
     session.cursor = point;
     emitCursor(tabId, point.x, point.y, "down", "drag");
-    if (!html5) {
-      pressed = true;
-      await dispatchMouse("mousePressed", { button: "left", buttons: 1, clickCount: 1 });
-    }
-    for (let i = 1; i <= 8; i++) {
-      await sleepCancellable(duration / 8, tabId, cancelToken);
-      point = {
-        x: source.x + (destination.x - source.x) * i / 8,
-        y: source.y + (destination.y - source.y) * i / 8
-      };
+    if (html5) {
+      // HTML5 drags dispatch DOM DragEvents directly; skip the 160ms 8-step sleep loop!
+      point = { x: destination.x, y: destination.y };
       session.cursor = point;
       emitCursor(tabId, point.x, point.y, "move", "drag");
-      if (!html5) await dispatchMouse("mouseMoved", { button: "left", buttons: 1 });
-    }
-    if (html5) {
       const result = readDragResult(await evalAgentInputInFrame(tabId, frame, inspect(true)));
       if (!result.html5) throw new Error("The drag source is no longer draggable.");
     } else {
+      pressed = true;
+      await dispatchMouse("mousePressed", { button: "left", buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= 8; i++) {
+        await sleepCancellable(duration / 8, tabId, cancelToken);
+        point = {
+          x: source.x + (destination.x - source.x) * i / 8,
+          y: source.y + (destination.y - source.y) * i / 8
+        };
+        session.cursor = point;
+        emitCursor(tabId, point.x, point.y, "move", "drag");
+        await dispatchMouse("mouseMoved", { button: "left", buttons: 1 });
+      }
       await dispatchMouse("mouseReleased", { button: "left", buttons: 0, clickCount: 1 });
       pressed = false;
     }
@@ -164,27 +166,285 @@ async function executeDragStep(tabId, step, cancelToken, resolveTarget) {
   }
 }
 
-async function executeActionStep(tabId, step, cancelToken = null, batchClicks = null) {
+function buildFastSetValueBodyJs(elExpr, textExpr) {
+  return `
+    const el = ${elExpr};
+    const textVal = String(${textExpr} ?? '');
+    if (!el) return { found: false };
+    const r0 = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (r0 && typeof el.scrollIntoView === 'function') {
+      const vw = typeof window !== 'undefined' ? Number(window.innerWidth) : 0;
+      const vh = typeof window !== 'undefined' ? Number(window.innerHeight) : 0;
+      if (!(vw > 0 && vh > 0 && r0.top >= 0 && r0.left >= 0 && r0.bottom <= vh && r0.right <= vw)) {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      }
+    }
+    const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const tag = (el.tagName || '').toLowerCase();
+
+    if (tag === 'select') {
+      const wanted = textVal.trim();
+      const wantedLower = wanted.toLowerCase();
+      const opts = Array.from(el.options || []);
+      const match =
+        opts.find((o) => o.value === wanted) ||
+        opts.find((o) => (o.value || '').toLowerCase() === wantedLower) ||
+        opts.find((o) => (o.text || '').trim().toLowerCase() === wantedLower) ||
+        opts.find((o) => (o.text || '').trim().toLowerCase().includes(wantedLower));
+      if (!match) {
+        const sample = opts.slice(0, 12).map((o) => (o.text || o.value || '').trim()).join(', ');
+        return { found: true, handled: true, ok: false, error: 'No matching <option> for "' + wanted + '". Available: ' + sample, x: cx, y: cy };
+      }
+      el.focus?.();
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+      if (setter) setter.call(el, match.value);
+      else el.value = match.value;
+      match.selected = true;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { found: true, handled: true, ok: true, mechanism: 'cdp-select', message: 'Selected "' + (match.text || match.value).trim() + '"', x: cx, y: cy };
+    }
+
+    if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {
+      const lower = textVal.trim().toLowerCase();
+      if (['true', 'false', 'checked', 'unchecked', 'on', 'off', '1', '0'].includes(lower)) {
+        const desired = ['true', 'checked', 'on', '1'].includes(lower);
+        if (Boolean(el.checked) !== desired) {
+          el.click();
+        }
+        return { found: true, handled: true, ok: true, mechanism: 'cdp-toggle', message: 'checked=' + Boolean(el.checked), x: cx, y: cy };
+      }
+    }
+
+    const inputType = (el.type || 'text').toLowerCase();
+    const isTextControl = (tag === 'textarea') || (tag === 'input' && !['file', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio'].includes(inputType));
+    if (isTextControl && !el.disabled && !el.readOnly) {
+      el.focus?.();
+      let pastedViaExec = false;
+      if (typeof document.execCommand === 'function') {
+        try {
+          if (typeof el.select === 'function') {
+            el.select();
+          } else if (typeof el.setSelectionRange === 'function') {
+            el.setSelectionRange(0, String(el.value || '').length);
+          }
+          const ok = textVal.length > 0
+            ? document.execCommand('insertText', false, textVal)
+            : document.execCommand('delete', false);
+          if (ok && String(el.value ?? '') === textVal) {
+            pastedViaExec = true;
+          }
+        } catch (_) {}
+      }
+      if (!pastedViaExec) {
+        const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(el, textVal);
+        else el.value = textVal;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { found: true, handled: true, ok: true, mechanism: 'cdp-virtual-paste', x: cx, y: cy };
+    }
+
+    if (el.isContentEditable) {
+      el.focus?.();
+      let pasted = false;
+      if (typeof document.execCommand === 'function' && typeof window.getSelection === 'function' && typeof document.createRange === 'function') {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          const ok = textVal.length > 0
+            ? document.execCommand('insertText', false, textVal)
+            : document.execCommand('delete', false);
+          if (ok && (textVal === '' ? !(el.textContent || '').trim() : (el.textContent || '').includes(textVal))) {
+            pasted = true;
+          }
+        } catch (_) {}
+      }
+      if (pasted) {
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        return { found: true, handled: true, ok: true, mechanism: 'cdp-virtual-paste', x: cx, y: cy };
+      }
+      el.textContent = '';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return { found: true, handled: false, cleared: true, x: cx, y: cy };
+    }
+
+    el.focus?.();
+    if ('value' in el && el.type !== 'file') {
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, '');
+      else el.value = '';
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return { found: true, handled: false, cleared: true, x: cx, y: cy };
+  `;
+}
+
+async function runFastSetValueViaBackendNode(tabId, session, elementId, text) {
+  const backendInfo = session?.elementBackendNodes?.get(elementId);
+  if (!Number.isInteger(backendInfo?.backendNodeId) || backendInfo.backendNodeId <= 0) return null;
+  const mappedFrame = session.elementFrameMap.get(elementId) || null;
+  const cdpSessionId = backendInfo.sessionId ?? mappedFrame?.sessionId ?? null;
+  if (typeof ensureDomainEnabled === "function") {
+    await ensureDomainEnabled(tabId, "DOM", cdpSessionId).catch(() => {});
+  }
+  const resolved = await sendCDP(tabId, "DOM.resolveNode", { backendNodeId: backendInfo.backendNodeId }, cdpSessionId).catch(() => null);
+  const objectId = resolved?.object?.objectId || null;
+  if (!objectId) return null;
+  const input = beginTabIndicatorAgentInput(tabId, "keyboard");
+  try {
+    const res = await sendCDP(tabId, "Runtime.callFunctionOn", {
+      objectId,
+      arguments: [{ value: String(text) }],
+      functionDeclaration: `function(val) { ${buildFastSetValueBodyJs("this", "val")} }`,
+      returnByValue: true
+    }, cdpSessionId).catch(() => null);
+    const val = res?.result?.value;
+    if (!val?.found) return null;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (cdpSessionId && mappedFrame && mappedFrame.frameId != null) {
+      const fRect = await computeFrameViewportRect(tabId, mappedFrame, false).catch(() => null);
+      if (fRect?.visible) {
+        offsetX = fRect.x;
+        offsetY = fRect.y;
+      }
+    }
+    return { ...val, x: (val.x || 0) + offsetX, y: (val.y || 0) + offsetY, frameMeta: mappedFrame, backendNodeId: backendInfo.backendNodeId, cdpSessionId };
+  } finally {
+    endTabIndicatorAgentInput(tabId, "keyboard", input);
+    sendCDP(tabId, "Runtime.releaseObject", { objectId }, cdpSessionId).catch(() => {});
+  }
+}
+
+async function runFastSetValueInFrames(tabId, session, { elementId = null, selector = null, frameMeta = null }, text) {
+  const lookupExpr = findElementExprJs({ elementId, selector: elementId ? null : selector });
+  const textLit = JSON.stringify(String(text));
+  const expr = `(() => {
+    ${QUERY_DEEP_HELPER_JS}
+    ${buildFastSetValueBodyJs(lookupExpr, textLit)}
+  })()`;
+
+  const framesToTry = [];
+  const pushFrame = (f) => {
+    if (!framesToTry.includes(f)) framesToTry.push(f);
+  };
+  if (frameMeta) pushFrame(frameMeta);
+  const mapped = elementId ? session.elementFrameMap.get(elementId) : null;
+  if (mapped) pushFrame(mapped);
+  pushFrame(null);
+  const knownChildren = session.lastChildFrames?.length ? session.lastChildFrames : null;
+  if (knownChildren) {
+    for (const f of knownChildren) pushFrame(f);
+  }
+
+  for (const fMeta of framesToTry) {
+    const res = await evalAgentInputInFrame(tabId, fMeta, expr).catch(() => null);
+    const val = res?.result?.value;
+    if (val?.found) {
+      let offsetX = 0;
+      let offsetY = 0;
+      if (fMeta && fMeta.frameId != null) {
+        const fRect = await computeFrameViewportRect(tabId, fMeta, false).catch(() => null);
+        if (fRect?.visible) {
+          offsetX = fRect.x;
+          offsetY = fRect.y;
+        }
+      }
+      return { ...val, x: (val.x || 0) + offsetX, y: (val.y || 0) + offsetY, frameMeta: fMeta };
+    }
+  }
+
+  // One fresh iframe discovery if not found in cached frames
+  if (!knownChildren) {
+    const freshFrames = await discoverChildFrames(tabId).catch(() => []);
+    for (const fMeta of freshFrames) {
+      if (framesToTry.includes(fMeta)) continue;
+      const res = await evalAgentInputInFrame(tabId, fMeta, expr).catch(() => null);
+      const val = res?.result?.value;
+      if (val?.found) {
+        const fRect = await computeFrameViewportRect(tabId, fMeta, false).catch(() => null);
+        return {
+          ...val,
+          x: (val.x || 0) + (fRect?.visible ? fRect.x : 0),
+          y: (val.y || 0) + (fRect?.visible ? fRect.y : 0),
+          frameMeta: fMeta
+        };
+      }
+    }
+  }
+  return null;
+}
+
+async function executeExtractStep(tabId, step) {
+  const mode = String(step.mode || "text").trim().toLowerCase();
+  const allowedStepModes = new Set(["text", "tables", "kpis", "network", "auto", "console"]);
+  if (!allowedStepModes.has(mode)) {
+    throw {
+      code: "INVALID_ARGUMENT",
+      message: `Unsupported extract step mode: "${mode}". Allowed inside act batches: text, tables, kpis, network, auto, console.`
+    };
+  }
+  const extracted = await extractFromTab(tabId, {
+    mode,
+    selector: step.selector || null,
+    maxChars: step.maxChars,
+    urlFilter: step.urlFilter || null,
+    level: step.level,
+    scanHorizontal: step.scanHorizontal === true,
+    scanVertical: step.scanVertical === true
+  });
+  let summaryText = null;
+  if (mode === "tables") summaryText = extracted.tablesMarkdown;
+  else if (mode === "network" || mode === "console") summaryText = extracted.jsonResult;
+  else if (mode === "auto") {
+    const parts = [];
+    if (extracted.tablesMarkdown) parts.push(extracted.tablesMarkdown);
+    if (extracted.text) parts.push(extracted.text);
+    summaryText = parts.length > 0 ? parts.join("\n\n") : null;
+  } else {
+    summaryText = extracted.text;
+  }
+  return {
+    mechanism: `cdp-extract (${mode})`,
+    message: summaryText,
+    extractResult: extracted
+  };
+}
+
+async function executeActionStep(tabId, step, cancelToken = null, batchClicks = null, stepOpts = null) {
   const session = getOrCreateTabSession(tabId);
   const documentId = session.documentId;
+  const captureSemantic = Boolean(stepOpts?.captureSemanticTargets === true || state.recorder?.tabId === tabId);
   let semantic = null;
   let attempted = false;
   const resolveTarget = async () => {
     const target = await resolveStepTarget(tabId, step);
     attempted = true;
-    semantic = await synthesizeDomTargetInFrame(tabId, session, target);
+    if (captureSemantic) {
+      semantic = await synthesizeDomTargetInFrame(tabId, session, target);
+    }
     return target;
   };
-  const result = await executeActionStepInTab(tabId, step, cancelToken, batchClicks, resolveTarget);
-  if (!attempted && result.resolvedElementId && documentId === session.documentId) {
+  const result = await executeActionStepInTab(tabId, step, cancelToken, batchClicks, resolveTarget, stepOpts);
+  if (captureSemantic && !attempted && result.resolvedElementId && documentId === session.documentId) {
     semantic = await synthesizeDomTargetInFrame(tabId, session, { elementId: result.resolvedElementId });
   }
   if (semantic) result.resolvedSemanticTarget = semantic;
   return result;
 }
 
-async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, resolveTarget) {
+async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, resolveTarget, stepOpts = null) {
   const action = step.action;
+  const deferSettle = stepOpts?.deferSettle === true;
 
   if (action === "openURL" || action === "navigate") {
     const targetUrl = step.url || step.text;
@@ -197,6 +457,10 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
     return { mechanism: "tabs-update", message: null };
   }
 
+  if (action === "extract") {
+    return executeExtractStep(tabId, step);
+  }
+
   if (action === "assert") {
     return executeAssertStep(tabId, step);
   }
@@ -206,7 +470,7 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
   }
 
   if (action === "fillForm") {
-    return executeFillFormStep(tabId, step, cancelToken);
+    return executeFillFormStep(tabId, step, cancelToken, stepOpts);
   }
 
   if (action === "waitFor") {
@@ -234,9 +498,8 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
     const elementId = typeof step.elementId === "string" ? step.elementId.trim() : "";
     const selector = typeof step.selector === "string" ? step.selector.trim() : "";
     const hasDomTarget = Boolean(elementId || selector || hasNonEmptyMatch(step.match));
-    if (hasDomTarget) {
-      const tab = await refreshTabMeta(tabId);
-      if (session.navigating || tab?.status === "loading") await waitForTabLoad(tabId, 1200);
+    if (hasDomTarget && session.navigating) {
+      await waitForTabLoad(tabId, 1200);
     }
     let target = await resolveTarget();
     if (!target) {
@@ -254,11 +517,21 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
             : "Clicking";
     const targetDocumentId = session.documentId;
     let pt = await moveCursorSmoothly(tabId, target.x, target.y, label);
+
+    const probeKey = JSON.stringify("__usemacClickProbe_" + crypto.randomUUID());
+    const probeDeadline = Date.now() + clickProbeLifetimeMs;
+    let frameMeta = hasDomTarget ? target.frameMeta : findChildFrameAtPoint(session, pt.x, pt.y);
+    let installed = false;
+    let isLink = Boolean(target.isLink);
+
     if (hasDomTarget) {
-      // Both scrollIntoView and pointer hover can move the element. Recheck after both have settled.
-      await waitForAnimationFrames(tabId, 40);
+      // Only wait for scroll reflow rAFs when target resolution actually scrolled!
+      if (target.scrolled) {
+        await waitForAnimationFrames(tabId, 40);
+      }
       await waitIfTabUserPaused(tabId, cancelToken);
-      target = await refreshClickTargetPoint(tabId, target, lookupExpr);
+      // Merged hit-test + click probe install in ONE CDP round-trip.
+      target = await refreshAndInstallClickProbe(tabId, target, lookupExpr, probeKey);
       if (target.fullyObstructed || target.frameObstructedBy) {
         const who = target.frameObstructedBy || target.obstructedBy || "an unknown element";
         return {
@@ -272,31 +545,26 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
       // Do not clamp a hit-tested point to a possibly stale viewport and send the click somewhere else.
       pt = { x: target.x, y: target.y };
       session.cursor = pt;
+      frameMeta = target.frameMeta;
+      installed = Boolean(target.installed);
+      isLink = Boolean(target.isLink);
+      emitCursor(tabId, pt.x, pt.y, "click", label);
+    } else {
+      emitCursor(tabId, pt.x, pt.y, "click", label);
+      const pointX = pt.x - (frameMeta?.offsetX || 0);
+      const pointY = pt.y - (frameMeta?.offsetY || 0);
+      const setup = await evalInFrame(tabId, frameMeta, `(() => {
+        const el = (${clickHitAtPoint.toString()})(document, ${pointX}, ${pointY});
+        if (el?.localName === 'iframe' || el?.localName === 'frame') return null;
+        return {
+          installed: (${installClickProbe.toString()})(${probeKey}, el, false, ${clickProbeLifetimeMs}),
+          isLink: Boolean(el?.closest?.('a[href], [role="link"]'))
+        };
+      })()`).catch(() => null);
+      installed = Boolean(setup?.result?.value?.installed);
+      isLink = Boolean(setup?.result?.value?.isLink);
     }
-    emitCursor(tabId, pt.x, pt.y, "click", label);
 
-    const frameMeta = hasDomTarget ? target.frameMeta : findChildFrameAtPoint(session, pt.x, pt.y);
-    const pointX = pt.x - (frameMeta?.offsetX || 0);
-    const pointY = pt.y - (frameMeta?.offsetY || 0);
-    const probeKey = JSON.stringify("__usemacClickProbe_" + crypto.randomUUID());
-    const probeDeadline = Date.now() + clickProbeLifetimeMs;
-    const setup = await evalInFrame(tabId, frameMeta, `(() => {
-      ${hasDomTarget ? QUERY_DEEP_HELPER_JS : ""}
-      const el = ${hasDomTarget ? lookupExpr : `(${clickHitAtPoint.toString()})(document, ${pointX}, ${pointY})`};
-      if (${hasDomTarget} && !el) return { missing: true };
-      if (${!hasDomTarget} && (el?.localName === 'iframe' || el?.localName === 'frame')) return null;
-      return {
-        installed: (${installClickProbe.toString()})(${probeKey}, el, ${hasDomTarget}, ${clickProbeLifetimeMs}),
-        isLink: Boolean(el?.closest?.('a[href], [role="link"]'))
-      };
-    })()`).catch((err) => {
-      if (hasDomTarget && clickProbeContextLost(String(err?.message || err))) throw err;
-      return null;
-    });
-    const { installed = false, isLink = target.isLink, missing = false } = setup?.result?.value || {};
-    if (missing) {
-      throw { code: "ELEMENT_NOT_FOUND", message: "The click target disappeared before dispatch. Observe again before retrying." };
-    }
     const beforeUrl = session.url || "";
     const beforeDocumentId = session.documentId;
     const beforeNetSeq = session.networkRequestSeq || 0;
@@ -306,17 +574,28 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
     try {
       let probe = null;
       let lostContext = false;
+      let clickDispatched = false;
       try {
         if (isCancelled(tabId, cancelToken)) throw CANCELLED_ERROR;
         if (hasDomTarget && session.documentId !== targetDocumentId) {
           throw { code: "ELEMENT_NOT_FOUND", message: "The page changed before the click. Observe again before retrying." };
         }
         await dispatchMouseClick(tabId, pt.x, pt.y, action === "rightClick" ? "right" : "left", action === "doubleClick" ? 2 : 1);
-        await waitForAnimationFrames(tabId, 40);
+        clickDispatched = true;
+        if (!installed && !deferSettle) {
+          await waitForAnimationFrames(tabId, 40);
+        }
       } finally {
         if (installed) {
+          const postWaitMs = clickDispatched && !deferSettle ? 40 : 0;
           try {
-            const result = await evalInFrame(tabId, frameMeta, `globalThis[${probeKey}]?.() ?? null`);
+            // Merged post-click rAF settle + probe read in ONE awaitPromise eval!
+            const result = await evalInFrame(
+              tabId,
+              frameMeta,
+              `globalThis[${probeKey}]?.(${postWaitMs}) ?? null`,
+              { awaitPromise: postWaitMs > 0 }
+            );
             probe = result?.result?.value;
             // Runtime.evaluate without an explicit context can succeed in a new document instead of throwing.
             lostContext = (probe === null && Date.now() < probeDeadline) ||
@@ -367,7 +646,7 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
         effect = "none";
         warning = "Clicked the link, but no navigation, download, network request, or DOM change was observed. Observe again before retrying.";
       }
-      return { mechanism: "cdp-mouse", message: null, resolvedElementId, effect, warning };
+      return { mechanism: "cdp-mouse", message: null, resolvedElementId, effect, warning, deferredSettle: deferSettle };
     } finally {
       if (!batchClicks) state.activeDownloadClicks.delete(click);
     }
@@ -381,18 +660,28 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
     const label = target.label ? `Hovering ${target.label}` : "Hovering";
     const pt = await moveCursorSmoothly(tabId, target.x, target.y, label);
     emitCursor(tabId, pt.x, pt.y, "hover", label);
-    await waitForAnimationFrames(tabId, 40);
+    if (!deferSettle) {
+      await waitForAnimationFrames(tabId, 40);
+    }
     return {
       mechanism: "cdp-hover",
       message: target.label || `(${Math.round(pt.x)}, ${Math.round(pt.y)})`,
-      resolvedElementId: target.elementId || null
+      resolvedElementId: target.elementId || null,
+      deferredSettle: deferSettle
     };
   }
 
   if (action === "focus") {
     const target = await resolveTarget();
     const resolvedId = target?.elementId || step.elementId || null;
-    if (resolvedId || step.selector) {
+    let focusedNative = false;
+    if (Number.isInteger(target?.backendNodeId) && target.backendNodeId > 0) {
+      const cdpSessionId = target.cdpSessionId ?? target.frameMeta?.sessionId ?? null;
+      focusedNative = await sendCDP(tabId, "DOM.focus", { backendNodeId: target.backendNodeId }, cdpSessionId)
+        .then(() => true)
+        .catch(() => false);
+    }
+    if (!focusedNative && (resolvedId || step.selector)) {
       const lookupExpr = findElementExprJs({ elementId: resolvedId, selector: resolvedId ? null : step.selector });
       await evalAgentInputInFrame(tabId, target?.frameMeta || null, `(() => {
         ${QUERY_DEEP_HELPER_JS}
@@ -417,77 +706,95 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
     }
     const session = getOrCreateTabSession(tabId);
     const text = step.text ?? "";
-    const target = await resolveTarget();
-    const frameMeta = target?.frameMeta || null;
-    const resolvedId = target?.elementId || (typeof step.elementId === "string" && step.elementId.trim() ? step.elementId.trim() : null);
-    const hasDomRef = Boolean(resolvedId || (typeof step.selector === "string" && step.selector.trim()));
-    const lookupExpr = findElementExprJs({ elementId: resolvedId, selector: resolvedId ? null : step.selector });
+    const rawElementId = typeof step.elementId === "string" && step.elementId.trim() ? step.elementId.trim() : null;
+    const rawSelector = typeof step.selector === "string" && step.selector.trim() ? step.selector.trim() : null;
+    const hasMatch = hasNonEmptyMatch(step.match);
 
-    // Single collapsed eval for setValue on DOM targets: handles <select>, checkbox/radio, OR focuses & clears text input!
-    if (action === "setValue" && hasDomRef) {
-      const textLit = JSON.stringify(String(text));
-      const prepRes = await evalAgentInputInFrame(tabId, frameMeta, `(() => {
-        ${QUERY_DEEP_HELPER_JS}
-        const el = ${lookupExpr};
-        if (!el) return { handled: false, cleared: false };
-        const tag = (el.tagName || '').toLowerCase();
-        if (tag === 'select') {
-          const wanted = ${textLit}.trim();
-          const wantedLower = wanted.toLowerCase();
-          const opts = Array.from(el.options || []);
-          let match =
-            opts.find((o) => o.value === wanted) ||
-            opts.find((o) => (o.value || '').toLowerCase() === wantedLower) ||
-            opts.find((o) => (o.text || '').trim().toLowerCase() === wantedLower) ||
-            opts.find((o) => (o.text || '').trim().toLowerCase().includes(wantedLower));
-          if (!match) {
-            const sample = opts.slice(0, 12).map((o) => (o.text || o.value || '').trim()).join(', ');
-            return { handled: true, ok: false, error: 'No matching <option> for "' + wanted + '". Available: ' + sample };
+    // Fast 1-eval setValue for DOM targets (elementId / selector / match):
+    // Performs focus + clear + virtual paste (execCommand/native setter + input/change) in 1 CDP RT,
+    // falling back to CDP click + Input.insertText only when the element is non-standard / not focusable!
+    if (action === "setValue" && (rawElementId || rawSelector || hasMatch)) {
+      let matchedTarget = null;
+      let resolvedId = rawElementId;
+      let targetFrameMeta = null;
+
+      if (!rawElementId && !rawSelector && hasMatch) {
+        matchedTarget = await resolveTarget();
+        resolvedId = matchedTarget?.elementId || null;
+        targetFrameMeta = matchedTarget?.frameMeta || null;
+      }
+
+      let fastRes = null;
+      if (resolvedId && session.elementBackendNodes?.has(resolvedId)) {
+        fastRes = await runFastSetValueViaBackendNode(tabId, session, resolvedId, text);
+      }
+      if (!fastRes) {
+        fastRes = await runFastSetValueInFrames(tabId, session, {
+          elementId: resolvedId,
+          selector: rawSelector,
+          frameMeta: targetFrameMeta
+        }, text);
+      }
+
+      if (!fastRes) {
+        if (matchedTarget) {
+          // Match resolved a target, fall through to CDP click + insertText below.
+        } else {
+          const desc = resolvedId || rawSelector || formatMatchDesc(step.match);
+          throw { code: "ELEMENT_NOT_FOUND", message: `Element ${desc} not found in tab ${tabId}.` };
+        }
+      } else {
+        const fx = Number.isFinite(fastRes.x) ? fastRes.x : session.cursor.x;
+        const fy = Number.isFinite(fastRes.y) ? fastRes.y : session.cursor.y;
+        session.cursor = { x: fx, y: fy };
+        emitCursor(tabId, fx, fy, "type", "Typing");
+
+        if (fastRes.handled) {
+          if (!fastRes.ok) throw new Error(fastRes.error || "Failed to set value.");
+          return {
+            mechanism: fastRes.frameMeta?.isOOPIF === true
+              ? `${fastRes.mechanism || "cdp-virtual-paste"} (iframe)`
+              : (fastRes.mechanism || "cdp-virtual-paste"),
+            message: fastRes.message || null,
+            resolvedElementId: resolvedId
+          };
+        }
+
+        // Fallback path for non-standard/complex contentEditable controls: CDP click + Input.insertText
+        const fbFrame = fastRes.frameMeta || targetFrameMeta || null;
+        const pt = await moveCursorSmoothly(tabId, fx, fy, "Typing");
+        await dispatchMouseClick(tabId, pt.x, pt.y, "left", 1);
+        if (text.length > 0) {
+          let inserted = false;
+          if (fbFrame?.sessionId) {
+            try {
+              await sendCDP(tabId, "Input.insertText", { text }, fbFrame.sessionId);
+              inserted = true;
+            } catch (_) {}
           }
-          el.focus();
-          const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
-          if (setter) setter.call(el, match.value);
-          else el.value = match.value;
-          match.selected = true;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          return { handled: true, ok: true, mechanism: 'cdp-select', message: 'Selected "' + (match.text || match.value).trim() + '"' };
-        }
-        if (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {
-          const lower = ${textLit}.trim().toLowerCase();
-          if (['true', 'false', 'checked', 'unchecked', 'on', 'off', '1', '0'].includes(lower)) {
-            const desired = ['true', 'checked', 'on', '1'].includes(lower);
-            if (Boolean(el.checked) !== desired) {
-              el.click();
-            }
-            return { handled: true, ok: true, mechanism: 'cdp-toggle', message: 'checked=' + Boolean(el.checked) };
+          if (!inserted) {
+            await sendCDP(tabId, "Input.insertText", { text });
           }
         }
-        el.focus();
-        if ('value' in el && el.type !== 'file') {
-          const proto = el.tagName === 'TEXTAREA'
-            ? HTMLTextAreaElement.prototype
-            : HTMLInputElement.prototype;
-          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-          if (setter) setter.call(el, '');
-          else el.value = '';
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-        } else if (el.isContentEditable) {
-          el.textContent = '';
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        return { handled: false, cleared: true };
-      })()`);
-      const sv = prepRes?.result?.value;
-      if (sv?.handled) {
-        if (!sv.ok) throw new Error(sv.error || "Failed to select option.");
+        const lookupExpr = findElementExprJs({ elementId: resolvedId, selector: resolvedId ? null : rawSelector });
+        await evalAgentInputInFrame(tabId, fbFrame, `(() => {
+          ${QUERY_DEEP_HELPER_JS}
+          const el = ${lookupExpr};
+          if (el) el.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`).catch(() => {});
         return {
-          mechanism: sv.mechanism || "cdp-select",
-          message: sv.message || null,
+          mechanism: fbFrame?.isOOPIF === true ? "cdp-input (iframe)" : "cdp-input",
+          message: null,
           resolvedElementId: resolvedId
         };
       }
     }
+
+    const target = await resolveTarget();
+    const frameMeta = target?.frameMeta || null;
+    const resolvedId = target?.elementId || rawElementId;
+    const hasDomRef = Boolean(resolvedId || rawSelector);
+    const lookupExpr = findElementExprJs({ elementId: resolvedId, selector: resolvedId ? null : rawSelector });
 
     if (target) {
       const pt = await moveCursorSmoothly(tabId, target.x, target.y, "Typing");
@@ -823,8 +1130,51 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
       return input || null;
     })()`;
 
-    // Tier 1: Direct <input type="file"> across top frame and child OOPIFs/iframes (zero Finder!)
+    // Tier 0: Direct backendNodeId fast path (from CDP AX observation)
     const session = getOrCreateTabSession(tabId);
+    const backendUploadInfo = resolvedUploadId ? session.elementBackendNodes?.get(resolvedUploadId) : null;
+    if (Number.isInteger(backendUploadInfo?.backendNodeId) && backendUploadInfo.backendNodeId > 0) {
+      const mappedFrame = session.elementFrameMap.get(resolvedUploadId) || null;
+      const cdpSessionId = backendUploadInfo.sessionId ?? mappedFrame?.sessionId ?? null;
+      if (typeof ensureDomainEnabled === "function") {
+        await ensureDomainEnabled(tabId, "DOM", cdpSessionId).catch(() => {});
+      }
+      const resolved = await sendCDP(tabId, "DOM.resolveNode", { backendNodeId: backendUploadInfo.backendNodeId }, cdpSessionId).catch(() => null);
+      const objectId = resolved?.object?.objectId || null;
+      if (objectId) {
+        try {
+          const check = await sendCDP(tabId, "Runtime.callFunctionOn", {
+            objectId,
+            functionDeclaration: "function() { return this && this.tagName === 'INPUT' && this.type === 'file'; }",
+            returnByValue: true
+          }, cdpSessionId).catch(() => null);
+          if (check?.result?.value === true) {
+            await sendCDP(tabId, "DOM.setFileInputFiles", {
+              backendNodeId: backendUploadInfo.backendNodeId,
+              files
+            }, cdpSessionId);
+            await sendCDP(tabId, "Runtime.callFunctionOn", {
+              objectId,
+              functionDeclaration: `function() {
+                this.dispatchEvent(new Event('input', { bubbles: true }));
+                this.dispatchEvent(new Event('change', { bubbles: true }));
+              }`,
+              returnByValue: true
+            }, cdpSessionId).catch(() => {});
+            await waitForAnimationFrames(tabId, 40);
+            return {
+              mechanism: mappedFrame?.isOOPIF ? "cdp-file-input (iframe)" : "cdp-file-input",
+              message: `Uploaded ${files.length} file(s): ${files.map((f) => f.split("/").pop()).join(", ")}`,
+              resolvedElementId: resolvedUploadId
+            };
+          }
+        } finally {
+          sendCDP(tabId, "Runtime.releaseObject", { objectId }, cdpSessionId).catch(() => {});
+        }
+      }
+    }
+
+    // Tier 1: Direct <input type="file"> across top frame and child OOPIFs/iframes (zero Finder!)
     const candidateFrames = [];
     const mappedFrame = resolvedUploadId ? session.elementFrameMap.get(resolvedUploadId) : null;
     if (mappedFrame) candidateFrames.push(mappedFrame);
@@ -842,6 +1192,9 @@ async function executeActionStepInTab(tabId, step, cancelToken, batchClicks, res
       const directObjectId = directEval?.result?.objectId;
       if (directObjectId) {
         try {
+          if (typeof ensureDomainEnabled === "function") {
+            await ensureDomainEnabled(tabId, "DOM", cdpSessionId).catch(() => {});
+          }
           const desc = await sendCDP(tabId, "DOM.describeNode", { objectId: directObjectId }, cdpSessionId);
           const backendNodeId = desc?.node?.backendNodeId;
           if (backendNodeId != null) {

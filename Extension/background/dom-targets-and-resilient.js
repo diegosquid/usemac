@@ -19,6 +19,11 @@ function emitCursor(tabId, x, y, phase, label = null) {
 
 async function moveCursorSmoothly(tabId, targetX, targetY, label = null) {
   const session = getOrCreateTabSession(tabId);
+  // Ensure an in-flight indicator render completes before pointer pass-through marks the pill inert.
+  const ind = session.tabIndicator;
+  if (ind?.shown && (ind.renderInFlight || ind.renderQueued) && ind.renderChain) {
+    await ind.renderChain.catch(() => {});
+  }
   // Clamp to the page's measured size only: the fallback size must not cut off clicks on a wider page.
   const maxW = session.liveViewport?.width ?? Infinity;
   const maxH = session.liveViewport?.height ?? Infinity;
@@ -83,13 +88,24 @@ async function resolveInSpecificFrame(tabId, frameMeta, { elementId = null, sele
     ${QUERY_DEEP_HELPER_JS}
     const el = ${lookupExpr};
     if (!el) return null;
-    ${scrollTargetIntoView ? "el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });" : ""}
+    let scrolled = false;
+    if (${scrollTargetIntoView ? "true" : "false"}) {
+      const r0 = el.getBoundingClientRect();
+      const vw = typeof window !== 'undefined' ? Number(window.innerWidth) : 0;
+      const vh = typeof window !== 'undefined' ? Number(window.innerHeight) : 0;
+      const inView = vw > 0 && vh > 0 && r0.top >= 0 && r0.left >= 0 && r0.bottom <= vh && r0.right <= vw;
+      if (!inView) {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        scrolled = true;
+      }
+    }
     const rect = el.getBoundingClientRect();
     const label = (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || el.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
     return {
       x: rect.left + rect.width / 2,
       y: rect.top + rect.height / 2,
-      label
+      label,
+      scrolled
     };
   })()`).catch(() => null);
   const point = res?.result?.value;
@@ -101,7 +117,83 @@ async function resolveInSpecificFrame(tabId, frameMeta, { elementId = null, sele
     y: point.y + offsetY,
     label: point.label || null,
     elementId: elementId || null,
-    frameMeta: frameMeta || null
+    frameMeta: frameMeta || null,
+    scrolled: Boolean(point.scrolled)
+  };
+}
+
+function quadBounds(quads) {
+  if (!Array.isArray(quads)) return null;
+  for (const q of quads) {
+    if (!Array.isArray(q) || q.length < 8) continue;
+    const minX = Math.min(q[0], q[2], q[4], q[6]);
+    const maxX = Math.max(q[0], q[2], q[4], q[6]);
+    const minY = Math.min(q[1], q[3], q[5], q[7]);
+    const maxY = Math.max(q[1], q[3], q[5], q[7]);
+    if (maxX - minX >= 1 && maxY - minY >= 1) {
+      return {
+        x: (minX + maxX) / 2,
+        y: (minY + maxY) / 2,
+        left: minX,
+        top: minY,
+        right: maxX,
+        bottom: maxY,
+        width: maxX - minX,
+        height: maxY - minY
+      };
+    }
+  }
+  return null;
+}
+
+// Fast native C++ CDP target resolution via backendNodeId (populated by CDP AX observation).
+// Avoids JS parsing/eval when the element is already onscreen; falls back cleanly to findByUsemacId if absent/stale.
+async function resolveElementCenterViaBackendNode(tabId, session, elementId, scrollTargetIntoView = true) {
+  const backendInfo = session?.elementBackendNodes?.get(elementId);
+  const backendNodeId = backendInfo?.backendNodeId;
+  if (!Number.isInteger(backendNodeId) || backendNodeId <= 0) return null;
+
+  const mappedFrame = session.elementFrameMap.get(elementId) || null;
+  const cdpSessionId = backendInfo.sessionId ?? mappedFrame?.sessionId ?? null;
+  if (typeof ensureDomainEnabled === "function") {
+    await ensureDomainEnabled(tabId, "DOM", cdpSessionId).catch(() => {});
+  }
+
+  let quadsRes = await sendCDP(tabId, "DOM.getContentQuads", { backendNodeId }, cdpSessionId).catch(() => null);
+  let box = quadBounds(quadsRes?.quads);
+  const vp = effectiveViewport(session);
+  let scrolled = false;
+  const isOffscreen = !box || box.bottom <= 0 || box.top >= vp.height || box.right <= 0 || box.left >= vp.width;
+  if (isOffscreen && scrollTargetIntoView) {
+    const scrollOk = await sendCDP(tabId, "DOM.scrollIntoViewIfNeeded", { backendNodeId }, cdpSessionId)
+      .then(() => true)
+      .catch(() => false);
+    if (scrollOk) {
+      scrolled = true;
+      quadsRes = await sendCDP(tabId, "DOM.getContentQuads", { backendNodeId }, cdpSessionId).catch(() => null);
+      box = quadBounds(quadsRes?.quads);
+    }
+  }
+  if (!box) return null;
+
+  let offsetX = 0;
+  let offsetY = 0;
+  if (cdpSessionId && mappedFrame && mappedFrame.frameId != null) {
+    const fRect = await computeFrameViewportRect(tabId, mappedFrame, scrollTargetIntoView);
+    if (!fRect || !fRect.visible) return null;
+    offsetX = fRect.x;
+    offsetY = fRect.y;
+  }
+
+  return {
+    x: box.x + offsetX,
+    y: box.y + offsetY,
+    label: backendInfo.label || null,
+    elementId,
+    backendNodeId,
+    cdpSessionId,
+    frameMeta: mappedFrame || null,
+    scrolled
   };
 }
 
@@ -146,8 +238,15 @@ async function resolveMatchInSpecificFrame(tabId, session, frameMeta, match, rem
       if (matchCount === skip) {
         const id = assignUsemacNodeId(el, reg);
         if (el.getAttribute('data-usemac-id') !== id) el.setAttribute('data-usemac-id', id);
-        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-        const rect = el.getBoundingClientRect();
+        let scrolled = false;
+        const vw = typeof window !== 'undefined' ? Number(window.innerWidth) : 0;
+        const vh = typeof window !== 'undefined' ? Number(window.innerHeight) : 0;
+        const inView = vw > 0 && vh > 0 && r.top >= 0 && r.left >= 0 && r.bottom <= vh && r.right <= vw;
+        if (!inView) {
+          el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+          scrolled = true;
+        }
+        const rect = scrolled ? el.getBoundingClientRect() : r;
         const label = (el.getAttribute('aria-label') || el.innerText || el.getAttribute('placeholder') || el.tagName || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
         return {
           found: true,
@@ -155,7 +254,8 @@ async function resolveMatchInSpecificFrame(tabId, session, frameMeta, match, rem
           id,
           x: rect.left + rect.width / 2,
           y: rect.top + rect.height / 2,
-          label
+          label,
+          scrolled
         };
       }
       matchCount += 1;
@@ -180,7 +280,8 @@ async function resolveMatchInSpecificFrame(tabId, session, frameMeta, match, rem
         y: v.y + offsetY,
         label: v.label || null,
         elementId: v.id || null,
-        frameMeta: frameMeta || null
+        frameMeta: frameMeta || null,
+        scrolled: Boolean(v.scrolled)
       }
     };
   }
@@ -243,6 +344,9 @@ async function resolveSelectorCenter(tabId, cssSelector) {
 
 async function resolveElementCenter(tabId, elementId) {
   const session = getOrCreateTabSession(tabId);
+  const backendHit = await resolveElementCenterViaBackendNode(tabId, session, elementId, true);
+  if (backendHit) return backendHit;
+
   const mappedFrame = session.elementFrameMap.get(elementId);
   if (mappedFrame) {
     const mappedHit = await resolveInSpecificFrame(tabId, mappedFrame, { elementId }, true);
@@ -338,12 +442,10 @@ function clickHitAtPoint(root, x, y) {
   return hit;
 }
 
-async function refreshClickTargetPoint(tabId, target, lookupExpr) {
-  const { frameMeta } = target;
-  const result = await evalInFrame(tabId, frameMeta, `(() => {
-    ${QUERY_DEEP_HELPER_JS}
+function buildRefreshAndProbeBodyJs(elExpr, probeKey) {
+  return `
     const hitAtPoint = ${clickHitAtPoint.toString()};
-    const el = ${lookupExpr};
+    const el = ${elExpr};
     if (!el) return { missing: true };
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return { missing: true };
@@ -360,27 +462,84 @@ async function refreshClickTargetPoint(tabId, target, lookupExpr) {
       if (hitsTarget(hit)) points.push(candidate);
       else obstructedBy ??= hit?.localName || null;
     }
-    return { points, isLink, fullyObstructed: points.length === 0, obstructedBy };
-  })()`);
+    if (points.length === 0) {
+      return { points, isLink, fullyObstructed: true, obstructedBy, installed: false };
+    }
+    const installed = ${probeKey ? `(${installClickProbe.toString()})(${probeKey}, el, true, ${clickProbeLifetimeMs})` : "false"};
+    return { points, isLink, fullyObstructed: false, obstructedBy, installed };
+  `;
+}
+
+// Single merged eval: rechecks live hit-test points AND installs the click probe in one CDP round-trip.
+// Supports both backendNodeId (via DOM.resolveNode + Runtime.callFunctionOn) and standard DOM lookupExpr.
+async function refreshAndInstallClickProbe(tabId, target, lookupExpr, probeKey = null) {
+  const { frameMeta } = target;
+  let result = null;
+  if (Number.isInteger(target.backendNodeId) && target.backendNodeId > 0) {
+    const cdpSessionId = target.cdpSessionId ?? frameMeta?.sessionId ?? null;
+    if (typeof ensureDomainEnabled === "function") {
+      await ensureDomainEnabled(tabId, "DOM", cdpSessionId).catch(() => {});
+    }
+    const resolved = await sendCDP(tabId, "DOM.resolveNode", { backendNodeId: target.backendNodeId }, cdpSessionId).catch(() => null);
+    const objectId = resolved?.object?.objectId || null;
+    if (objectId) {
+      try {
+        result = await sendCDP(tabId, "Runtime.callFunctionOn", {
+          objectId,
+          functionDeclaration: `function() { ${buildRefreshAndProbeBodyJs("this", probeKey)} }`,
+          returnByValue: true
+        }, cdpSessionId);
+      } finally {
+        sendCDP(tabId, "Runtime.releaseObject", { objectId }, cdpSessionId).catch(() => {});
+      }
+    }
+  }
+  if (!result) {
+    result = await evalInFrame(tabId, frameMeta, `(() => {
+      ${QUERY_DEEP_HELPER_JS}
+      ${buildRefreshAndProbeBodyJs(lookupExpr, probeKey)}
+    })()`);
+  }
   const checked = result?.result?.value;
   if (!checked || checked.missing || result?.exceptionDetails || !Array.isArray(checked.points)) {
     throw { code: "ELEMENT_NOT_FOUND", message: "The click target could not be rechecked. Observe again before retrying." };
   }
-  if (checked?.fullyObstructed) {
-    return { ...target, fullyObstructed: true, obstructedBy: checked.obstructedBy };
+  if (checked.fullyObstructed) {
+    return { ...target, fullyObstructed: true, obstructedBy: checked.obstructedBy, installed: false };
   }
+  const disposeInstalledProbe = () => {
+    if (probeKey && checked.installed) {
+      return evalInFrame(tabId, frameMeta, `globalThis[${probeKey}]?.(0) ?? null`).catch(() => {});
+    }
+    return Promise.resolve();
+  };
   const frame = frameMeta?.frameId != null ? await computeFrameViewportRect(tabId, frameMeta, false, checked.points) : null;
   if (frame && !frame.visible) {
+    await disposeInstalledProbe();
     throw { code: "ELEMENT_NOT_FOUND", message: "The click target's frame is no longer visible. Observe again before retrying." };
   }
   const point = checked.points.find((_, i) => !frame?.pointObstructions?.[i]);
-  if (!point) return { ...target, frameObstructedBy: frame.pointObstructions[0] };
-  return { ...target, x: point.x + (frame?.x || 0), y: point.y + (frame?.y || 0), isLink: checked.isLink };
+  if (!point) {
+    await disposeInstalledProbe();
+    return { ...target, frameObstructedBy: frame.pointObstructions[0], installed: false };
+  }
+  return {
+    ...target,
+    x: point.x + (frame?.x || 0),
+    y: point.y + (frame?.y || 0),
+    isLink: checked.isLink,
+    installed: Boolean(checked.installed)
+  };
+}
+
+async function refreshClickTargetPoint(tabId, target, lookupExpr) {
+  return refreshAndInstallClickProbe(tabId, target, lookupExpr, null);
 }
 
 const clickProbeLifetimeMs = 2000;
 
 // Runs in the clicked frame. Read and dispose together; the timeout also covers a lost CDP connection.
+// Passing waitMs > 0 merges the post-click double-rAF settle and probe read into one awaitPromise eval.
 function installClickProbe(key, el, watchTarget, lifetimeMs) {
   if (typeof window.addEventListener !== "function") return false;
   const events = ["pointerdown", "mousedown", "click", "auxclick", "dblclick"];
@@ -428,7 +587,7 @@ function installClickProbe(key, el, watchTarget, lifetimeMs) {
     delete globalThis[key];
   };
   const timer = setTimeout(dispose, lifetimeMs);
-  globalThis[key] = () => {
+  const finishProbe = () => {
     try {
       const active = document.activeElement;
       const focusedClickedLink = Boolean(
@@ -444,6 +603,23 @@ function installClickProbe(key, el, watchTarget, lifetimeMs) {
     } finally {
       dispose();
     }
+  };
+  globalThis[key] = (waitMs = 0) => {
+    if (!(waitMs > 0) || typeof requestAnimationFrame !== "function" || document.visibilityState === "hidden") {
+      return finishProbe();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      let rafTimer = null;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        if (rafTimer) clearTimeout(rafTimer);
+        resolve(finishProbe());
+      };
+      rafTimer = setTimeout(done, Math.max(10, Number(waitMs) || 40));
+      requestAnimationFrame(() => requestAnimationFrame(done));
+    });
   };
   for (const type of events) window.addEventListener(type, onEvent, true);
   observer?.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
@@ -786,19 +962,7 @@ async function runWaitForStep(tabId, step, cancelToken = null) {
 
 async function executeAssertStep(tabId, step) {
   const session = getOrCreateTabSession(tabId);
-  const tabInfo = await refreshTabMeta(tabId);
-  const actualUrl = tabInfo?.url || session.url || "";
-  const actualTitle = tabInfo?.title || session.title || "";
-  const failures = [];
-  let resolvedElementId = null;
-
-  if (typeof step.expectUrl === "string" && step.expectUrl.trim() !== "") {
-    const wanted = step.expectUrl.trim();
-    if (!actualUrl.toLowerCase().includes(wanted.toLowerCase())) {
-      failures.push(`Expected URL to contain "${wanted}", got "${actualUrl}"`);
-    }
-  }
-
+  const needsUrlCheck = typeof step.expectUrl === "string" && step.expectUrl.trim() !== "";
   const needsDomCheck =
     (typeof step.expectTitle === "string" && step.expectTitle.trim() !== "") ||
     (typeof step.expectText === "string" && step.expectText.trim() !== "") ||
@@ -806,6 +970,18 @@ async function executeAssertStep(tabId, step) {
     hasNonEmptyMatch(step.match) ||
     (typeof step.selector === "string" && step.selector.trim() !== "") ||
     (typeof step.elementId === "string" && step.elementId.trim() !== "");
+  const tabInfo = (needsUrlCheck || !needsDomCheck || !session.title) ? await refreshTabMeta(tabId) : null;
+  const actualUrl = tabInfo?.url || session.url || "";
+  const actualTitle = tabInfo?.title || session.title || "";
+  const failures = [];
+  let resolvedElementId = null;
+
+  if (needsUrlCheck) {
+    const wanted = step.expectUrl.trim();
+    if (!actualUrl.toLowerCase().includes(wanted.toLowerCase())) {
+      failures.push(`Expected URL to contain "${wanted}", got "${actualUrl}"`);
+    }
+  }
 
   if (needsDomCheck) {
     const checkSpec = {
@@ -1090,7 +1266,189 @@ async function executeScrollUntilStep(tabId, step, cancelToken = null) {
   };
 }
 
-async function executeFillFormStep(tabId, step, cancelToken = null) {
+function fillFormControlBodyJs(elExpr, fieldExpr) {
+  return `
+    const _el = ${elExpr};
+    const _f = ${fieldExpr};
+    if (!_el) return { found: false };
+    const r0 = _el.getBoundingClientRect();
+    const vw = typeof window !== 'undefined' ? Number(window.innerWidth) : 0;
+    const vh = typeof window !== 'undefined' ? Number(window.innerHeight) : 0;
+    if (!(vw > 0 && vh > 0 && r0.top >= 0 && r0.left >= 0 && r0.bottom <= vh && r0.right <= vw)) {
+      _el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+    }
+    const tag = (_el.tagName || '').toLowerCase();
+    const ariaRole = (_el.getAttribute?.('role') || '').toLowerCase();
+    const isCombobox = ariaRole === 'combobox' || _el.getAttribute?.('aria-haspopup') === 'listbox';
+
+    if (isCombobox && tag !== 'select') {
+      _el.focus();
+      _el.click();
+      const wantedVal = _f.value != null ? String(_f.value) : '';
+      if (wantedVal) {
+        const filterInput = tag === 'input' ? _el : _el.querySelector?.('input');
+        if (filterInput) {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+          if (setter) setter.call(filterInput, wantedVal);
+          else filterInput.value = wantedVal;
+          filterInput.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      return { found: true, kind: 'combobox', wanted: wantedVal };
+    }
+
+    if (tag === 'select') {
+      const wanted = String(_f.value ?? '').trim();
+      const wantedLower = wanted.toLowerCase();
+      const opts = Array.from(_el.options || []);
+      const opt =
+        opts.find((o) => o.value === wanted) ||
+        opts.find((o) => (o.value || '').toLowerCase() === wantedLower) ||
+        opts.find((o) => (o.text || '').trim().toLowerCase() === wantedLower) ||
+        opts.find((o) => (o.text || '').trim().toLowerCase().includes(wantedLower));
+      if (!opt) {
+        const sample = opts.slice(0, 10).map((o) => (o.text || o.value || '').trim()).join(', ');
+        return { found: true, ok: false, error: 'No matching <option> for "' + wanted + '" (available: ' + sample + ')' };
+      }
+      _el.focus();
+      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+      if (setter) setter.call(_el, opt.value);
+      else _el.value = opt.value;
+      opt.selected = true;
+      _el.dispatchEvent(new Event('input', { bubbles: true }));
+      _el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { found: true, ok: true, kind: 'select', detail: (opt.text || opt.value).trim() };
+    }
+
+    const isCheckable =
+      (tag === 'input' && (_el.type === 'checkbox' || _el.type === 'radio')) ||
+      ariaRole === 'checkbox' || ariaRole === 'switch' || ariaRole === 'radio';
+    if (isCheckable) {
+      let desired;
+      if (typeof _f.checked === 'boolean') {
+        desired = _f.checked;
+      } else {
+        const lower = String(_f.value ?? 'true').trim().toLowerCase();
+        desired = ['true', 'checked', 'on', '1', 'yes'].includes(lower);
+      }
+      const current = tag === 'input' ? Boolean(_el.checked) : _el.getAttribute('aria-checked') === 'true';
+      if (current !== desired) _el.click();
+      const finalState = tag === 'input' ? Boolean(_el.checked) : _el.getAttribute('aria-checked') === 'true';
+      return { found: true, ok: true, kind: 'check', detail: 'checked=' + finalState };
+    }
+
+    const valStr = String(_f.value ?? '');
+    _el.focus();
+    if (tag === 'textarea' || tag === 'input') {
+      const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(_el, valStr);
+      else _el.value = valStr;
+      _el.dispatchEvent(new Event('input', { bubbles: true }));
+      _el.dispatchEvent(new Event('change', { bubbles: true }));
+      _el.dispatchEvent(new Event('blur', { bubbles: false }));
+      return { found: true, ok: true, kind: tag, detail: valStr.length + ' chars' };
+    }
+    if (_el.isContentEditable) {
+      _el.textContent = valStr;
+      _el.dispatchEvent(new Event('input', { bubbles: true }));
+      _el.dispatchEvent(new Event('change', { bubbles: true }));
+      return { found: true, ok: true, kind: 'contenteditable', detail: valStr.length + ' chars' };
+    }
+    return { found: true, ok: false, error: 'Unsupported form control: ' + tag };
+  `;
+}
+
+async function fillSingleFieldViaBackendNode(tabId, session, field) {
+  const elId = typeof field?.elementId === "string" ? field.elementId.trim() : "";
+  if (!elId) return null;
+  const backendInfo = session?.elementBackendNodes?.get(elId);
+  if (!Number.isInteger(backendInfo?.backendNodeId) || backendInfo.backendNodeId <= 0) return null;
+  const mappedFrame = session.elementFrameMap.get(elId) || null;
+  const cdpSessionId = backendInfo.sessionId ?? mappedFrame?.sessionId ?? null;
+  if (typeof ensureDomainEnabled === "function") {
+    await ensureDomainEnabled(tabId, "DOM", cdpSessionId).catch(() => {});
+  }
+  const resolved = await sendCDP(tabId, "DOM.resolveNode", { backendNodeId: backendInfo.backendNodeId }, cdpSessionId).catch(() => null);
+  const objectId = resolved?.object?.objectId || null;
+  if (!objectId) return null;
+  const input = beginTabIndicatorAgentInput(tabId, "keyboard");
+  try {
+    const res = await sendCDP(tabId, "Runtime.callFunctionOn", {
+      objectId,
+      arguments: [{ value: field }],
+      functionDeclaration: `function(fieldArg) { ${fillFormControlBodyJs("this", "fieldArg")} }`,
+      returnByValue: true
+    }, cdpSessionId).catch(() => null);
+    const v = res?.result?.value;
+    return v?.found ? { ...v, frameMeta: mappedFrame } : null;
+  } finally {
+    endTabIndicatorAgentInput(tabId, "keyboard", input);
+    sendCDP(tabId, "Runtime.releaseObject", { objectId }, cdpSessionId).catch(() => {});
+  }
+}
+
+async function selectFillFormComboboxOption(tabId, frameMeta, wanted) {
+  const wantedLit = JSON.stringify(wanted || "");
+  const comboRes = await evalAgentInputInFrame(tabId, frameMeta, `(() => {
+    ${QUERY_DEEP_HELPER_JS}
+    const wantedNorm = normalizeMatchText(${wantedLit});
+    function findOption() {
+      const roots = collectRoots(document);
+      const opts = queryAllInRoots(roots, '[role="option"], [role="listbox"] li');
+      let partial = null;
+      for (let i = 0; i < opts.length; i++) {
+        const o = opts[i];
+        const st = window.getComputedStyle(o);
+        if (!st || st.display === 'none' || st.visibility === 'hidden') continue;
+        const r = o.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        const txt = normalizeMatchText(o.innerText || o.textContent || o.getAttribute('aria-label') || '');
+        if (!wantedNorm || txt === wantedNorm) return o;
+        if (!partial && txt.includes(wantedNorm)) partial = o;
+      }
+      return partial;
+    }
+    const immediate = findOption();
+    if (immediate) {
+      immediate.click();
+      return Promise.resolve({ ok: true, detail: (immediate.innerText || immediate.textContent || '').trim() });
+    }
+    return new Promise((resolve) => {
+      let done = false;
+      let mo = null;
+      const finish = (res) => {
+        if (done) return;
+        done = true;
+        if (mo) try { mo.disconnect(); } catch (_) {}
+        clearTimeout(timer);
+        resolve(res);
+      };
+      if (typeof MutationObserver === 'function' && document.documentElement) {
+        mo = new MutationObserver(() => {
+          const hit = findOption();
+          if (hit) {
+            hit.click();
+            finish({ ok: true, detail: (hit.innerText || hit.textContent || '').trim() });
+          }
+        });
+        mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+      }
+      const timer = setTimeout(() => {
+        const hit = findOption();
+        if (hit) {
+          hit.click();
+          finish({ ok: true, detail: (hit.innerText || hit.textContent || '').trim() });
+        } else {
+          finish({ ok: false, error: 'No [role="option"] matched "' + ${wantedLit} + '"' });
+        }
+      }, 350);
+    });
+  })()`, { returnByValue: true, awaitPromise: true }).catch(() => null);
+  return comboRes?.result?.value || null;
+}
+
+async function executeFillFormStep(tabId, step, cancelToken = null, stepOpts = null) {
   const fields = Array.isArray(step.fields) ? step.fields : [];
   if (fields.length === 0) {
     throw { code: "INVALID_REQUEST", message: "fillForm requires a non-empty 'fields' array." };
@@ -1101,256 +1459,300 @@ async function executeFillFormStep(tabId, step, cancelToken = null) {
   const candidateFrames = [null, ...childFrames];
   const filledSummaries = [];
   const fieldErrors = [];
+  const describeField = (field, idx) =>
+    field.label || field.selector || field.elementId || (hasNonEmptyMatch(field.match) ? formatMatchDesc(field.match) : `field[${idx}]`);
 
-  for (let fi = 0; fi < fields.length; fi++) {
-    await waitIfTabUserPaused(tabId, cancelToken);
-    const field = fields[fi];
-    if (!field || typeof field !== "object") continue;
-    const fieldDesc = field.label || field.selector || field.elementId || (hasNonEmptyMatch(field.match) ? formatMatchDesc(field.match) : `field[${fi}]`);
-    const fieldLit = JSON.stringify(field);
+  // When the visible tab indicator is shown, human pointer/key input must be able to pause between individual fields.
+  // Otherwise (background / hidden / non-indicator tabs), batch consecutive same-frame fields into 1 Runtime.evaluate!
+  const allowBatching = !session.tabIndicator?.shown;
 
-    let outcome = null;
-    for (const fMeta of candidateFrames) {
-      const res = await evalAgentInputInFrame(tabId, fMeta, `(() => {
-        ${QUERY_DEEP_HELPER_JS}
-        const f = ${fieldLit};
-        const roots = collectRoots(document);
-        const labelMap = new Map();
-        const labelNodes = queryAllInRoots(roots, 'label[for]');
-        for (let i = 0; i < labelNodes.length; i++) {
-          const forId = labelNodes[i].getAttribute('for');
-          if (forId && !labelMap.has(forId)) {
-            const t = (labelNodes[i].innerText || labelNodes[i].textContent || '').replace(/\\s+/g, ' ').trim();
-            if (t) labelMap.set(forId, t);
-          }
-        }
+  if (allowBatching) {
+    let preferredFrame = null;
+    let fi = 0;
+    while (fi < fields.length) {
+      await waitIfTabUserPaused(tabId, cancelToken);
+      const curField = fields[fi];
+      if (!curField || typeof curField !== "object") {
+        fi += 1;
+        continue;
+      }
 
-        function isInteractable(el) {
-          if (!el || !el.isConnected) return false;
-          const st = window.getComputedStyle(el);
-          if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
-          const r = el.getBoundingClientRect();
-          return r.width >= 2 && r.height >= 2;
-        }
+      // Build ordered frames to try starting from preferredFrame (or elementFrameMap hint for the lead field).
+      const leadMapped = typeof curField.elementId === "string" && curField.elementId.trim()
+        ? session.elementFrameMap.get(curField.elementId.trim()) || null
+        : null;
+      const orderedFrames = [];
+      const pushFrame = (f) => {
+        if (!orderedFrames.includes(f)) orderedFrames.push(f);
+      };
+      if (leadMapped) pushFrame(leadMapped);
+      pushFrame(preferredFrame);
+      for (const f of candidateFrames) pushFrame(f);
 
-        function findControl() {
-          if (f.elementId && String(f.elementId).trim()) {
-            const el = findByUsemacId(String(f.elementId).trim(), document);
-            if (el) return el;
-          }
-          if (f.selector && String(f.selector).trim()) {
-            const el = queryOneDeep(document, String(f.selector).trim());
-            if (el) return el;
+      // Collect contiguous valid object fields from fi onward for this batch slice.
+      const slice = [];
+      for (let k = fi; k < fields.length; k++) {
+        if (!fields[k] || typeof fields[k] !== "object") break;
+        slice.push({ origIndex: k, field: fields[k] });
+      }
+      const sliceLit = JSON.stringify(slice);
+
+      let batchHandled = false;
+      for (const fMeta of orderedFrames) {
+        const res = await evalAgentInputInFrame(tabId, fMeta, `(() => {
+          ${QUERY_DEEP_HELPER_JS}
+          const batch = ${sliceLit};
+          const roots = collectRoots(document);
+          const labelMap = new Map();
+          const labelNodes = queryAllInRoots(roots, 'label[for]');
+          for (let i = 0; i < labelNodes.length; i++) {
+            const forId = labelNodes[i].getAttribute('for');
+            if (forId && !labelMap.has(forId)) {
+              const t = (labelNodes[i].innerText || labelNodes[i].textContent || '').replace(/\\s+/g, ' ').trim();
+              if (t) labelMap.set(forId, t);
+            }
           }
           const controlSel = 'input, textarea, select, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="searchbox"], [role="checkbox"], [role="switch"], [role="radio"], [aria-haspopup="listbox"]';
-          const controls = queryAllInRoots(roots, controlSel);
-          if (f.match && typeof f.match === 'object') {
-            const idx = Math.max(0, Number(f.match.index) || 0);
-            let seen = 0;
-            for (let i = 0; i < controls.length; i++) {
-              if (!isInteractable(controls[i])) continue;
-              if (!matchesElementSpec(controls[i], f.match, labelMap)) continue;
-              if (seen === idx) return controls[i];
-              seen++;
-            }
+          let controls = null;
+          function getControls() {
+            if (!controls) controls = queryAllInRoots(roots, controlSel);
+            return controls;
           }
-          if (f.label && String(f.label).trim()) {
-            const targetNorm = normalizeMatchText(f.label);
-            let best = null;
-            let bestScore = 0;
-            for (let i = 0; i < controls.length; i++) {
-              const c = controls[i];
-              if (!isInteractable(c)) continue;
-              const info = extractElementTitleValue(c, labelMap);
-              const cands = [
-                info.title,
-                c.getAttribute?.('aria-label') || '',
-                c.getAttribute?.('placeholder') || '',
-                c.getAttribute?.('name') || '',
-                c.id ? (labelMap.get(c.id) || '') : ''
-              ];
-              for (const cand of cands) {
-                const n = normalizeMatchText(cand);
-                if (!n) continue;
-                if (n === targetNorm) return c;
-                if (n.includes(targetNorm) && bestScore < 2) { best = c; bestScore = 2; }
-                else if (targetNorm.includes(n) && n.length >= 3 && bestScore < 1) { best = c; bestScore = 1; }
+          function isInteractable(el) {
+            if (!el || !el.isConnected) return false;
+            const st = window.getComputedStyle(el);
+            if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+            const r = el.getBoundingClientRect();
+            return r.width >= 2 && r.height >= 2;
+          }
+          function findControl(f) {
+            if (f.elementId && String(f.elementId).trim()) {
+              const el = findByUsemacId(String(f.elementId).trim(), document);
+              if (el) return el;
+            }
+            if (f.selector && String(f.selector).trim()) {
+              const el = queryOneDeep(document, String(f.selector).trim());
+              if (el) return el;
+            }
+            const list = getControls();
+            if (f.match && typeof f.match === 'object') {
+              const idx = Math.max(0, Number(f.match.index) || 0);
+              let seen = 0;
+              for (let i = 0; i < list.length; i++) {
+                if (!isInteractable(list[i])) continue;
+                if (!matchesElementSpec(list[i], f.match, labelMap)) continue;
+                if (seen === idx) return list[i];
+                seen++;
               }
             }
-            if (best) return best;
+            if (f.label && String(f.label).trim()) {
+              const targetNorm = normalizeMatchText(f.label);
+              let best = null;
+              let bestScore = 0;
+              for (let i = 0; i < list.length; i++) {
+                const c = list[i];
+                if (!isInteractable(c)) continue;
+                const info = extractElementTitleValue(c, labelMap);
+                const cands = [
+                  info.title,
+                  c.getAttribute?.('aria-label') || '',
+                  c.getAttribute?.('placeholder') || '',
+                  c.getAttribute?.('name') || '',
+                  c.id ? (labelMap.get(c.id) || '') : ''
+                ];
+                for (const cand of cands) {
+                  const n = normalizeMatchText(cand);
+                  if (!n) continue;
+                  if (n === targetNorm) return c;
+                  if (n.includes(targetNorm) && bestScore < 2) { best = c; bestScore = 2; }
+                  else if (targetNorm.includes(n) && n.length >= 3 && bestScore < 1) { best = c; bestScore = 1; }
+                }
+              }
+              if (best) return best;
+            }
+            return null;
           }
-          return null;
-        }
-
-        const el = findControl();
-        if (!el) return { found: false };
-
-        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-        const tag = (el.tagName || '').toLowerCase();
-        const ariaRole = (el.getAttribute?.('role') || '').toLowerCase();
-        const isCombobox = ariaRole === 'combobox' || el.getAttribute?.('aria-haspopup') === 'listbox';
-
-        if (isCombobox && tag !== 'select') {
-          el.focus();
-          el.click();
-          const wantedVal = f.value != null ? String(f.value) : '';
-          if (wantedVal) {
-            const filterInput = tag === 'input' ? el : el.querySelector?.('input');
-            if (filterInput) {
-              const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-              if (setter) setter.call(filterInput, wantedVal);
-              else filterInput.value = wantedVal;
-              filterInput.dispatchEvent(new Event('input', { bubbles: true }));
+          function applyOne(el, f) {
+            ${fillFormControlBodyJs("el", "f")}
+          }
+          const results = [];
+          for (let i = 0; i < batch.length; i++) {
+            const item = batch[i];
+            const el = findControl(item.field);
+            if (!el) {
+              return { results, stoppedAt: i, stopReason: 'not_found' };
+            }
+            const out = applyOne(el, item.field);
+            results.push({ origIndex: item.origIndex, ...out });
+            if (out.kind === 'combobox') {
+              return { results, stoppedAt: i + 1, stopReason: 'combobox' };
             }
           }
-          return { found: true, kind: 'combobox', wanted: wantedVal };
-        }
+          return { results, stoppedAt: batch.length, stopReason: 'done' };
+        })()`).catch(() => null);
 
-        if (tag === 'select') {
-          const wanted = String(f.value ?? '').trim();
-          const wantedLower = wanted.toLowerCase();
-          const opts = Array.from(el.options || []);
-          const opt =
-            opts.find((o) => o.value === wanted) ||
-            opts.find((o) => (o.value || '').toLowerCase() === wantedLower) ||
-            opts.find((o) => (o.text || '').trim().toLowerCase() === wantedLower) ||
-            opts.find((o) => (o.text || '').trim().toLowerCase().includes(wantedLower));
-          if (!opt) {
-            const sample = opts.slice(0, 10).map((o) => (o.text || o.value || '').trim()).join(', ');
-            return { found: true, ok: false, error: 'No matching <option> for "' + wanted + '" (available: ' + sample + ')' };
-          }
-          el.focus();
-          const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
-          if (setter) setter.call(el, opt.value);
-          else el.value = opt.value;
-          opt.selected = true;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          return { found: true, ok: true, kind: 'select', detail: (opt.text || opt.value).trim() };
-        }
-
-        const isCheckable =
-          (tag === 'input' && (el.type === 'checkbox' || el.type === 'radio')) ||
-          ariaRole === 'checkbox' || ariaRole === 'switch' || ariaRole === 'radio';
-        if (isCheckable) {
-          let desired;
-          if (typeof f.checked === 'boolean') {
-            desired = f.checked;
-          } else {
-            const lower = String(f.value ?? 'true').trim().toLowerCase();
-            desired = ['true', 'checked', 'on', '1', 'yes'].includes(lower);
-          }
-          const current = tag === 'input' ? Boolean(el.checked) : el.getAttribute('aria-checked') === 'true';
-          if (current !== desired) el.click();
-          const finalState = tag === 'input' ? Boolean(el.checked) : el.getAttribute('aria-checked') === 'true';
-          return { found: true, ok: true, kind: 'check', detail: 'checked=' + finalState };
-        }
-
-        const valStr = String(f.value ?? '');
-        el.focus();
-        if (tag === 'textarea' || tag === 'input') {
-          const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-          if (setter) setter.call(el, valStr);
-          else el.value = valStr;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          el.dispatchEvent(new Event('blur', { bubbles: false }));
-          return { found: true, ok: true, kind: tag, detail: valStr.length + ' chars' };
-        }
-        if (el.isContentEditable) {
-          el.textContent = valStr;
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          return { found: true, ok: true, kind: 'contenteditable', detail: valStr.length + ' chars' };
-        }
-        return { found: true, ok: false, error: 'Unsupported form control: ' + tag };
-      })()`).catch(() => null);
-
-      const v = res?.result?.value;
-      if (v?.found) {
-        outcome = { ...v, frameMeta: fMeta };
-        break;
-      }
-    }
-
-    if (!outcome) {
-      fieldErrors.push(`Field "${fieldDesc}" not found`);
-      continue;
-    }
-
-    if (outcome.kind === "combobox") {
-      await waitIfTabUserPaused(tabId, cancelToken);
-      // Wait via MutationObserver Promise (up to 350ms) for [role="option"] to appear, then click the matching option.
-      const wantedLit = JSON.stringify(outcome.wanted || "");
-      const comboRes = await evalAgentInputInFrame(tabId, outcome.frameMeta, `(() => {
-        ${QUERY_DEEP_HELPER_JS}
-        const wantedNorm = normalizeMatchText(${wantedLit});
-        function findOption() {
-          const roots = collectRoots(document);
-          const opts = queryAllInRoots(roots, '[role="option"], [role="listbox"] li');
-          let partial = null;
-          for (let i = 0; i < opts.length; i++) {
-            const o = opts[i];
-            const st = window.getComputedStyle(o);
-            if (!st || st.display === 'none' || st.visibility === 'hidden') continue;
-            const r = o.getBoundingClientRect();
-            if (r.width < 2 || r.height < 2) continue;
-            const txt = normalizeMatchText(o.innerText || o.textContent || o.getAttribute('aria-label') || '');
-            if (!wantedNorm || txt === wantedNorm) return o;
-            if (!partial && txt.includes(wantedNorm)) partial = o;
-          }
-          return partial;
-        }
-        const immediate = findOption();
-        if (immediate) {
-          immediate.click();
-          return Promise.resolve({ ok: true, detail: (immediate.innerText || immediate.textContent || '').trim() });
-        }
-        return new Promise((resolve) => {
-          let done = false;
-          let mo = null;
-          const finish = (res) => {
-            if (done) return;
-            done = true;
-            if (mo) try { mo.disconnect(); } catch (_) {}
-            clearTimeout(timer);
-            resolve(res);
-          };
-          if (typeof MutationObserver === 'function' && document.documentElement) {
-            mo = new MutationObserver(() => {
-              const hit = findOption();
-              if (hit) {
-                hit.click();
-                finish({ ok: true, detail: (hit.innerText || hit.textContent || '').trim() });
+        const batchVal = res?.result?.value;
+        if (batchVal && Array.isArray(batchVal.results) && batchVal.results.length > 0) {
+          preferredFrame = fMeta;
+          for (const itemRes of batchVal.results) {
+            const fDesc = describeField(fields[itemRes.origIndex], itemRes.origIndex);
+            if (itemRes.kind === "combobox") {
+              await waitIfTabUserPaused(tabId, cancelToken);
+              const cv = await selectFillFormComboboxOption(tabId, fMeta, itemRes.wanted);
+              if (cv?.ok) {
+                filledSummaries.push(`${fDesc}=${cv.detail}`);
+              } else {
+                fieldErrors.push(`${fDesc}: ${cv?.error || "combobox option not found"}`);
               }
-            });
-            mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
-          }
-          const timer = setTimeout(() => {
-            const hit = findOption();
-            if (hit) {
-              hit.click();
-              finish({ ok: true, detail: (hit.innerText || hit.textContent || '').trim() });
+            } else if (itemRes.ok === false) {
+              fieldErrors.push(`${fDesc}: ${itemRes.error || "failed"}`);
             } else {
-              finish({ ok: false, error: 'No [role="option"] matched "' + ${wantedLit} + '"' });
+              filledSummaries.push(fDesc);
             }
-          }, 350);
-        });
-      })()`, { returnByValue: true, awaitPromise: true }).catch(() => null);
-      const cv = comboRes?.result?.value;
-      if (cv?.ok) {
-        filledSummaries.push(`${fieldDesc}=${cv.detail}`);
-      } else {
-        fieldErrors.push(`${fieldDesc}: ${cv?.error || "combobox option not found"}`);
+          }
+          fi += batchVal.results.length;
+          batchHandled = true;
+          break;
+        }
       }
-      continue;
-    }
 
-    if (outcome.ok === false) {
-      fieldErrors.push(`${fieldDesc}: ${outcome.error || "failed"}`);
-    } else {
-      filledSummaries.push(`${fieldDesc}`);
+      if (!batchHandled) {
+        // Fallback for backendNodeId-only CDP AX refs on the lead field before reporting not found.
+        const backendOutcome = await fillSingleFieldViaBackendNode(tabId, session, curField);
+        const fDesc = describeField(curField, fi);
+        if (backendOutcome) {
+          if (backendOutcome.kind === "combobox") {
+            await waitIfTabUserPaused(tabId, cancelToken);
+            const cv = await selectFillFormComboboxOption(tabId, backendOutcome.frameMeta, backendOutcome.wanted);
+            if (cv?.ok) filledSummaries.push(`${fDesc}=${cv.detail}`);
+            else fieldErrors.push(`${fDesc}: ${cv?.error || "combobox option not found"}`);
+          } else if (backendOutcome.ok === false) {
+            fieldErrors.push(`${fDesc}: ${backendOutcome.error || "failed"}`);
+          } else {
+            filledSummaries.push(fDesc);
+          }
+        } else {
+          fieldErrors.push(`Field "${fDesc}" not found`);
+        }
+        fi += 1;
+      }
+    }
+  } else {
+    for (let fi = 0; fi < fields.length; fi++) {
+      await waitIfTabUserPaused(tabId, cancelToken);
+      const field = fields[fi];
+      if (!field || typeof field !== "object") continue;
+      const fieldDesc = describeField(field, fi);
+      const fieldLit = JSON.stringify(field);
+
+      let outcome = null;
+      for (const fMeta of candidateFrames) {
+        const res = await evalAgentInputInFrame(tabId, fMeta, `(() => {
+          ${QUERY_DEEP_HELPER_JS}
+          const f = ${fieldLit};
+          const roots = collectRoots(document);
+          const labelMap = new Map();
+          const labelNodes = queryAllInRoots(roots, 'label[for]');
+          for (let i = 0; i < labelNodes.length; i++) {
+            const forId = labelNodes[i].getAttribute('for');
+            if (forId && !labelMap.has(forId)) {
+              const t = (labelNodes[i].innerText || labelNodes[i].textContent || '').replace(/\\s+/g, ' ').trim();
+              if (t) labelMap.set(forId, t);
+            }
+          }
+
+          function isInteractable(el) {
+            if (!el || !el.isConnected) return false;
+            const st = window.getComputedStyle(el);
+            if (!st || st.display === 'none' || st.visibility === 'hidden') return false;
+            const r = el.getBoundingClientRect();
+            return r.width >= 2 && r.height >= 2;
+          }
+
+          function findControl() {
+            if (f.elementId && String(f.elementId).trim()) {
+              const el = findByUsemacId(String(f.elementId).trim(), document);
+              if (el) return el;
+            }
+            if (f.selector && String(f.selector).trim()) {
+              const el = queryOneDeep(document, String(f.selector).trim());
+              if (el) return el;
+            }
+            const controlSel = 'input, textarea, select, [contenteditable="true"], [role="combobox"], [role="textbox"], [role="searchbox"], [role="checkbox"], [role="switch"], [role="radio"], [aria-haspopup="listbox"]';
+            const controls = queryAllInRoots(roots, controlSel);
+            if (f.match && typeof f.match === 'object') {
+              const idx = Math.max(0, Number(f.match.index) || 0);
+              let seen = 0;
+              for (let i = 0; i < controls.length; i++) {
+                if (!isInteractable(controls[i])) continue;
+                if (!matchesElementSpec(controls[i], f.match, labelMap)) continue;
+                if (seen === idx) return controls[i];
+                seen++;
+              }
+            }
+            if (f.label && String(f.label).trim()) {
+              const targetNorm = normalizeMatchText(f.label);
+              let best = null;
+              let bestScore = 0;
+              for (let i = 0; i < controls.length; i++) {
+                const c = controls[i];
+                if (!isInteractable(c)) continue;
+                const info = extractElementTitleValue(c, labelMap);
+                const cands = [
+                  info.title,
+                  c.getAttribute?.('aria-label') || '',
+                  c.getAttribute?.('placeholder') || '',
+                  c.getAttribute?.('name') || '',
+                  c.id ? (labelMap.get(c.id) || '') : ''
+                ];
+                for (const cand of cands) {
+                  const n = normalizeMatchText(cand);
+                  if (!n) continue;
+                  if (n === targetNorm) return c;
+                  if (n.includes(targetNorm) && bestScore < 2) { best = c; bestScore = 2; }
+                  else if (targetNorm.includes(n) && n.length >= 3 && bestScore < 1) { best = c; bestScore = 1; }
+                }
+              }
+              if (best) return best;
+            }
+            return null;
+          }
+
+          ${fillFormControlBodyJs("findControl()", "f")}
+        })()`).catch(() => null);
+
+        const v = res?.result?.value;
+        if (v?.found) {
+          outcome = { ...v, frameMeta: fMeta };
+          break;
+        }
+      }
+
+      if (!outcome) {
+        outcome = await fillSingleFieldViaBackendNode(tabId, session, field);
+      }
+
+      if (!outcome) {
+        fieldErrors.push(`Field "${fieldDesc}" not found`);
+        continue;
+      }
+
+      if (outcome.kind === "combobox") {
+        await waitIfTabUserPaused(tabId, cancelToken);
+        const cv = await selectFillFormComboboxOption(tabId, outcome.frameMeta, outcome.wanted);
+        if (cv?.ok) {
+          filledSummaries.push(`${fieldDesc}=${cv.detail}`);
+        } else {
+          fieldErrors.push(`${fieldDesc}: ${cv?.error || "combobox option not found"}`);
+        }
+        continue;
+      }
+
+      if (outcome.ok === false) {
+        fieldErrors.push(`${fieldDesc}: ${outcome.error || "failed"}`);
+      } else {
+        filledSummaries.push(`${fieldDesc}`);
+      }
     }
   }
 
@@ -1362,8 +1764,8 @@ async function executeFillFormStep(tabId, step, cancelToken = null) {
       match: hasNonEmptyMatch(step.submitMatch) ? step.submitMatch : undefined,
       selector: typeof step.submitSelector === "string" && step.submitSelector.trim() !== "" ? step.submitSelector.trim() : undefined
     };
-    await executeActionStep(tabId, submitStep, cancelToken);
-  } else {
+    await executeActionStep(tabId, submitStep, cancelToken, null, stepOpts);
+  } else if (!stepOpts?.deferSettle) {
     await waitForAnimationFrames(tabId, 40);
   }
 
