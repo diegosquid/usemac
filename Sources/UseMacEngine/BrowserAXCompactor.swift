@@ -357,7 +357,7 @@ public final class BrowserAXCompactor: @unchecked Sendable {
         for el in elements {
             wireNodes.append(BrowserAXWireNode(
                 nodeId: el.id,
-                backendNodeId: nil,
+                backendNodeId: el.backendNodeId,
                 refId: el.id,
                 targetId: "main",
                 role: el.role,
@@ -598,6 +598,8 @@ public final class BrowserAXCompactor: @unchecked Sendable {
             nodes.append(wn)
             if let nid = w.nodeId, !nid.isEmpty, indexByWireId[nid] == nil {
                 indexByWireId[nid] = idx
+            } else if let rid = w.refId, !rid.isEmpty, indexByWireId[rid] == nil {
+                indexByWireId[rid] = idx
             }
         }
 

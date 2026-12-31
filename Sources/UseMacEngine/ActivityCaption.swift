@@ -94,6 +94,8 @@ public enum ActivityCaption {
             return couldnt("drag")
         case .saveFile:
             return "Couldn't save the file"
+        case .extract:
+            return "Couldn't extract page data\(stepSuffix)"
         }
     }
 

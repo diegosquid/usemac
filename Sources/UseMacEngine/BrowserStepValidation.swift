@@ -11,6 +11,13 @@ public enum BrowserStepValidation {
             if step.action == .saveFile {
                 return "saveFile at step index \(index) is only for native macOS Save panels (act). In Chrome, click the download control and inspect stepResults[].downloadPath or browser_extract mode=\"downloads\"."
             }
+            if step.action == .extract {
+                let mode = (step.mode ?? "text").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let allowed: Set<String> = ["text", "tables", "kpis", "network", "auto", "console"]
+                if !allowed.contains(mode) {
+                    return "extract at step index \(index) supports only mode: text, tables, kpis, network, auto, or console (got \"\(mode)\")."
+                }
+            }
             if step.action == .waitForHuman, !hasText(step.text) {
                 return "waitForHuman at step index \(index) requires text explaining what the person should do."
             }

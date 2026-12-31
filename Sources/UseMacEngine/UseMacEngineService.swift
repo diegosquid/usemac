@@ -1364,7 +1364,7 @@ public final class UseMacEngineService: UseMacServiceProtocol, @unchecked Sendab
 
     func isMutatingStepForPolicy(_ step: ActionStep) -> Bool {
         switch step.action {
-        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .waitForHuman, .assert, .scrollUntil:
+        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .waitForHuman, .assert, .scrollUntil, .extract:
             return false
         case .openURL, .navigate, .click, .doubleClick, .rightClick, .setValue, .type, .pressKey, .focus, .uploadFile, .axAction, .fillForm, .menuAction, .drag, .saveFile:
             return true

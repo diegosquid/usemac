@@ -540,16 +540,25 @@ extension ChromeExtensionBridge {
             actionResult = result
         }
 
+        var snapshotWithAX = payload.snapshot
         var compactedAX: BrowserCompactedAXResult?
         if let axNodes = payload.axNodes, !axNodes.isEmpty {
             let tabKey = "\(targetInstanceId):\(payload.tabId ?? -1)"
-            compactedAX = axCompactor.compact(
+            let compacted = axCompactor.compact(
                 tabKey: tabKey,
                 url: pageURL ?? "",
                 title: payload.title ?? payload.snapshot?.app.windowTitle ?? "",
                 nodes: axNodes,
                 mode: requestedAXDiffMode ?? .auto
             )
+            compactedAX = compacted
+            if !compacted.outline.isEmpty {
+                snapshotWithAX?.axOutline = compacted.outline
+                if var result = actionResult, result.observation != nil {
+                    result.observation?.axOutline = compacted.outline
+                    actionResult = result
+                }
+            }
         }
 
         if let b64 = payload.screenshotBase64 {
@@ -557,7 +566,7 @@ extension ChromeExtensionBridge {
             // so concurrent tabs' RPC responses are never head-of-line blocked by disk I/O.
             let finalExtract = filteredExtractResult
             let finalAction = actionResult
-            let initialSnapshot = payload.snapshot
+            let initialSnapshot = snapshotWithAX
             let finalCompactedAX = compactedAX
             ioQueue.async { [weak self] in
                 guard let self else { return }
@@ -646,7 +655,7 @@ extension ChromeExtensionBridge {
             tabs: payload.tabs,
             extractResult: filteredExtractResult,
             screenshot: nil,
-            snapshot: payload.snapshot,
+            snapshot: snapshotWithAX,
             actionResult: actionResult,
             error: payload.error,
             windowId: payload.windowId,

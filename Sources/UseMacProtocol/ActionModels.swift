@@ -34,6 +34,8 @@ public enum ActionStepType: String, Codable, Sendable {
     case drag
     /// Saves/exports a file in a native `NSSavePanel` to `files: [destPath]` (`overwrite` defaults to false).
     case saveFile
+    /// Extracts structured content (`text`, `tables`, `kpis`, `network`, `auto`, `console`) inline inside a browser `act` batch.
+    case extract
 }
 
 public struct FormFieldEntry: Codable, Equatable, Sendable {
@@ -156,6 +158,20 @@ public struct ActionStep: Codable, Equatable, Sendable {
     public var toY: Double?
     /// For `saveFile`: allow replacing an existing destination file (default false).
     public var overwrite: Bool?
+    /// For browser compound `extract` step: `text`, `tables`, `kpis`, `network`, `auto`, or `console`.
+    public var mode: String?
+    /// For browser compound `extract` step (`network`/`console`): URL/content substring filter.
+    public var urlFilter: String?
+    /// For browser compound `extract` step (`console`): minimum console level.
+    public var level: String?
+    /// For browser compound `extract` step: character budget cap.
+    public var maxChars: Int?
+    /// For browser compound `extract` step (`tables`): horizontal virtualized table scan.
+    public var scanHorizontal: Bool?
+    /// For browser compound `extract` step (`tables`): vertical virtualized table scan.
+    public var scanVertical: Bool?
+    /// Optional per-step override to defer post-step settle waits until a read/verify step or batch end.
+    public var deferSettle: Bool?
 
     public init(
         action: ActionStepType,
@@ -194,7 +210,14 @@ public struct ActionStep: Codable, Equatable, Sendable {
         toMatch: ElementMatch? = nil,
         toX: Double? = nil,
         toY: Double? = nil,
-        overwrite: Bool? = nil
+        overwrite: Bool? = nil,
+        mode: String? = nil,
+        urlFilter: String? = nil,
+        level: String? = nil,
+        maxChars: Int? = nil,
+        scanHorizontal: Bool? = nil,
+        scanVertical: Bool? = nil,
+        deferSettle: Bool? = nil
     ) {
         self.action = action
         self.app = app
@@ -233,6 +256,13 @@ public struct ActionStep: Codable, Equatable, Sendable {
         self.toX = toX
         self.toY = toY
         self.overwrite = overwrite
+        self.mode = mode
+        self.urlFilter = urlFilter
+        self.level = level
+        self.maxChars = maxChars
+        self.scanHorizontal = scanHorizontal
+        self.scanVertical = scanVertical
+        self.deferSettle = deferSettle
     }
 }
 
@@ -269,6 +299,8 @@ public struct ActionStepResult: Codable, Equatable, Sendable {
     public var resolvedElementId: String?
     /// True when an `optional` step did not match or was skipped without failing the batch.
     public var skipped: Bool?
+    /// Inline extraction payload returned by a browser compound `extract` step.
+    public var extractResult: BrowserExtractResult?
 
     public init(
         index: Int,
@@ -287,7 +319,8 @@ public struct ActionStepResult: Codable, Equatable, Sendable {
         warning: String? = nil,
         resolvedElementId: String? = nil,
         skipped: Bool? = nil,
-        resolvedSemanticTarget: ResolvedSemanticTarget? = nil
+        resolvedSemanticTarget: ResolvedSemanticTarget? = nil,
+        extractResult: BrowserExtractResult? = nil
     ) {
         self.index = index
         self.action = action
@@ -306,6 +339,7 @@ public struct ActionStepResult: Codable, Equatable, Sendable {
         self.resolvedElementId = resolvedElementId
         self.skipped = skipped
         self.resolvedSemanticTarget = resolvedSemanticTarget
+        self.extractResult = extractResult
     }
 }
 

@@ -704,25 +704,32 @@ public struct BrowserAXWireNode: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case nodeId, backendNodeId, backendDOMNodeId, refId, id, targetId, frameId
-        case role, name, title, value, description, url, href, domId, tagName, placeholder
+        case role, name, title, value, description, url, href, domId, tagName, tag, placeholder
         case ignored, disabled, enabled, focused, settable, checked, expanded, selected
-        case required, readonly, offscreen, bounds, frame, parentId, childIds, labelledByIds
+        case required, readonly, offscreen, states, bounds, frame, parentId, childIds, labelledByIds
         case depth, actions
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawId: String? = (try? c.decodeIfPresent(String.self, forKey: .id))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .id)).map(String.init)
         if let s = try? c.decodeIfPresent(String.self, forKey: .nodeId) {
             self.nodeId = s
         } else if let n = try? c.decodeIfPresent(Int.self, forKey: .nodeId) {
             self.nodeId = String(n)
         } else {
-            self.nodeId = nil
+            self.nodeId = rawId
         }
         self.backendNodeId = (try? c.decodeIfPresent(Int.self, forKey: .backendNodeId))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .backendDOMNodeId))
-        self.refId = (try? c.decodeIfPresent(String.self, forKey: .refId))
-            ?? (try? c.decodeIfPresent(String.self, forKey: .id))
+        if let explicitRef = try? c.decodeIfPresent(String.self, forKey: .refId) {
+            self.refId = explicitRef
+        } else if let rawId, !rawId.hasPrefix("ax:") {
+            self.refId = rawId
+        } else {
+            self.refId = nil
+        }
         self.targetId = try? c.decodeIfPresent(String.self, forKey: .targetId)
         self.frameId = try? c.decodeIfPresent(String.self, forKey: .frameId)
         self.role = (try? c.decode(String.self, forKey: .role)) ?? "generic"
@@ -733,30 +740,46 @@ public struct BrowserAXWireNode: Codable, Equatable, Sendable {
         self.url = (try? c.decodeIfPresent(String.self, forKey: .url))
             ?? (try? c.decodeIfPresent(String.self, forKey: .href))
         self.domId = try? c.decodeIfPresent(String.self, forKey: .domId)
-        self.tagName = try? c.decodeIfPresent(String.self, forKey: .tagName)
+        self.tagName = (try? c.decodeIfPresent(String.self, forKey: .tagName))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .tag))
         self.placeholder = try? c.decodeIfPresent(String.self, forKey: .placeholder)
         self.ignored = try? c.decodeIfPresent(Bool.self, forKey: .ignored)
+        let stateSet = Set(((try? c.decodeIfPresent([String].self, forKey: .states)) ?? []).map { $0.lowercased() })
         if let dis = try? c.decodeIfPresent(Bool.self, forKey: .disabled) {
             self.disabled = dis
         } else if let en = try? c.decodeIfPresent(Bool.self, forKey: .enabled) {
             self.disabled = !en
+        } else if stateSet.contains("disabled") {
+            self.disabled = true
         } else {
             self.disabled = nil
         }
-        self.focused = try? c.decodeIfPresent(Bool.self, forKey: .focused)
+        self.focused = (try? c.decodeIfPresent(Bool.self, forKey: .focused)) ?? (stateSet.contains("focused") ? true : nil)
         self.settable = try? c.decodeIfPresent(Bool.self, forKey: .settable)
         if let s = try? c.decodeIfPresent(String.self, forKey: .checked) {
             self.checked = s
         } else if let b = try? c.decodeIfPresent(Bool.self, forKey: .checked) {
             self.checked = b ? "true" : "false"
+        } else if stateSet.contains("mixed") {
+            self.checked = "mixed"
+        } else if stateSet.contains("checked") {
+            self.checked = "true"
         } else {
             self.checked = nil
         }
-        self.expanded = try? c.decodeIfPresent(Bool.self, forKey: .expanded)
-        self.selected = try? c.decodeIfPresent(Bool.self, forKey: .selected)
-        self.required = try? c.decodeIfPresent(Bool.self, forKey: .required)
-        self.readonly = try? c.decodeIfPresent(Bool.self, forKey: .readonly)
-        self.offscreen = try? c.decodeIfPresent(Bool.self, forKey: .offscreen)
+        if let exp = try? c.decodeIfPresent(Bool.self, forKey: .expanded) {
+            self.expanded = exp
+        } else if stateSet.contains("expanded") {
+            self.expanded = true
+        } else if stateSet.contains("collapsed") {
+            self.expanded = false
+        } else {
+            self.expanded = nil
+        }
+        self.selected = (try? c.decodeIfPresent(Bool.self, forKey: .selected)) ?? (stateSet.contains("selected") ? true : nil)
+        self.required = (try? c.decodeIfPresent(Bool.self, forKey: .required)) ?? (stateSet.contains("required") ? true : nil)
+        self.readonly = (try? c.decodeIfPresent(Bool.self, forKey: .readonly)) ?? (stateSet.contains("readonly") ? true : nil)
+        self.offscreen = (try? c.decodeIfPresent(Bool.self, forKey: .offscreen)) ?? (stateSet.contains("offscreen") ? true : nil)
         self.bounds = (try? c.decodeIfPresent(ScreenRect.self, forKey: .bounds))
             ?? (try? c.decodeIfPresent(ScreenRect.self, forKey: .frame))
         if let s = try? c.decodeIfPresent(String.self, forKey: .parentId) {

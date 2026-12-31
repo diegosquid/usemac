@@ -1176,9 +1176,11 @@ function processAXTreeForFrame({
       const outId = refId || `ax:${++syntheticAxCounter}`;
       const compactNode = {
         id: outId,
+        nodeId: outId,
         depth,
         role: axRole || "generic"
       };
+      if (refId) compactNode.refId = refId;
       if (bId != null) compactNode.backendNodeId = bId;
       if (targetKey && targetKey !== "top") compactNode.targetId = targetKey;
       if (parentOutId != null) compactNode.parentId = parentOutId;
@@ -1188,10 +1190,21 @@ function processAXTreeForFrame({
       const nodeUrl = props.url || domMeta?.href || null;
       if (nodeUrl && !String(nodeUrl).startsWith("data:")) compactNode.url = String(nodeUrl).slice(0, 240);
       if (domMeta?.domId) compactNode.domId = domMeta.domId;
-      if (domMeta?.tag) compactNode.tag = domMeta.tag;
+      if (domMeta?.tag) {
+        compactNode.tag = domMeta.tag;
+        compactNode.tagName = domMeta.tag;
+      }
       if (states.length > 0) compactNode.states = states;
       if (focused) compactNode.focused = true;
-      if (!enabled) compactNode.enabled = false;
+      if (!enabled) {
+        compactNode.enabled = false;
+        compactNode.disabled = true;
+      }
+      if (props.readonly) compactNode.readonly = true;
+      if (props.required) compactNode.required = true;
+      if (props.checked != null) compactNode.checked = String(props.checked);
+      if (props.expanded != null) compactNode.expanded = Boolean(props.expanded);
+      if (props.selected) compactNode.selected = true;
       if (offscreen) compactNode.offscreen = true;
       if (hasUsableBounds) compactNode.frame = bounds;
 
