@@ -2,6 +2,9 @@ import Foundation
 import UseMacProtocol
 
 extension MCPStdioServer {
+    private static let compactActMaxReadableTextChars = 1200
+    private static let compactActMaxTablesMarkdownChars = 2000
+
     // MARK: - Formatting
 
     func formatSuccessBlocks(
@@ -52,15 +55,27 @@ extension MCPStdioServer {
             || request.browserAct?.returnDiffOnly == true || request.browserOpen?.returnDiffOnly == true
             || request.skillRun?.returnDiffOnly == true
         let maxElements = request.act?.maxElements ?? request.browserAct?.maxElements ?? 250
+        let explicitFullText = request.act?.includeText == true || request.browserAct?.includeText == true
+        let explicitFullTables = request.act?.includeTables == true || request.browserAct?.includeTables == true
         if let skill {
             lines.append(formatSkillRun(skill, returnDiffOnly: diffOnly))
         } else if let action {
-            lines.append(formatBatchActionResult(action, maxElements: maxElements, returnDiffOnly: diffOnly))
+            lines.append(formatBatchActionResult(
+                action,
+                maxElements: maxElements,
+                returnDiffOnly: diffOnly,
+                includeFullText: explicitFullText,
+                includeFullTables: explicitFullTables
+            ))
         }
         let batch = skill?.actionResult ?? action
-        if let snapshot, batch?.observation != snapshot {
+        // Never duplicate snapshot blocks when `actionResult.observation` already embedded the snapshot.
+        if let snapshot, batch?.observation == nil {
             lines.append(snapshot.formattedCompactSummary(
-                maxElements: maxElements, returnDiffOnly: diffOnly || (snapshot.elements.isEmpty && snapshot.diff != nil)
+                maxElements: maxElements,
+                returnDiffOnly: diffOnly || (snapshot.elements.isEmpty && snapshot.diff != nil),
+                maxReadableTextChars: explicitFullText ? nil : Self.compactActMaxReadableTextChars,
+                maxTablesMarkdownChars: explicitFullTables ? nil : Self.compactActMaxTablesMarkdownChars
             ))
         }
         var blocks: [MCPContentBlock] = [.text(lines.joined(separator: "\n"))]
@@ -127,13 +142,44 @@ extension MCPStdioServer {
 
         case .act:
             guard let actionResult = response.actionResult else {
+                if let snapshot = response.snapshot {
+                    let diffOnly = (request.act?.returnDiffOnly ?? false) || request.act?.observationMode == .delta
+                        || (snapshot.elements.isEmpty && snapshot.diff != nil)
+                    let maxEls = request.act?.maxElements ?? 250
+                    return [.text(snapshot.formattedCompactSummary(
+                        maxElements: maxEls,
+                        returnDiffOnly: diffOnly,
+                        maxReadableTextChars: request.act?.includeText == true ? nil : Self.compactActMaxReadableTextChars,
+                        maxTablesMarkdownChars: request.act?.includeTables == true ? nil : Self.compactActMaxTablesMarkdownChars
+                    ))]
+                }
                 return [.text("Action result unavailable")]
             }
             let diffOnly = (request.act?.returnDiffOnly ?? false) || request.act?.observationMode == .delta
             let maxEls = request.act?.maxElements ?? 250
-            var text = formatBatchActionResult(actionResult, maxElements: maxEls, returnDiffOnly: diffOnly)
+            let fullText = request.act?.includeText == true
+            let fullTables = request.act?.includeTables == true
+            var text = formatBatchActionResult(
+                actionResult,
+                maxElements: maxEls,
+                returnDiffOnly: diffOnly,
+                includeFullText: fullText,
+                includeFullTables: fullTables
+            )
+            // Never embed duplicate snapshot blocks if actionResult.observation already rendered it.
+            if actionResult.observation == nil, let snapshot = response.snapshot {
+                let effectiveDiffOnly = diffOnly || (snapshot.elements.isEmpty && snapshot.diff != nil)
+                text += "\n\n" + snapshot.formattedCompactSummary(
+                    maxElements: maxEls,
+                    returnDiffOnly: effectiveDiffOnly,
+                    maxReadableTextChars: fullText ? nil : Self.compactActMaxReadableTextChars,
+                    maxTablesMarkdownChars: fullTables ? nil : Self.compactActMaxTablesMarkdownChars
+                )
+            }
             let shot = response.screenshot ?? actionResult.screenshot
-            if let shot, actionResult.observation?.screenshotPath != shot.path {
+            let alreadyPrintedShotPath = actionResult.observation?.screenshotPath
+                ?? (actionResult.observation == nil ? response.snapshot?.screenshotPath : nil)
+            if let shot, alreadyPrintedShotPath != shot.path {
                 text += "\n" + String(format: "Screenshot: %@ (%dx%d, %d bytes)", shot.path, shot.width, shot.height, shot.byteCount)
             }
             var blocks: [MCPContentBlock] = [.text(text)]
@@ -180,17 +226,39 @@ extension MCPStdioServer {
             let diffOnly = (openParams?.returnDiffOnly ?? false) || openParams?.observationMode == .delta
             if let actionResult = response.actionResult {
                 lines.append("")
-                lines.append(formatBatchActionResult(actionResult, maxElements: 250, returnDiffOnly: diffOnly))
+                lines.append(formatBatchActionResult(
+                    actionResult,
+                    maxElements: 250,
+                    returnDiffOnly: diffOnly,
+                    omitAppHeader: true
+                ))
+                // Never duplicate snapshot blocks if actionResult.observation is already present.
+                if actionResult.observation == nil, let snapshot = response.snapshot {
+                    lines.append("")
+                    let effectiveDiffOnly = diffOnly || (snapshot.elements.isEmpty && snapshot.diff != nil)
+                    lines.append(snapshot.formattedCompactSummary(
+                        maxElements: 250,
+                        returnDiffOnly: effectiveDiffOnly,
+                        omitAppHeader: true,
+                        maxReadableTextChars: Self.compactActMaxReadableTextChars,
+                        maxTablesMarkdownChars: Self.compactActMaxTablesMarkdownChars
+                    ))
+                }
             } else if let snapshot = response.snapshot {
                 lines.append("")
                 let effectiveDiffOnly = diffOnly || (snapshot.elements.isEmpty && snapshot.diff != nil)
-                lines.append(snapshot.formattedCompactSummary(maxElements: 250, returnDiffOnly: effectiveDiffOnly))
+                lines.append(snapshot.formattedCompactSummary(
+                    maxElements: 250,
+                    returnDiffOnly: effectiveDiffOnly,
+                    omitAppHeader: true
+                ))
             }
             return [.text(lines.joined(separator: "\n"))]
 
         case .browserObserve:
             var lines: [String] = []
-            if response.browserTabId != nil || response.browserUrl != nil || response.browserTitle != nil {
+            let hasHeader = response.browserTabId != nil || response.browserUrl != nil || response.browserTitle != nil
+            if hasHeader {
                 lines.append(formatBrowserTabHeader(
                     prefix: "Browser tab",
                     tabId: response.browserTabId,
@@ -202,7 +270,11 @@ extension MCPStdioServer {
             if let snapshot = response.snapshot {
                 let maxEls = request.browserObserve?.maxElements ?? 250
                 let diffOnly = snapshot.elements.isEmpty && snapshot.diff != nil
-                lines.append(snapshot.formattedCompactSummary(maxElements: maxEls, returnDiffOnly: diffOnly))
+                lines.append(snapshot.formattedCompactSummary(
+                    maxElements: maxEls,
+                    returnDiffOnly: diffOnly,
+                    omitAppHeader: hasHeader
+                ))
             } else {
                 lines.append("Browser observation unavailable")
             }
@@ -250,7 +322,8 @@ extension MCPStdioServer {
 
         case .browserAct:
             var lines: [String] = []
-            if response.browserTabId != nil || response.browserUrl != nil || response.browserTitle != nil {
+            let hasHeader = response.browserTabId != nil || response.browserUrl != nil || response.browserTitle != nil
+            if hasHeader {
                 lines.append(formatBrowserTabHeader(
                     prefix: "Browser tab",
                     tabId: response.browserTabId,
@@ -261,23 +334,58 @@ extension MCPStdioServer {
             }
             let diffOnly = (request.browserAct?.returnDiffOnly ?? false) || request.browserAct?.observationMode == .delta
             let maxEls = request.browserAct?.maxElements ?? 250
+            let fullText = request.browserAct?.includeText == true
+            let fullTables = request.browserAct?.includeTables == true
+            let renderedSnapshot: WindowSnapshot?
             if let actionResult = response.actionResult {
-                lines.append(formatBatchActionResult(actionResult, maxElements: maxEls, returnDiffOnly: diffOnly))
+                lines.append(formatBatchActionResult(
+                    actionResult,
+                    maxElements: maxEls,
+                    returnDiffOnly: diffOnly,
+                    omitAppHeader: hasHeader,
+                    includeFullText: fullText,
+                    includeFullTables: fullTables
+                ))
+                // Never duplicate snapshot blocks when actionResult.observation is already present.
+                if let obs = actionResult.observation {
+                    renderedSnapshot = obs
+                } else if let snapshot = response.snapshot {
+                    let effectiveDiffOnly = diffOnly || (snapshot.elements.isEmpty && snapshot.diff != nil)
+                    lines.append("")
+                    lines.append(snapshot.formattedCompactSummary(
+                        maxElements: maxEls,
+                        returnDiffOnly: effectiveDiffOnly,
+                        omitAppHeader: hasHeader,
+                        maxReadableTextChars: fullText ? nil : Self.compactActMaxReadableTextChars,
+                        maxTablesMarkdownChars: fullTables ? nil : Self.compactActMaxTablesMarkdownChars
+                    ))
+                    renderedSnapshot = snapshot
+                } else {
+                    renderedSnapshot = nil
+                }
             } else if let snapshot = response.snapshot {
                 let effectiveDiffOnly = diffOnly || (snapshot.elements.isEmpty && snapshot.diff != nil)
-                lines.append(snapshot.formattedCompactSummary(maxElements: maxEls, returnDiffOnly: effectiveDiffOnly))
+                lines.append(snapshot.formattedCompactSummary(
+                    maxElements: maxEls,
+                    returnDiffOnly: effectiveDiffOnly,
+                    omitAppHeader: hasHeader,
+                    maxReadableTextChars: fullText ? nil : Self.compactActMaxReadableTextChars,
+                    maxTablesMarkdownChars: fullTables ? nil : Self.compactActMaxTablesMarkdownChars
+                ))
+                renderedSnapshot = snapshot
             } else {
                 lines.append("Browser action result unavailable")
+                renderedSnapshot = nil
             }
             let shot = response.screenshot ?? response.actionResult?.screenshot
-            if let shot {
+            if let shot, renderedSnapshot?.screenshotPath != shot.path {
                 lines.append(String(format: "Screenshot: %@ (%dx%d, %d bytes)", shot.path, shot.width, shot.height, shot.byteCount))
             }
             var blocks: [MCPContentBlock] = [.text(lines.joined(separator: "\n"))]
             if returnImageContent,
                let imageBlock = inlineImageBlock(
                 screenshot: shot,
-                snapshotPath: response.actionResult?.observation?.screenshotPath ?? response.snapshot?.screenshotPath
+                snapshotPath: renderedSnapshot?.screenshotPath
                ) {
                 blocks.append(imageBlock)
             }
@@ -343,7 +451,17 @@ extension MCPStdioServer {
                 return [.text("Skill run result unavailable")]
             }
             let diffOnly = (request.skillRun?.returnDiffOnly ?? false) || request.skillRun?.observationMode == .delta
-            return [.text(formatSkillRun(sr, returnDiffOnly: diffOnly))]
+            var text = formatSkillRun(sr, returnDiffOnly: diffOnly)
+            if sr.actionResult?.observation == nil, let snapshot = response.snapshot {
+                let effectiveDiffOnly = diffOnly || (snapshot.elements.isEmpty && snapshot.diff != nil)
+                text += "\n\n" + snapshot.formattedCompactSummary(
+                    maxElements: 250,
+                    returnDiffOnly: effectiveDiffOnly,
+                    maxReadableTextChars: Self.compactActMaxReadableTextChars,
+                    maxTablesMarkdownChars: Self.compactActMaxTablesMarkdownChars
+                )
+            }
+            return [.text(text)]
 
         case .visionStatus:
             if let v = response.visionStatus {
@@ -679,7 +797,10 @@ extension MCPStdioServer {
     private func formatBatchActionResult(
         _ result: BatchActionResult,
         maxElements: Int,
-        returnDiffOnly: Bool
+        returnDiffOnly: Bool,
+        omitAppHeader: Bool = false,
+        includeFullText: Bool = false,
+        includeFullTables: Bool = false
     ) -> String {
         var lines: [String] = [
             String(
@@ -798,7 +919,17 @@ extension MCPStdioServer {
         if let observation = result.observation {
             lines.append("")
             let effectiveDiffOnly = returnDiffOnly || (observation.elements.isEmpty && observation.diff != nil)
-            lines.append(observation.formattedCompactSummary(maxElements: maxElements, returnDiffOnly: effectiveDiffOnly))
+            let hasDialogs = !(result.dialogs?.isEmpty ?? true)
+            let duplicateFeedback = result.agentFeedback != nil && result.agentFeedback == observation.agentFeedback
+            lines.append(observation.formattedCompactSummary(
+                maxElements: maxElements,
+                returnDiffOnly: effectiveDiffOnly,
+                omitAppHeader: omitAppHeader,
+                omitDialog: hasDialogs,
+                omitAgentFeedback: duplicateFeedback,
+                maxReadableTextChars: includeFullText ? nil : Self.compactActMaxReadableTextChars,
+                maxTablesMarkdownChars: includeFullTables ? nil : Self.compactActMaxTablesMarkdownChars
+            ))
         }
 
         return lines.joined(separator: "\n")

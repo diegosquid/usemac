@@ -41,6 +41,12 @@ extension AppState {
         clearChromeRecorder()
         refreshDebounceTask?.cancel()
         refreshDebounceTask = nil
+        stateRefreshGeneration &+= 1
+        stateRefreshInFlight = false
+        stateRefreshPending = false
+        stateRefreshPendingIncludeApps = false
+        browserFrameCoalescer.clearPending()
+        lastBackTabFrameUpdateAt.removeAll()
         isAgentBusy = false
         isBrowserStreamActive = false
         if !isHUDManuallyPinned && isHUDVisible {
@@ -51,44 +57,182 @@ extension AppState {
         return Task { await engine.shutdown() }
     }
 
-    /// Coalesces rapid engine state updates (e.g. RPC bursts) into at most one `@MainActor` refresh per 250 ms.
+    private struct RefreshedStateSnapshot: Sendable {
+        let status: DaemonStatus
+        let pairedApp: AppDescriptor?
+        let runningApps: [AppDescriptor]?
+        let auditEntries: [AuditEntry]
+        let pendingBrowserPairings: [String]
+        let isServerRunning: Bool
+        let refreshedAppsAt: TimeInterval?
+    }
+
+    private static func statusHasMeaningfulChange(_ lhs: DaemonStatus, _ rhs: DaemonStatus) -> Bool {
+        if lhs.version != rhs.version
+            || lhs.protocolVersion != rhs.protocolVersion
+            || lhs.capabilities != rhs.capabilities
+            || lhs.pid != rhs.pid
+            || lhs.socketPath != rhs.socketPath
+            || lhs.policy != rhs.policy
+            || lhs.killSwitchTripped != rhs.killSwitchTripped
+            || lhs.permissions != rhs.permissions
+            || lhs.pairedApp != rhs.pairedApp
+            || lhs.frontmostApp != rhs.frontmostApp
+            || lhs.browserProfiles != rhs.browserProfiles
+            || lhs.screenLocked != rhs.screenLocked
+            || lhs.chromeBridge != rhs.chromeBridge {
+            return true
+        }
+        return lhs.telemetry.totalRequests != rhs.telemetry.totalRequests
+            || lhs.telemetry.totalActions != rhs.telemetry.totalActions
+            || lhs.telemetry.lastObserveLatencyMs != rhs.telemetry.lastObserveLatencyMs
+            || lhs.telemetry.avgObserveLatencyMs != rhs.telemetry.avgObserveLatencyMs
+            || lhs.telemetry.hotCacheHits != rhs.telemetry.hotCacheHits
+            || lhs.telemetry.activeClients != rhs.telemetry.activeClients
+    }
+
+    /// Coalesces rapid engine state updates (e.g. RPC bursts) into at most one background refresh per 250 ms.
     public func scheduleRefreshState() {
         guard refreshDebounceTask == nil else { return }
         refreshDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: Self.refreshDebounceNanoseconds)
             guard !Task.isCancelled, let self else { return }
             self.refreshDebounceTask = nil
-            self.performRefreshState()
+            self.performRefreshState(includeRunningApps: false)
         }
     }
 
     public func refreshState() {
         refreshDebounceTask?.cancel()
         refreshDebounceTask = nil
-        performRefreshState()
+        // Immediately synchronize fast lock-only safety/permission flags on MainActor (no WindowServer IPC),
+        // then fetch the full status and window list off MainActor.
+        syncFastMainActorState()
+        performRefreshState(includeRunningApps: true)
     }
 
-    private func performRefreshState() {
+    private func syncFastMainActorState() {
         let previousPolicy = status.policy
-        let newStatus = engine.currentStatus()
+        let currentPolicy = engine.getGovernancePolicy()
+        let currentTripped = engine.isKillSwitchTripped()
+        let currentPerms = engine.currentPermissions(promptAccessibility: false)
+        let currentPaired = engine.getPairedApp()
+        let currentServerRunning = server?.isRunning ?? false
+
+        if currentPolicy != previousPolicy {
+            persistSafetyPolicy(currentPolicy, previous: previousPolicy)
+        }
+        if status.policy != currentPolicy
+            || status.killSwitchTripped != currentTripped
+            || status.permissions != currentPerms {
+            var updated = status
+            updated.policy = currentPolicy
+            updated.killSwitchTripped = currentTripped
+            updated.permissions = currentPerms
+            status = updated
+        }
+        if currentTripped || currentPolicy == .paused {
+            clearRestrictedWindowOverlay()
+        }
+        if pairedApp != currentPaired {
+            pairedApp = currentPaired
+        }
+        if isServerRunning != currentServerRunning {
+            isServerRunning = currentServerRunning
+        }
+    }
+
+    private func performRefreshState(includeRunningApps: Bool) {
+        if stateRefreshInFlight {
+            stateRefreshPending = true
+            if includeRunningApps {
+                stateRefreshPendingIncludeApps = true
+            }
+            return
+        }
+
+        stateRefreshInFlight = true
+        let generation = stateRefreshGeneration
+        let now = ProcessInfo.processInfo.systemUptime
+        let shouldFetchRunningApps = includeRunningApps
+            || runningApps.isEmpty
+            || (now - lastRunningAppsRefreshUptime) >= Self.runningAppsRefreshIntervalSeconds
+        let engine = self.engine
+        let server = self.server
+
+        Self.stateRefreshQueue.async { [weak self] in
+            let newStatus = engine.currentStatus()
+            let newPairedApp = engine.getPairedApp()
+            let newRunningApps = shouldFetchRunningApps ? engine.listRunningApps() : nil
+            let newAuditEntries = engine.recentAuditEntries(limit: 50)
+            let newPendingPairings = engine.pendingBrowserPairings()
+            let newServerRunning = server?.isRunning ?? false
+            let refreshedAppsAt = shouldFetchRunningApps ? ProcessInfo.processInfo.systemUptime : nil
+            let snapshot = RefreshedStateSnapshot(
+                status: newStatus,
+                pairedApp: newPairedApp,
+                runningApps: newRunningApps,
+                auditEntries: newAuditEntries,
+                pendingBrowserPairings: newPendingPairings,
+                isServerRunning: newServerRunning,
+                refreshedAppsAt: refreshedAppsAt
+            )
+            Task { @MainActor [weak self] in
+                self?.finishBackgroundRefresh(snapshot, generation: generation)
+            }
+        }
+    }
+
+    private func finishBackgroundRefresh(_ snapshot: RefreshedStateSnapshot, generation: UInt64) {
+        stateRefreshInFlight = false
+        guard generation == stateRefreshGeneration else { return }
+
+        let previousPolicy = status.policy
+        let newStatus = snapshot.status
         if newStatus.policy != previousPolicy {
             persistSafetyPolicy(newStatus.policy, previous: previousPolicy)
         }
-        status = newStatus
+        if Self.statusHasMeaningfulChange(status, newStatus) {
+            status = newStatus
+        }
         if newStatus.killSwitchTripped || newStatus.policy == .paused {
             clearRestrictedWindowOverlay()
         }
-        pairedApp = engine.getPairedApp()
-        runningApps = engine.listRunningApps()
-        auditEntries = engine.recentAuditEntries(limit: 50)
-        connectedBrowserProfiles = engine.chromeBridge.connectedProfiles()
-        pendingBrowserPairings = engine.pendingBrowserPairings()
-        isServerRunning = server?.isRunning ?? false
+        if pairedApp != snapshot.pairedApp {
+            pairedApp = snapshot.pairedApp
+        }
+        if let newRunningApps = snapshot.runningApps {
+            if let ts = snapshot.refreshedAppsAt {
+                lastRunningAppsRefreshUptime = ts
+            }
+            if runningApps != newRunningApps {
+                runningApps = newRunningApps
+            }
+        }
+        if auditEntries != snapshot.auditEntries {
+            auditEntries = snapshot.auditEntries
+        }
+        if connectedBrowserProfiles != newStatus.browserProfiles {
+            connectedBrowserProfiles = newStatus.browserProfiles
+        }
+        if pendingBrowserPairings != snapshot.pendingBrowserPairings {
+            pendingBrowserPairings = snapshot.pendingBrowserPairings
+        }
+        if isServerRunning != snapshot.isServerRunning {
+            isServerRunning = snapshot.isServerRunning
+        }
         if !hasEverConnectedAgent && (newStatus.telemetry.activeClients > 0 || newStatus.telemetry.totalRequests > 0) {
             hasEverConnectedAgent = true
             UserDefaults.standard.set(true, forKey: DefaultsKeys.onboardingAgentConnected)
         }
         refreshActiveAgentNames()
+
+        if stateRefreshPending {
+            let pendingApps = stateRefreshPendingIncludeApps
+            stateRefreshPending = false
+            stateRefreshPendingIncludeApps = false
+            performRefreshState(includeRunningApps: pendingApps)
+        }
     }
 
     func persistSafetyPolicy(_ policy: GovernancePolicy, previous: GovernancePolicy) {

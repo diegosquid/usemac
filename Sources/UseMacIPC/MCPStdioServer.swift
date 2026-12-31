@@ -32,6 +32,92 @@ public final class MCPStdioServer: Sendable {
     private let client: UnixSocketClient
     /// The tasks this connection started, so its requests carry their taskId (see MCPTaskScope).
     private let taskScope = MCPTaskScope()
+    private let stdoutLock = NSLock()
+    private let targetOrdering = TargetOrderingGate()
+
+    private static let stdinQueue = DispatchQueue(
+        label: "app.usemac.mcp.stdin",
+        qos: .userInitiated
+    )
+    private static let maxConcurrentStdioRequests = 8
+    private static let cachedToolsListResult: JSONValue = {
+        let tools = toolDefinitions.map { MCPTaskScope.withTaskIdArgument($0).jsonValue }
+        return ["tools": .array(tools)]
+    }()
+
+    /// Serializes concurrent MCP calls targeting the same tab/app/task while allowing independent calls
+    /// to execute concurrently over overflow socket connections without blocking each other.
+    private final class TargetOrderingGate: @unchecked Sendable {
+        // @unchecked: `lock` guards `tails`.
+        private let lock = NSLock()
+        private var tails: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+
+        func run<T: Sendable>(
+            key: String,
+            operation: @escaping @Sendable () async throws -> T
+        ) async throws -> T {
+            let token = UUID()
+            let signalBox = ContinuationBox()
+            let myCompletionTask = Task<Void, Never> {
+                await signalBox.wait()
+            }
+
+            let waitTask = lock.withLock { () -> Task<Void, Never>? in
+                let prev = tails[key]?.task
+                tails[key] = (token, myCompletionTask)
+                return prev
+            }
+
+            defer {
+                signalBox.signal()
+                lock.withLock {
+                    if tails[key]?.id == token {
+                        tails.removeValue(forKey: key)
+                    }
+                }
+            }
+
+            if let waitTask {
+                _ = await waitTask.value
+            }
+            return try await operation()
+        }
+
+        private final class ContinuationBox: @unchecked Sendable {
+            // @unchecked: `lock` guards `signaled` and `continuations`.
+            private let lock = NSLock()
+            private var signaled = false
+            private var continuations: [CheckedContinuation<Void, Never>] = []
+
+            func wait() async {
+                await withCheckedContinuation { continuation in
+                    lock.lock()
+                    if signaled {
+                        lock.unlock()
+                        continuation.resume()
+                    } else {
+                        continuations.append(continuation)
+                        lock.unlock()
+                    }
+                }
+            }
+
+            func signal() {
+                lock.lock()
+                if signaled {
+                    lock.unlock()
+                    return
+                }
+                signaled = true
+                let waiters = continuations
+                continuations.removeAll()
+                lock.unlock()
+                for waiter in waiters {
+                    waiter.resume()
+                }
+            }
+        }
+    }
 
     public init(
         socketPath: String = UseMacDefaults.defaultSocketPath,
@@ -57,16 +143,59 @@ public final class MCPStdioServer: Sendable {
         client.close()
     }
 
+    /// Exposed internally for tests verifying that the periodic reconnect check never blocks on the I/O lock
+    /// while connected or while an RPC is actively in flight.
+    internal func performReconnectCheckIfDisconnected() async -> Bool {
+        await client.ensureConnectedAsync(onlyIfDisconnected: true)
+    }
+
+    internal var isClientRequestInFlight: Bool {
+        client.isRequestInFlight
+    }
+
+    internal var hasOpenClientConnection: Bool {
+        client.hasOpenConnection
+    }
+
+    private static func makeStdinLineStream() -> AsyncStream<String> {
+        AsyncStream(bufferingPolicy: .unbounded) { continuation in
+            Self.stdinQueue.async {
+                while let line = Swift.readLine(strippingNewline: true) {
+                    continuation.yield(line)
+                }
+                continuation.finish()
+            }
+        }
+    }
+
+    private static func requiresStdioBarrier(_ line: String) -> Bool {
+        // Lifecycle and task-scope mutations serialize cleanly so MCPTaskScope stays race-free.
+        if line.contains("\"initialize\"")
+            || line.contains("\"notifications/initialized\"")
+            || line.contains("\"usemac_task_start\"")
+            || line.contains("\"usemac_task_complete\"")
+            || line.contains("\"task_start\"")
+            || line.contains("\"task_complete\"")
+            || line.contains("\"task\"")
+            || line.contains("\"taskStart\"")
+            || line.contains("\"completeTask\"")
+            || line.contains("\"taskComplete\"") {
+            return true
+        }
+        return false
+    }
+
     public func runStdioLoop() async {
         Darwin.signal(SIGPIPE, SIG_IGN)
         let keepAliveClient = self.client
-        _ = keepAliveClient.ensureConnected()
+        _ = await keepAliveClient.ensureConnectedAsync(onlyIfDisconnected: true)
 
         let reconnectTask = Task.detached(priority: .utility) {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 guard !Task.isCancelled else { break }
-                _ = keepAliveClient.ensureConnected()
+                // Only probe/reconnect when disconnected and idle; never block cooperative threads on client.lock.
+                _ = await keepAliveClient.ensureConnectedAsync(onlyIfDisconnected: true)
             }
         }
         defer {
@@ -74,27 +203,65 @@ public final class MCPStdioServer: Sendable {
             client.close()
         }
 
-        while let line = Swift.readLine(strippingNewline: true) {
-            if let responseLine = await processLine(line) {
-                if let data = (responseLine + "\n").data(using: .utf8) {
-                    if !writeAllToStdout(data) {
+        let lines = Self.makeStdinLineStream()
+        var inFlightTasks: [Task<Bool, Never>] = []
+
+        func drainInFlight() async -> Bool {
+            var stdoutOpen = true
+            for task in inFlightTasks {
+                let ok = await task.value
+                if !ok { stdoutOpen = false }
+            }
+            inFlightTasks.removeAll(keepingCapacity: true)
+            return stdoutOpen
+        }
+
+        for await line in lines {
+            if Self.requiresStdioBarrier(line) {
+                guard await drainInFlight() else { break }
+                if let responseLine = await processLine(line) {
+                    if let data = (responseLine + "\n").data(using: .utf8), !writeAllToStdout(data) {
                         break
                     }
                 }
+                continue
             }
+
+            if inFlightTasks.count >= Self.maxConcurrentStdioRequests {
+                let finished = inFlightTasks.removeFirst()
+                if !(await finished.value) {
+                    break
+                }
+            }
+
+            let task = Task<Bool, Never> { [weak self] in
+                guard let self else { return false }
+                if let responseLine = await self.processLine(line) {
+                    if let data = (responseLine + "\n").data(using: .utf8) {
+                        return self.writeAllToStdout(data)
+                    }
+                }
+                return true
+            }
+            inFlightTasks.append(task)
         }
+
+        _ = await drainInFlight()
+
         for taskId in taskScope.trackedTaskIds() {
             let cancellation = RPCRequest(
                 method: .taskComplete,
                 taskComplete: TaskCompleteParams(summary: "Agent connection closed", taskId: taskId),
                 taskId: taskId
             )
-            _ = try? client.send(cancellation, timeoutMs: 1_000)
+            _ = try? await client.sendAsync(cancellation, timeoutMs: 1_000)
         }
     }
 
     private func writeAllToStdout(_ data: Data) -> Bool {
-        data.withUnsafeBytes { rawBuffer in
+        stdoutLock.lock()
+        defer { stdoutLock.unlock() }
+        return data.withUnsafeBytes { rawBuffer in
             guard let basePtr = rawBuffer.baseAddress else { return true }
             var totalWritten = 0
             let totalBytes = rawBuffer.count
@@ -131,7 +298,7 @@ public final class MCPStdioServer: Sendable {
 
         let request: MCPRequest
         do {
-            request = try JSONDecoder().decode(MCPRequest.self, from: inputData)
+            request = try JSONCoderPool.shared.decode(MCPRequest.self, from: inputData)
         } catch {
             return encodeResponse(
                 MCPResponse.failure(
@@ -143,7 +310,7 @@ public final class MCPStdioServer: Sendable {
         }
 
         if request.method == "notifications/initialized" {
-            _ = client.ensureConnected()
+            _ = await client.ensureConnectedAsync(onlyIfDisconnected: false)
             return nil
         }
 
@@ -154,13 +321,13 @@ public final class MCPStdioServer: Sendable {
         let response: MCPResponse
         switch request.method {
         case "initialize":
-            _ = client.ensureConnected()
+            _ = await client.ensureConnectedAsync(onlyIfDisconnected: false)
             response = handleInitialize(request)
         case "ping":
-            _ = client.ensureConnected()
+            _ = await client.ensureConnectedAsync(onlyIfDisconnected: false)
             response = MCPResponse.success(id: request.id, result: .object([:]))
         case "tools/list":
-            _ = client.ensureConnected()
+            _ = await client.ensureConnectedAsync(onlyIfDisconnected: false)
             response = handleToolsList(request)
         case "tools/call":
             response = await handleToolsCall(request)
@@ -203,8 +370,7 @@ public final class MCPStdioServer: Sendable {
     }
 
     private func handleToolsList(_ request: MCPRequest) -> MCPResponse {
-        let tools = Self.toolDefinitions.map { MCPTaskScope.withTaskIdArgument($0).jsonValue }
-        return MCPResponse.success(id: request.id, result: ["tools": .array(tools)])
+        return MCPResponse.success(id: request.id, result: Self.cachedToolsListResult)
     }
 
     // MARK: - Argument Parsing
@@ -309,7 +475,16 @@ public final class MCPStdioServer: Sendable {
     }
 
     private func optionalElementFilter(_ arguments: [String: JSONValue], key: String = "filter") throws -> ElementFilter? {
-        try optionalObject(ElementFilter.self, arguments, key: key)
+        guard let value = arguments[key], !value.isNull else { return nil }
+        guard let obj = value.objectValue else {
+            throw ArgumentValidationError(message: "Invalid type for argument '\(key)': expected object")
+        }
+        return ElementFilter(
+            role: try optionalString(obj, key: "role"),
+            text: try optionalString(obj, key: "text"),
+            selector: try optionalString(obj, key: "selector"),
+            viewportOnly: try optionalBool(obj, key: "viewportOnly")
+        )
     }
 
     private func optionalObject<Value: Decodable>(_ type: Value.Type, _ arguments: [String: JSONValue], key: String) throws -> Value? {
@@ -318,8 +493,8 @@ public final class MCPStdioServer: Sendable {
             throw ArgumentValidationError(message: "Invalid type for argument '\(key)': expected object")
         }
         do {
-            let data = try JSONEncoder().encode(value)
-            return try JSONDecoder().decode(type, from: data)
+            let data = try JSONCoderPool.shared.encode(value)
+            return try JSONCoderPool.shared.decode(type, from: data)
         } catch {
             throw ArgumentValidationError(message: "Invalid '\(key)' argument\(Self.describeDecodingError(error))")
         }
@@ -327,15 +502,16 @@ public final class MCPStdioServer: Sendable {
 
     private func optionalScreenRect(_ arguments: [String: JSONValue], key: String = "region") throws -> ScreenRect? {
         guard let value = arguments[key], !value.isNull else { return nil }
-        guard value.objectValue != nil else {
+        guard let obj = value.objectValue else {
             throw ArgumentValidationError(message: "Invalid type for argument '\(key)': expected object {x,y,width,height}")
         }
-        do {
-            let data = try JSONEncoder().encode(value)
-            return try JSONDecoder().decode(ScreenRect.self, from: data)
-        } catch {
-            throw ArgumentValidationError(message: "Invalid '\(key)' argument: \(error.localizedDescription)")
+        guard let x = try optionalNumber(obj, key: "x"),
+              let y = try optionalNumber(obj, key: "y"),
+              let width = try optionalNumber(obj, key: "width"),
+              let height = try optionalNumber(obj, key: "height") else {
+            throw ArgumentValidationError(message: "Invalid '\(key)' argument: expected object {x,y,width,height}")
         }
+        return ScreenRect(x: x, y: y, width: width, height: height)
     }
 
     private func requiredArray(_ arguments: [String: JSONValue], key: String, toolName: String) throws -> JSONValue {
@@ -363,8 +539,8 @@ public final class MCPStdioServer: Sendable {
 
     private func decodeStepsValue(_ stepsValue: JSONValue) throws -> [ActionStep] {
         do {
-            let stepsData = try JSONEncoder().encode(stepsValue)
-            return try JSONDecoder().decode([ActionStep].self, from: stepsData)
+            let stepsData = try JSONCoderPool.shared.encode(stepsValue)
+            return try JSONCoderPool.shared.decode([ActionStep].self, from: stepsData)
         } catch {
             throw ArgumentValidationError(message: "Invalid 'steps' argument\(Self.describeDecodingError(error))")
         }
@@ -478,8 +654,8 @@ public final class MCPStdioServer: Sendable {
                     )
                 }
             } else if rawTask.objectValue != nil {
-                let data = try JSONEncoder().encode(rawTask)
-                var decoded = try JSONDecoder().decode(TaskStartParams.self, from: data)
+                let data = try JSONCoderPool.shared.encode(rawTask)
+                var decoded = try JSONCoderPool.shared.decode(TaskStartParams.self, from: data)
                 if decoded.agent == nil { decoded.agent = taskScope.clientName }
                 if decoded.profile == nil { decoded.profile = rpcRequest.namedProfile }
                 if decoded.tabId == nil { decoded.tabId = rpcRequest.namedTabId }
@@ -509,8 +685,8 @@ public final class MCPStdioServer: Sendable {
                     summary: summary.isEmpty ? nil : summary
                 )
             } else if rawComplete.objectValue != nil {
-                let data = try JSONEncoder().encode(rawComplete)
-                var decoded = try JSONDecoder().decode(TaskCompleteParams.self, from: data)
+                let data = try JSONCoderPool.shared.encode(rawComplete)
+                var decoded = try JSONCoderPool.shared.decode(TaskCompleteParams.self, from: data)
                 if decoded.profile == nil { decoded.profile = rpcRequest.namedProfile }
                 if decoded.tabId == nil { decoded.tabId = rpcRequest.namedTabId }
                 if decoded.app == nil { decoded.app = targetAppName(rpcRequest) }
@@ -1295,8 +1471,29 @@ public final class MCPStdioServer: Sendable {
     }
 
     private func dispatch(_ rpcRequest: RPCRequest, timeoutMs: Int) async throws -> RPCResponse {
+        if let key = UnixSocketServer.orderingKey(for: rpcRequest) {
+            return try await targetOrdering.run(key: key) {
+                try await self.dispatchUnordered(rpcRequest, timeoutMs: timeoutMs)
+            }
+        }
+        return try await dispatchUnordered(rpcRequest, timeoutMs: timeoutMs)
+    }
+
+    private func dispatchUnordered(_ rpcRequest: RPCRequest, timeoutMs: Int) async throws -> RPCResponse {
         do {
-            let (response, _) = try client.send(rpcRequest, timeoutMs: timeoutMs)
+            // If the persistent keep-alive client is currently occupied by another concurrent MCP call,
+            // open an overflow connection off the cooperative pool so independent calls run in parallel.
+            if client.isRequestInFlight {
+                let overflow = UnixSocketClient(
+                    socketPath: socketPath,
+                    timeoutMs: timeoutMs,
+                    keepAlive: false
+                )
+                defer { overflow.close() }
+                let (response, _) = try await overflow.sendAsync(rpcRequest, timeoutMs: timeoutMs)
+                return response
+            }
+            let (response, _) = try await client.sendAsync(rpcRequest, timeoutMs: timeoutMs)
             return response
         } catch let error as UnixSocketClientError {
             switch error {
@@ -1362,7 +1559,7 @@ public final class MCPStdioServer: Sendable {
     }
 
     private func encodeResponse(_ response: MCPResponse) -> String? {
-        guard let data = try? JSONEncoder().encode(response) else {
+        guard let data = try? JSONCoderPool.shared.encode(response) else {
             return nil
         }
         return String(data: data, encoding: .utf8)
