@@ -452,6 +452,22 @@ async function extractTablesWithVerticalScan(tabId, scopeSelector = null, maxCha
   };
 }
 
+async function runWithConcurrency(items, concurrency, worker) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const runWorker = async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) break;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, runWorker));
+  return results;
+}
+
 async function extractNetworkResponses(tabId, { urlFilter = null, maxChars = 16000 } = {}) {
   const session = getOrCreateTabSession(tabId);
   const docIdAtStart = session.documentId;
@@ -462,14 +478,15 @@ async function extractNetworkResponses(tabId, { urlFilter = null, maxChars = 160
     .slice()
     .reverse(); // newest first
 
-  const items = [];
-  let approxLen = 2; // "[]"
-  for (const entry of matching) {
-    if (session.documentId !== docIdAtStart) break;
-    if (!entry.bodyLoaded && entry.requestId) {
+  // Fetch uncached response bodies in parallel with bounded concurrency (cap 8).
+  const needFetch = matching.filter((entry) => !entry.bodyLoaded && entry.requestId);
+  if (needFetch.length > 0) {
+    await runWithConcurrency(needFetch, 8, async (entry) => {
+      if (session.documentId !== docIdAtStart) return;
       const wasFinished = entry.finished === true;
       try {
         const res = await sendCDP(tabId, "Network.getResponseBody", { requestId: entry.requestId });
+        if (session.documentId !== docIdAtStart) return;
         let rawBody = res?.body ?? null;
         if (rawBody != null && res?.base64Encoded) {
           try { rawBody = atob(rawBody); } catch (_) {}
@@ -487,10 +504,18 @@ async function extractNetworkResponses(tabId, { urlFilter = null, maxChars = 160
       } catch (_) {
         // A request can finish while getResponseBody is in flight. If it wasn't finished when
         // we asked, try again on the next extract rather than memoizing a premature failure.
-        entry.bodyLoaded = wasFinished;
+        if (session.documentId === docIdAtStart) {
+          entry.bodyLoaded = wasFinished;
+        }
       }
-    }
+    });
+  }
 
+  if (session.documentId !== docIdAtStart) return { jsonResult: "[]", count: 0 };
+
+  const items = [];
+  let approxLen = 2; // "[]"
+  for (const entry of matching) {
     const record = {
       url: entry.url,
       method: entry.method,
@@ -521,7 +546,6 @@ async function extractNetworkResponses(tabId, { urlFilter = null, maxChars = 160
     approxLen += serialized.length + 1;
   }
 
-  if (session.documentId !== docIdAtStart) return { jsonResult: "[]", count: 0 };
   return {
     jsonResult: JSON.stringify(items).slice(0, maxChars),
     count: items.length
@@ -538,24 +562,27 @@ async function extractTextAcrossFrames(tabId, scopeSelector, maxChars, childFram
     return (root.innerText || '').split(/\\n+/).map((l) => l.replace(/\\s+/g, ' ').trim()).filter(Boolean).join('\\n');
   })()`;
 
+  const frames = [null, ...(Array.isArray(childFrames) ? childFrames : [])];
+  const frameResults = await Promise.all(
+    frames.map((f) => evalInFrame(tabId, f, expr).then((r) => r?.result?.value || "").catch(() => ""))
+  );
+
   const blocks = [];
   let used = 0;
-  const topRes = await evalInFrame(tabId, null, expr).catch(() => null);
-  const topTxt = topRes?.result?.value || "";
-  if (topTxt) {
-    blocks.push(topTxt);
-    used += topTxt.length;
-  }
-
-  for (const f of childFrames) {
+  for (let i = 0; i < frameResults.length; i++) {
     if (used >= maxChars) break;
-    const cRes = await evalInFrame(tabId, f, expr).catch(() => null);
-    const cTxt = cRes?.result?.value || "";
-    if (!cTxt) continue;
-    const label = f.title || f.url || "iframe";
-    const chunk = `[iframe: ${label.slice(0, 64)}]\n${cTxt}`;
-    blocks.push(chunk);
-    used += chunk.length + 2;
+    const txt = frameResults[i];
+    if (!txt) continue;
+    if (i === 0) {
+      blocks.push(txt);
+      used += txt.length;
+    } else {
+      const f = frames[i];
+      const label = f?.title || f?.url || "iframe";
+      const chunk = `[iframe: ${label.slice(0, 64)}]\n${txt}`;
+      blocks.push(chunk);
+      used += chunk.length + 2;
+    }
   }
   return blocks.length > 0 ? blocks.join("\n\n").slice(0, maxChars) : null;
 }
@@ -591,29 +618,189 @@ async function extractKpisAcrossFrames(tabId, scopeSelector, maxChars, childFram
     return lines.join('\\n');
   })()`;
 
+  const frames = [null, ...(Array.isArray(childFrames) ? childFrames : [])];
+  const frameResults = await Promise.all(
+    frames.map((f) => evalInFrame(tabId, f, expr).then((r) => r?.result?.value || "").catch(() => ""))
+  );
+
   const blocks = [];
   let used = 0;
-  const topRes = await evalInFrame(tabId, null, expr).catch(() => null);
-  const topTxt = topRes?.result?.value || "";
-  if (topTxt) {
-    blocks.push(topTxt);
-    used += topTxt.length;
-  }
-  for (const f of childFrames) {
+  for (let i = 0; i < frameResults.length; i++) {
     if (used >= maxChars) break;
-    const cRes = await evalInFrame(tabId, f, expr).catch(() => null);
-    const cTxt = cRes?.result?.value || "";
-    if (!cTxt) continue;
-    blocks.push(cTxt);
-    used += cTxt.length + 2;
+    const txt = frameResults[i];
+    if (!txt) continue;
+    blocks.push(txt);
+    used += txt.length + (i > 0 ? 2 : 0);
   }
   return blocks.length > 0 ? blocks.join("\n\n").slice(0, maxChars) : null;
+}
+
+async function extractTablesAcrossFrames(tabId, { selector = null, maxChars = 16000, scanVertical = false, scanHorizontal = false, childFrames = [] } = {}) {
+  const framesToScan = [null, ...(Array.isArray(childFrames) ? childFrames : [])];
+  const perFrameResults = await Promise.all(
+    framesToScan.map(async (fMeta) => {
+      if (scanVertical) {
+        return extractTablesWithVerticalScan(tabId, selector, maxChars, fMeta);
+      }
+      if (scanHorizontal) {
+        return extractTablesWithHorizontalScan(tabId, selector, maxChars, fMeta);
+      }
+      const single = await extractTablesSinglePass(tabId, selector, fMeta);
+      const fmt = formatExtractedTablesToMarkdown(single, maxChars);
+      return { ...fmt, scannedSteps: 1 };
+    })
+  );
+
+  const mdParts = [];
+  let mdLen = 0;
+  let totalRows = 0;
+  let maxCols = 0;
+  let totalSteps = 0;
+  for (const res of perFrameResults) {
+    totalSteps = Math.max(totalSteps, res?.scannedSteps || 1);
+    if (!res?.markdown) continue;
+    const remaining = maxChars - mdLen;
+    if (remaining < 200 && mdParts.length > 0) break;
+    mdParts.push(res.markdown.slice(0, remaining));
+    mdLen += res.markdown.length + (mdParts.length > 1 ? 2 : 0);
+    totalRows += res.rowCount || 0;
+    maxCols = Math.max(maxCols, res.columnCount || 0);
+  }
+  return {
+    tablesMarkdown: mdParts.length > 0 ? mdParts.join("\n\n").slice(0, maxChars) : null,
+    rowCount: totalRows,
+    columnCount: maxCols,
+    scannedHorizontalSteps: totalSteps || 1
+  };
+}
+
+// Reusable tab extraction core used by both handleExtractCommand and compound `extract` steps inside `act`.
+async function extractFromTab(tabId, opts = {}) {
+  const mode = String(opts.mode || "auto").trim().toLowerCase();
+  const maxChars = clamp(Number(opts.maxChars) || 16000, 500, 64000);
+  const needsChildFrames = mode !== "console" && mode !== "network" && (mode !== "eval" || (opts.frameIndex != null && Number(opts.frameIndex) > 0));
+  const session = getOrCreateTabSession(tabId);
+  const childFrames = needsChildFrames
+    ? (opts.reuseCachedFrames && Array.isArray(session.lastChildFrames) ? session.lastChildFrames : await discoverChildFrames(tabId).catch(() => []))
+    : [];
+
+  let tablesMarkdown = null;
+  let rowCount = null;
+  let columnCount = null;
+  let scannedHorizontalSteps = null;
+  let text = null;
+  let jsonResult = null;
+
+  if (mode === "console") {
+    const level = String(opts.level ?? "all").trim().toLowerCase();
+    const urlFilter = String(opts.urlFilter ?? "").toLowerCase();
+    const droppedCount = session.consoleDroppedCount;
+    const repeatedCount = session.consoleRepeatedCount;
+    const payload = { entries: [], droppedCount, repeatedCount };
+    let length = JSON.stringify(payload).length;
+    const consoleMaxChars = clamp(Number(opts.maxChars) || 16000, 1, 64000);
+    if (consoleMaxChars < length) {
+      throw { code: "INVALID_ARGUMENT", message: "maxChars is too small for the console counts." };
+    }
+    if (!session.privateHandoff) {
+      for (let i = session.consoleRing.length - 1; i >= 0; i--) {
+        const entry = session.consoleRing[i];
+        if (level !== "all" && entry.level !== level) continue;
+        if (urlFilter && ![entry.text, entry.url, entry.frameOrigin].some((value) => value.toLowerCase().includes(urlFilter))) continue;
+        length += JSON.stringify(entry).length + (payload.entries.length ? 1 : 0);
+        if (length > consoleMaxChars) break;
+        payload.entries.unshift(entry);
+      }
+    }
+    jsonResult = JSON.stringify(payload);
+    rowCount = payload.entries.length;
+  } else if (mode === "network") {
+    const netRes = await extractNetworkResponses(tabId, {
+      urlFilter: opts.urlFilter || null,
+      maxChars
+    });
+    jsonResult = netRes.jsonResult;
+    rowCount = netRes.count;
+  } else if (mode === "eval") {
+    const expr = String(opts.expression || "").trim();
+    if (!expr) {
+      throw { code: "INVALID_ARGUMENT", message: "extract mode 'eval' requires expression." };
+    }
+    let targetFrameMeta = null;
+    if (opts.frameIndex != null && Number(opts.frameIndex) > 0) {
+      const idx = Math.floor(Number(opts.frameIndex)) - 1;
+      if (idx < 0 || idx >= childFrames.length) {
+        throw {
+          code: "INVALID_ARGUMENT",
+          message: `frameIndex ${opts.frameIndex} is out of range (discovered ${childFrames.length} child frame(s); 0 is top frame).`
+        };
+      }
+      targetFrameMeta = childFrames[idx];
+    }
+    const evalRes = await evalInFrame(tabId, targetFrameMeta, expr, {
+      returnByValue: true,
+      awaitPromise: true
+    });
+    if (evalRes?.exceptionDetails) {
+      const excText = evalRes.exceptionDetails.exception?.description || evalRes.exceptionDetails.text || "JS evaluation failed";
+      throw { code: "EVAL_ERROR", message: excText };
+    }
+    const val = evalRes?.result?.value;
+    // Compact JSON without 2-space indent bloat.
+    const serialized = typeof val === "string" ? val : JSON.stringify(val ?? null);
+    jsonResult = (serialized || "null").slice(0, maxChars);
+  } else if (mode === "tables") {
+    const tableRes = await extractTablesAcrossFrames(tabId, {
+      selector: opts.selector || null,
+      maxChars,
+      scanVertical: Boolean(opts.scanVertical),
+      scanHorizontal: Boolean(opts.scanHorizontal),
+      childFrames
+    });
+    tablesMarkdown = tableRes.tablesMarkdown;
+    rowCount = tableRes.rowCount;
+    columnCount = tableRes.columnCount;
+    scannedHorizontalSteps = tableRes.scannedHorizontalSteps;
+  } else if (mode === "auto") {
+    // Run table extraction and text extraction in parallel!
+    const [tableRes, rawText] = await Promise.all([
+      extractTablesAcrossFrames(tabId, {
+        selector: opts.selector || null,
+        maxChars,
+        scanVertical: Boolean(opts.scanVertical),
+        scanHorizontal: Boolean(opts.scanHorizontal),
+        childFrames
+      }),
+      extractTextAcrossFrames(tabId, opts.selector || null, maxChars, childFrames)
+    ]);
+    tablesMarkdown = tableRes.tablesMarkdown;
+    rowCount = tableRes.rowCount;
+    columnCount = tableRes.columnCount;
+    scannedHorizontalSteps = tableRes.scannedHorizontalSteps;
+    const txtBudget = tablesMarkdown ? Math.max(2000, maxChars - tablesMarkdown.length) : maxChars;
+    text = rawText ? rawText.slice(0, txtBudget) : null;
+  } else if (mode === "kpis") {
+    text = await extractKpisAcrossFrames(tabId, opts.selector || null, maxChars, childFrames);
+  } else if (mode === "text") {
+    text = await extractTextAcrossFrames(tabId, opts.selector || null, maxChars, childFrames);
+  } else {
+    throw { code: "INVALID_ARGUMENT", message: `Unsupported extract mode: ${mode}. Use auto, tables, text, kpis, eval, network, console, or downloads.` };
+  }
+
+  return {
+    mode,
+    tablesMarkdown,
+    rowCount,
+    columnCount,
+    scannedHorizontalSteps,
+    text,
+    jsonResult
+  };
 }
 
 async function handleExtractCommand(req, preResolvedTab = null) {
   const start = performance.now();
   const mode = String(req.mode || "auto").trim().toLowerCase();
-  const maxChars = clamp(Number(req.maxChars) || 16000, 500, 64000);
 
   if (mode === "downloads") {
     const downloads = await listRecentDownloads(20);
@@ -640,135 +827,28 @@ async function handleExtractCommand(req, preResolvedTab = null) {
   }
 
   const tab = preResolvedTab || await resolveTargetTab(req.tabId);
-  await assertTabScriptable(tab.id);
+  await assertTabScriptable(tab);
   await ensureAttached(tab.id);
   resetIdleTimer(tab.id);
   // Non-blocking debounced preview refresh.
   schedulePreviewFrame(tab.id);
-  const tabInfo = await refreshTabMeta(tab.id);
+  const session = getOrCreateTabSession(tab.id);
+  if (tab.url) session.url = tab.url;
+  if (tab.title) session.title = tab.title;
 
-  let tablesMarkdown = null;
-  let rowCount = null;
-  let columnCount = null;
-  let scannedHorizontalSteps = null;
-  let text = null;
-  let jsonResult = null;
-  let downloads = null;
+  const extracted = await extractFromTab(tab.id, {
+    mode,
+    maxChars: req.maxChars,
+    selector: req.selector || null,
+    urlFilter: req.urlFilter || null,
+    level: req.level,
+    expression: req.expression,
+    frameIndex: req.frameIndex,
+    scanVertical: req.scanVertical === true,
+    scanHorizontal: req.scanHorizontal === true
+  });
 
-  const needsChildFrames = mode !== "console" && mode !== "network" && (mode !== "eval" || (req.frameIndex != null && Number(req.frameIndex) > 0));
-  const childFrames = needsChildFrames ? await discoverChildFrames(tab.id).catch(() => []) : [];
-
-  if (mode === "console") {
-    const session = getOrCreateTabSession(tab.id);
-    const level = String(req.level ?? "all").trim().toLowerCase();
-    const urlFilter = String(req.urlFilter ?? "").toLowerCase();
-    const droppedCount = session.consoleDroppedCount;
-    const repeatedCount = session.consoleRepeatedCount;
-    const payload = { entries: [], droppedCount, repeatedCount };
-    let length = JSON.stringify(payload).length;
-    const consoleMaxChars = clamp(Number(req.maxChars) || 16000, 1, 64000);
-    if (consoleMaxChars < length) {
-      throw { code: "INVALID_ARGUMENT", message: "maxChars is too small for the console counts." };
-    }
-    if (!session.privateHandoff) {
-      for (let i = session.consoleRing.length - 1; i >= 0; i--) {
-        const entry = session.consoleRing[i];
-        if (level !== "all" && entry.level !== level) continue;
-        if (urlFilter && ![entry.text, entry.url, entry.frameOrigin].some((value) => value.toLowerCase().includes(urlFilter))) continue;
-        length += JSON.stringify(entry).length + (payload.entries.length ? 1 : 0);
-        if (length > consoleMaxChars) break;
-        payload.entries.unshift(entry);
-      }
-    }
-    jsonResult = JSON.stringify(payload);
-    rowCount = payload.entries.length;
-  } else if (mode === "network") {
-    const netRes = await extractNetworkResponses(tab.id, {
-      urlFilter: req.urlFilter || null,
-      maxChars
-    });
-    jsonResult = netRes.jsonResult;
-    rowCount = netRes.count;
-  } else if (mode === "eval") {
-    const expr = String(req.expression || "").trim();
-    if (!expr) {
-      throw { code: "INVALID_ARGUMENT", message: "extract mode 'eval' requires expression." };
-    }
-    let targetFrameMeta = null;
-    if (req.frameIndex != null && Number(req.frameIndex) > 0) {
-      const idx = Math.floor(Number(req.frameIndex)) - 1;
-      if (idx < 0 || idx >= childFrames.length) {
-        throw {
-          code: "INVALID_ARGUMENT",
-          message: `frameIndex ${req.frameIndex} is out of range (discovered ${childFrames.length} child frame(s); 0 is top frame).`
-        };
-      }
-      targetFrameMeta = childFrames[idx];
-    }
-    const evalRes = await evalInFrame(tab.id, targetFrameMeta, expr, {
-      returnByValue: true,
-      awaitPromise: true
-    });
-    if (evalRes?.exceptionDetails) {
-      const excText = evalRes.exceptionDetails.exception?.description || evalRes.exceptionDetails.text || "JS evaluation failed";
-      throw { code: "EVAL_ERROR", message: excText };
-    }
-    const val = evalRes?.result?.value;
-    // Compact JSON without 2-space indent bloat.
-    const serialized = typeof val === "string" ? val : JSON.stringify(val ?? null);
-    jsonResult = (serialized || "null").slice(0, maxChars);
-  } else if (mode === "tables" || mode === "auto") {
-    const framesToScan = [null, ...childFrames];
-    const mdParts = [];
-    let totalRows = 0;
-    let maxCols = 0;
-    let totalSteps = 0;
-    for (const fMeta of framesToScan) {
-      const remainingChars = maxChars - mdParts.join("\n\n").length;
-      if (remainingChars < 200) break;
-      if (req.scanVertical) {
-        const scanned = await extractTablesWithVerticalScan(tab.id, req.selector || null, remainingChars, fMeta);
-        if (scanned.markdown) {
-          mdParts.push(scanned.markdown);
-          totalRows += scanned.rowCount || 0;
-          maxCols = Math.max(maxCols, scanned.columnCount || 0);
-        }
-        totalSteps = Math.max(totalSteps, scanned.scannedSteps || 1);
-      } else if (req.scanHorizontal) {
-        const scanned = await extractTablesWithHorizontalScan(tab.id, req.selector || null, remainingChars, fMeta);
-        if (scanned.markdown) {
-          mdParts.push(scanned.markdown);
-          totalRows += scanned.rowCount || 0;
-          maxCols = Math.max(maxCols, scanned.columnCount || 0);
-        }
-        totalSteps = Math.max(totalSteps, scanned.scannedSteps || 1);
-      } else {
-        const single = await extractTablesSinglePass(tab.id, req.selector || null, fMeta);
-        const fmt = formatExtractedTablesToMarkdown(single, remainingChars);
-        if (fmt.markdown) {
-          mdParts.push(fmt.markdown);
-          totalRows += fmt.rowCount || 0;
-          maxCols = Math.max(maxCols, fmt.columnCount || 0);
-        }
-        totalSteps = 1;
-      }
-    }
-    tablesMarkdown = mdParts.length > 0 ? mdParts.join("\n\n").slice(0, maxChars) : null;
-    rowCount = totalRows;
-    columnCount = maxCols;
-    scannedHorizontalSteps = totalSteps || 1;
-    if (mode === "auto") {
-      const txtBudget = tablesMarkdown ? Math.max(2000, maxChars - tablesMarkdown.length) : maxChars;
-      text = await extractTextAcrossFrames(tab.id, req.selector || null, txtBudget, childFrames);
-    }
-  } else if (mode === "kpis") {
-    text = await extractKpisAcrossFrames(tab.id, req.selector || null, maxChars, childFrames);
-  } else if (mode === "text") {
-    text = await extractTextAcrossFrames(tab.id, req.selector || null, maxChars, childFrames);
-  } else {
-    throw { code: "INVALID_ARGUMENT", message: `Unsupported extract mode: ${mode}. Use auto, tables, text, kpis, eval, network, console, or downloads.` };
-  }
-
+  const tabInfo = mode === "eval" ? ((await refreshTabMeta(tab.id)) || tab) : tab;
   resetIdleTimer(tab.id);
   const latencyMs = Math.round((performance.now() - start) * 100) / 100;
 
@@ -778,21 +858,21 @@ async function handleExtractCommand(req, preResolvedTab = null) {
     ok: true,
     tabId: tab.id,
     profileName: state.profileName,
-    url: tabInfo?.url || null,
-    title: tabInfo?.title || null,
+    url: tabInfo?.url || session.url || null,
+    title: tabInfo?.title || session.title || null,
     extractResult: {
       mode,
       tabId: tab.id,
-      url: tabInfo?.url || null,
-      title: tabInfo?.title || null,
+      url: tabInfo?.url || session.url || null,
+      title: tabInfo?.title || session.title || null,
       latencyMs,
-      tablesMarkdown,
-      rowCount,
-      columnCount,
-      scannedHorizontalSteps,
-      text,
-      jsonResult,
-      downloads
+      tablesMarkdown: extracted.tablesMarkdown,
+      rowCount: extracted.rowCount,
+      columnCount: extracted.columnCount,
+      scannedHorizontalSteps: extracted.scannedHorizontalSteps,
+      text: extracted.text,
+      jsonResult: extracted.jsonResult,
+      downloads: null
     },
     snapshot: null,
     actionResult: null,
@@ -913,9 +993,11 @@ const FULL_PAGE_LIMITS = {
   timeBudgetMs: 12000,
   maxSide: 16384,
   maxPixels: 32 * 1024 * 1024,
-  settleMs: 50,
+  settleMs: 20,
   tileQuality: 95
 };
+
+const ONE_SHOT_SCREENCAST_TIMEOUT_MS = 120;
 
 // The top-level page's scroll position, its viewport without scrollbars, the window's inner size and the height
 // the window can scroll through (CSS px).
@@ -1073,7 +1155,50 @@ async function captureElementScreenshot(tabId, session, req, quality, pixelRatio
   const before = await pageScriptValue(tabId, null, PAGE_SCROLL_METRICS_JS).catch(() => null);
   let found = null;
   try {
-    for (const fMeta of candidateFrames) {
+    const backendShotInfo = req.elementId ? session.elementBackendNodes?.get(req.elementId) : null;
+    if (Number.isInteger(backendShotInfo?.backendNodeId) && backendShotInfo.backendNodeId > 0) {
+      const fMeta = mapped || null;
+      const child = Boolean(fMeta && fMeta.frameId != null);
+      const cdpSessionId = backendShotInfo.sessionId ?? fMeta?.sessionId ?? null;
+      let offset = { x: 0, y: 0 };
+      let visibleFrame = true;
+      if (child) {
+        const fRect = await computeFrameViewportRect(tabId, fMeta, false).catch(() => null);
+        if (fRect?.visible) offset = fRect;
+        else visibleFrame = false;
+      }
+      if (visibleFrame) {
+        const topBox = child && before
+          ? { left: -offset.x, top: -offset.y, right: before.viewWidth - offset.x, bottom: before.viewHeight - offset.y }
+          : null;
+        if (typeof ensureDomainEnabled === "function") {
+          await ensureDomainEnabled(tabId, "DOM", cdpSessionId).catch(() => {});
+        }
+        const resolved = await sendCDP(tabId, "DOM.resolveNode", { backendNodeId: backendShotInfo.backendNodeId }, cdpSessionId).catch(() => null);
+        const objectId = resolved?.object?.objectId || null;
+        if (objectId) {
+          try {
+            const fnBody = elementShotScrollJs("this", topBox).replace(/^\(\(\) => \{/, "function() {").replace(/\}\)\(\)$/, "}");
+            const callRes = await sendCDP(tabId, "Runtime.callFunctionOn", {
+              objectId,
+              functionDeclaration: fnBody,
+              returnByValue: true
+            }, cdpSessionId).catch(() => null);
+            const info = callRes?.result?.value || null;
+            if (info) {
+              found = { fMeta, child, info, offset };
+              if (child && info.scrolled) {
+                const fRect = await computeFrameViewportRect(tabId, fMeta, true).catch(() => null);
+                if (fRect?.visible) found.offset = fRect;
+              }
+            }
+          } finally {
+            sendCDP(tabId, "Runtime.releaseObject", { objectId }, cdpSessionId).catch(() => {});
+          }
+        }
+      }
+    }
+    if (!found) for (const fMeta of candidateFrames) {
       const child = Boolean(fMeta && fMeta.frameId != null);
       let offset = { x: 0, y: 0 };
       if (child) {
@@ -1199,7 +1324,9 @@ async function captureFullPageScreenshot(tabId, quality, fitBox, pixelRatio) {
         }
         const at = await pageScriptValue(tabId, null, scrollPageToJs(0, covered));
         const scrollTop = Number(at?.y) || 0;
-        if (FULL_PAGE_LIMITS.settleMs > 0) await sleep(FULL_PAGE_LIMITS.settleMs);
+        if (FULL_PAGE_LIMITS.settleMs > 0) {
+          await waitForAnimationFrames(tabId, Math.min(20, FULL_PAGE_LIMITS.settleMs));
+        }
         const cap = await sendCDP(tabId, "Page.captureScreenshot", {
           format: "jpeg",
           quality: FULL_PAGE_LIMITS.tileQuality,
@@ -1265,10 +1392,142 @@ async function captureFullPageScreenshot(tabId, quality, fitBox, pixelRatio) {
   };
 }
 
+// Builds Page.captureScreenshot params with native Chromium/Viz C++/GPU downscaling via clip.scale
+// when fitting into `fitBox` (avoids slow SW-thread OffscreenCanvas transcode on Retina displays).
+function buildScaledCaptureParams({ quality, fitBox, viewport, region = null, scroll = null }) {
+  const captureParams = {
+    format: "jpeg",
+    quality,
+    fromSurface: true,
+    optimizeForSpeed: true
+  };
+  const pixelRatio = viewport?.scale > 0 ? viewport.scale : 1;
+  if (region && Number.isFinite(Number(region.width)) && Number.isFinite(Number(region.height)) && Number(region.width) >= 1 && Number(region.height) >= 1) {
+    const rw = Number(region.width);
+    const rh = Number(region.height);
+    let scale = 1;
+    if (fitBox) {
+      const rawW = rw * pixelRatio;
+      const rawH = rh * pixelRatio;
+      const fitted = sizeInBox(rawW, rawH, fitBox);
+      if (fitted.width < rawW || fitted.height < rawH) {
+        scale = Math.min(1, Math.min(fitted.width / rawW, fitted.height / rawH));
+      }
+    }
+    captureParams.clip = {
+      x: Math.max(0, Number(region.x) || 0),
+      y: Math.max(0, Number(region.y) || 0),
+      width: rw,
+      height: rh,
+      scale
+    };
+    return captureParams;
+  }
+
+  if (fitBox && viewport?.width >= MIN_USABLE_VIEWPORT && viewport?.height >= MIN_USABLE_VIEWPORT) {
+    const rawW = viewport.width * pixelRatio;
+    const rawH = viewport.height * pixelRatio;
+    const fitted = sizeInBox(rawW, rawH, fitBox);
+    if (fitted.width < rawW || fitted.height < rawH) {
+      const scale = Math.min(1, Math.min(fitted.width / rawW, fitted.height / rawH));
+      captureParams.clip = {
+        x: Math.max(0, Number(scroll?.x) || 0),
+        y: Math.max(0, Number(scroll?.y) || 0),
+        width: viewport.width,
+        height: viewport.height,
+        scale
+      };
+    }
+  }
+  return captureParams;
+}
+
+// Fast 1-shot Page.startScreencast viewport capture for visible tabs when screencast is not already running.
+// Aborts immediately on Page.screencastVisibilityChanged { visible: false } or short timeout so mocks &
+// background/occluded tabs never stall.
+async function captureOneShotScreencast(tabId, session, { quality, fitBox, viewport, timeoutMs = ONE_SHOT_SCREENCAST_TIMEOUT_MS }) {
+  if (!session?.attached || !session.visibleToUser || session.streaming || session.privateHandoff || session.tabIndicator?.shown || session.oneShotScreencastTimedOut || !fitBox) {
+    return null;
+  }
+  const epoch = session.handoffEpoch;
+  let onEvent = null;
+  let timer = null;
+  let settled = false;
+  let gotVisibilityHidden = false;
+  const framePromise = new Promise((resolve) => {
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (onEvent) {
+        chrome.debugger.onEvent.removeListener(onEvent);
+        onEvent = null;
+      }
+      resolve(value);
+    };
+    onEvent = (source, method, params) => {
+      if (!source || source.tabId !== tabId || source.sessionId) return;
+      if (method === "Page.screencastVisibilityChanged" && params?.visible === false) {
+        gotVisibilityHidden = true;
+        finish(null);
+        return;
+      }
+      if (method === "Page.screencastFrame" && params?.data) {
+        if (params.sessionId !== undefined) {
+          sendCDP(tabId, "Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => {});
+        }
+        finish(params.data);
+      }
+    };
+    chrome.debugger.onEvent.addListener(onEvent);
+    timer = setTimeout(() => finish(null), Math.max(20, Number(timeoutMs) || ONE_SHOT_SCREENCAST_TIMEOUT_MS));
+  });
+
+  const startParams = {
+    format: "jpeg",
+    quality,
+    everyNthFrame: 1,
+    ...(fitBox.width ? { maxWidth: fitBox.width } : {}),
+    ...(fitBox.height ? { maxHeight: fitBox.height } : {})
+  };
+  let started = false;
+  try {
+    await sendCDP(tabId, "Page.startScreencast", startParams);
+    started = true;
+    const data = await framePromise;
+    if (state.tabSessions.get(tabId) !== session || session.privateHandoff || session.handoffEpoch !== epoch) {
+      throw CANCELLED_ERROR;
+    }
+    if (!data) {
+      if (!gotVisibilityHidden) {
+        session.oneShotScreencastTimedOut = true;
+      }
+      return null;
+    }
+    const pixelRatio = viewport?.scale || 1;
+    return jpegShot(data, {
+      width: Math.round(viewport.width * pixelRatio),
+      height: Math.round(viewport.height * pixelRatio)
+    });
+  } catch (err) {
+    if (err?.code === "CANCELLED") throw err;
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (onEvent) chrome.debugger.onEvent.removeListener(onEvent);
+    if (started && !session.streaming && session.attached) {
+      await sendCDP(tabId, "Page.stopScreencast").catch(() => {});
+    }
+  }
+}
+
 async function handleScreenshotCommand(req, preResolvedTab = null) {
   const start = performance.now();
   const tab = preResolvedTab || await resolveTargetTab(req.tabId);
-  await assertTabScriptable(tab.id);
+  await assertTabScriptable(tab);
   await ensureAttached(tab.id);
   resetIdleTimer(tab.id);
   const isViewportScreenshot = !req.elementId && !req.selector && req.fullPage !== true && !req.region;
@@ -1277,56 +1536,66 @@ async function handleScreenshotCommand(req, preResolvedTab = null) {
   }
 
   const session = getOrCreateTabSession(tab.id);
-  await refreshLiveViewport(tab.id, session);
+  if (tab.url) session.url = tab.url;
+  if (tab.title) session.title = tab.title;
   const quality = clamp(Number(req.quality) || 84, 30, 100);
   const fitBox = screenshotBox(req);
+
+  const needsScrollOffset = isViewportScreenshot && Boolean(fitBox);
+  const [, scrollEval] = await Promise.all([
+    refreshLiveViewport(tab.id, session, tab),
+    needsScrollOffset
+      ? sendCDP(tab.id, "Runtime.evaluate", {
+          expression: "({ x: window.scrollX || 0, y: window.scrollY || 0 })",
+          returnByValue: true
+        }).catch(() => null)
+      : Promise.resolve(null)
+  ]);
+  const scrollOffset = scrollEval?.result?.value || { x: 0, y: 0 };
   // The page's pixel ratio, to estimate the image size when the JPEG header can't be read.
   const viewport = effectiveViewport(session);
   const pixelRatio = viewport.scale || 1;
 
-  let shot;
+  let shot = null;
   if (req.elementId || req.selector) {
     shot = await captureElementScreenshot(tab.id, session, req, quality, pixelRatio);
   } else if (req.fullPage === true) {
     shot = await captureFullPageScreenshot(tab.id, quality, fitBox, pixelRatio);
   } else {
-    const captureParams = {
-      format: "jpeg",
-      quality,
-      fromSurface: true
-    };
-    const r = req.region;
-    if (r && Number.isFinite(Number(r.width)) && Number.isFinite(Number(r.height)) && Number(r.width) >= 1 && Number(r.height) >= 1) {
-      captureParams.clip = {
-        x: Math.max(0, Number(r.x) || 0),
-        y: Math.max(0, Number(r.y) || 0),
-        width: Number(r.width),
-        height: Number(r.height),
-        scale: 1
-      };
+    if (isViewportScreenshot) {
+      shot = await captureOneShotScreencast(tab.id, session, { quality, fitBox, viewport });
     }
-    const cap = await withTabIndicatorHidden(tab.id, () => sendCDP(tab.id, "Page.captureScreenshot", captureParams));
-    if (!cap?.data) {
-      throw { code: "CAPTURE_FAILED", message: "CDP Page.captureScreenshot returned empty data." };
+    if (!shot) {
+      const captureParams = buildScaledCaptureParams({
+        quality,
+        fitBox,
+        viewport,
+        region: req.region || null,
+        scroll: scrollOffset
+      });
+      const cap = await withTabIndicatorHidden(tab.id, () => sendCDP(tab.id, "Page.captureScreenshot", captureParams));
+      if (!cap?.data) {
+        throw { code: "CAPTURE_FAILED", message: "CDP Page.captureScreenshot returned empty data." };
+      }
+      const clipScale = captureParams.clip?.scale ?? 1;
+      const estW = (captureParams.clip ? captureParams.clip.width : viewport.width) * clipScale;
+      const estH = (captureParams.clip ? captureParams.clip.height : viewport.height) * clipScale;
+      shot = jpegShot(cap.data, {
+        width: Math.round(estW * pixelRatio),
+        height: Math.round(estH * pixelRatio)
+      });
     }
-    const estW = captureParams.clip ? captureParams.clip.width : viewport.width;
-    const estH = captureParams.clip ? captureParams.clip.height : viewport.height;
-    shot = jpegShot(cap.data, {
-      width: Math.round(estW * pixelRatio),
-      height: Math.round(estH * pixelRatio)
-    });
   }
 
   if (fitBox) {
     const fitted = sizeInBox(shot.width, shot.height, fitBox);
     if (shot.estimated || fitted.width !== shot.width || fitted.height !== shot.height) {
-      // If the image can't be decoded here, the capture is returned as it is, with its own size.
+      // Fallback SW scaling only when CDP clip.scale / screencast did not already satisfy fitBox.
       const scaled = await fitJpegInBox(shot.data, fitBox, quality).catch(() => null);
       if (scaled) shot = { ...scaled, truncated: shot.truncated };
     }
   }
 
-  const tabInfo = await refreshTabMeta(tab.id);
   if (isViewportScreenshot && shot?.data) {
     emitPreviewFrameData(tab.id, shot.data, { verifiedClean: true });
   }
@@ -1339,8 +1608,8 @@ async function handleScreenshotCommand(req, preResolvedTab = null) {
     ok: true,
     tabId: tab.id,
     profileName: state.profileName,
-    url: tabInfo?.url || session.url,
-    title: tabInfo?.title || session.title,
+    url: session.url || tab.url || null,
+    title: session.title || tab.title || null,
     screenshotBase64: shot.data,
     screenshotWidth: shot.width,
     screenshotHeight: shot.height,
