@@ -780,14 +780,23 @@ async function stopStreamingAndDetach(tabId, emitStopped = true, reason = "stopp
 }
 
 async function evictOldestSessionIfNeeded(keepingTabId) {
-  const attached = Array.from(state.tabSessions.values())
-    .filter((s) => s.attached && !s.privateHandoff && s.tabId !== state.recorder?.tabId && s.tabId !== keepingTabId)
-    .sort((a, b) => Number(!!a.activity) - Number(!!b.activity) || a.lastActiveAt - b.lastActiveAt);
-
-  while (attached.length >= MAX_CONCURRENT_ATTACHED_TABS) {
-    const oldest = attached.shift();
-    if (oldest) {
+  while (true) {
+    const activeOthers = Array.from(state.tabSessions.values())
+      .filter((s) => (s.attached || s.attaching) && !s.evicting && !s.privateHandoff && s.tabId !== state.recorder?.tabId && s.tabId !== keepingTabId);
+    if (activeOthers.length < MAX_CONCURRENT_ATTACHED_TABS) {
+      break;
+    }
+    const oldest = activeOthers
+      .filter((s) => s.attached)
+      .sort((a, b) => Number(!!a.activity) - Number(!!b.activity) || a.lastActiveAt - b.lastActiveAt)[0];
+    if (!oldest) {
+      break;
+    }
+    oldest.evicting = true;
+    try {
       await stopStreamingAndDetach(oldest.tabId, true, "evicted");
+    } finally {
+      oldest.evicting = false;
     }
   }
 }
@@ -1001,16 +1010,21 @@ async function ensureAttached(tabId) {
   session.lastActiveAt = Date.now();
   state.lastTabId = tabId;
 
-  await evictOldestSessionIfNeeded(tabId);
-  if (state.userCancelledTabs.has(tabId)) throw CANCELLED_ERROR;
-
+  session.attaching = true;
   try {
-    await chrome.debugger.attach({ tabId }, "1.3");
-  } catch (err) {
-    throw await toRestrictedPageErrorIfNeeded(err, tabId);
+    await evictOldestSessionIfNeeded(tabId);
+    if (state.userCancelledTabs.has(tabId)) throw CANCELLED_ERROR;
+
+    try {
+      await chrome.debugger.attach({ tabId }, "1.3");
+    } catch (err) {
+      throw await toRestrictedPageErrorIfNeeded(err, tabId);
+    }
+    if (state.tabSessions.get(tabId) !== session || state.userCancelledTabs.has(tabId)) throw CANCELLED_ERROR;
+    session.attached = true;
+  } finally {
+    session.attaching = false;
   }
-  if (state.tabSessions.get(tabId) !== session || state.userCancelledTabs.has(tabId)) throw CANCELLED_ERROR;
-  session.attached = true;
   if (tab) {
     session.url = tab.url || session.url || "";
     session.title = tab.title || session.title || "";
@@ -1480,7 +1494,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   sendWS({ type: "stream_stopped", tabId: detachedTabId, reason: canceled ? reason : "detached" });
 });
 
-chrome.tabs.onCreated?.addListener((tab) => {
+function emitTabCreatedUrl(tab) {
   if (!tab || tab.id == null) return;
   sendWS({
     type: "tab_url",
@@ -1489,9 +1503,12 @@ chrome.tabs.onCreated?.addListener((tab) => {
     url: tab.url || tab.pendingUrl || "",
     pendingUrl: tab.pendingUrl || null,
     title: tab.title || "",
-    active: Boolean(tab.active)
+    active: Boolean(tab.active),
+    loading: Boolean(tab.status === "loading" || tab.pendingUrl)
   });
-});
+}
+
+chrome.tabs.onCreated?.addListener(emitTabCreatedUrl);
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const session = state.tabSessions.get(tabId);
@@ -1509,9 +1526,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     session.navigating = false;
   }
   if (changeInfo.url || changeInfo.title || changeInfo.status === "loading" || changeInfo.status === "complete") {
-    const loading = changeInfo.status === "loading"
-      ? true
-      : (changeInfo.status === "complete" ? false : undefined);
+    const loading = Boolean(changeInfo.status === "loading" || tab?.status === "loading" || tab?.pendingUrl);
     sendWS({
       type: "tab_url",
       tabId,

@@ -1040,3 +1040,299 @@ test("observeTabViaCDPAX enforces bounded deadline on a hung OOPIF and still ret
   assert.equal(response.snapshot.elements[0].title, "Still Responsive");
   assert.ok(elapsed < 1200, `hung OOPIF bounded cleanly in ${elapsed.toFixed(0)}ms`);
 });
+
+// --- 8. Regression: Per-Frame Namespaced Synthetic AX IDs, Filter Suppression of axNodes, preferCdpAx & includeOffscreen Wire Forwarding ---
+
+test("CDP AX namespaces synthetic nodeIds per frame across main frame, same-origin iframe, and OOPIF without collisions", async (t) => {
+  const bMain = createDOMSnapshotBuilder();
+  const mainDoc = bMain.addDocument({ url: "https://parent.example/", title: "Parent", frameId: "main-f" });
+  const subDoc = bMain.addDocument({ url: "https://parent.example/embed", title: "Embed", frameId: "same-f" });
+
+  const mHtml = mainDoc.addNode({ name: "HTML", backendId: 1, bounds: [0, 0, 1280, 800] });
+  const mBody = mainDoc.addNode({ parent: mHtml, name: "BODY", backendId: 2, bounds: [0, 0, 1280, 800] });
+  mainDoc.addNode({ parent: mBody, name: "BUTTON", backendId: 10, bounds: [10, 10, 100, 30] });
+  mainDoc.addNode({ parent: mBody, name: "IFRAME", backendId: 11, attrs: { src: "https://parent.example/embed", title: "Same Frame" }, contentDocIdx: subDoc.docIdx, bounds: [100, 200, 400, 300] });
+  mainDoc.addNode({ parent: mBody, name: "IFRAME", backendId: 12, attrs: { src: "https://widget.third.example/panel", title: "Widget" }, bounds: [600, 150, 400, 300] });
+
+  const sHtml = subDoc.addNode({ name: "HTML", backendId: 201, bounds: [0, 0, 400, 300] });
+  const sBody = subDoc.addNode({ parent: sHtml, name: "BODY", backendId: 202, bounds: [0, 0, 400, 300] });
+  subDoc.addNode({ parent: sBody, name: "BUTTON", backendId: 210, bounds: [25, 40, 90, 30] });
+
+  const bOopif = createDOMSnapshotBuilder();
+  const oDoc = bOopif.addDocument({ url: "https://widget.third.example/panel", title: "Widget", frameId: "oopif-t1" });
+  const oHtml = oDoc.addNode({ name: "HTML", backendId: 301, bounds: [0, 0, 400, 300] });
+  const oBody = oDoc.addNode({ parent: oHtml, name: "BODY", backendId: 302, bounds: [0, 0, 400, 300] });
+  oDoc.addNode({ parent: oBody, name: "BUTTON", backendId: 310, bounds: [15, 20, 120, 32] });
+
+  const mainSnap = bMain.build();
+  const oopifSnap = bOopif.build();
+
+  const sb = createBackgroundSandbox({
+    tabs: [{ id: TAB, windowId: 1, url: "https://parent.example/", title: "Parent", active: true }],
+    windows: [{ id: 1, focused: true }],
+    cdp: (tabId, method, params, sessionId) => {
+      if (method === "Runtime.evaluate" && String(params?.expression || "").includes("window.innerWidth, height: window.innerHeight")) {
+        return { result: { value: { width: 1280, height: 800, scale: 1 } } };
+      }
+      if (method === "Page.getFrameTree" && !sessionId) {
+        return {
+          frameTree: {
+            frame: { id: "main-f", loaderId: "L1", url: "https://parent.example/" },
+            childFrames: [{ frame: { id: "same-f", url: "https://parent.example/embed" } }]
+          }
+        };
+      }
+      if (method === "DOMSnapshot.captureSnapshot") return sessionId === "oopif-s1" ? oopifSnap : mainSnap;
+      if (method === "Accessibility.getFullAXTree") {
+        if (sessionId === "oopif-s1") {
+          return {
+            nodes: [
+              axNode("o1", "RootWebArea", { name: "Widget", backendDOMNodeId: 301, childIds: ["o2"] }),
+              axNode("o2", "button", { name: "Widget Go", backendDOMNodeId: 310, parentId: "o1" })
+            ]
+          };
+        }
+        if (params?.frameId === "same-f") {
+          return {
+            nodes: [
+              axNode("s1", "RootWebArea", { name: "Embed", backendDOMNodeId: 201, childIds: ["s2"] }),
+              axNode("s2", "button", { name: "Embed Go", backendDOMNodeId: 210, parentId: "s1" })
+            ]
+          };
+        }
+        return {
+          nodes: [
+            axNode("m1", "RootWebArea", { name: "Parent", backendDOMNodeId: 1, childIds: ["m2"] }),
+            axNode("m2", "button", { name: "Parent Go", backendDOMNodeId: 10, parentId: "m1" })
+          ]
+        };
+      }
+      return undefined;
+    }
+  });
+  t.after(() => sb.dispose());
+
+  await sb.call("ensureAttached", TAB);
+  sb.debuggerEvent(TAB, "Target.attachedToTarget", {
+    sessionId: "oopif-s1",
+    targetInfo: { targetId: "oopif-t1", type: "iframe", url: "https://widget.third.example/panel", title: "Widget" }
+  });
+  await new Promise((r) => setTimeout(r, 15));
+
+  const { response } = await sb.request({ type: "request", id: nextId(), command: "observe", tabId: TAB });
+  assert.equal(response.ok, true, JSON.stringify(response.error));
+
+  const axNodes = response.snapshot.axNodes;
+  assert.ok(Array.isArray(axNodes) && axNodes.length >= 6);
+  const allNodeIds = axNodes.map((n) => n.nodeId);
+  assert.equal(new Set(allNodeIds).size, allNodeIds.length, `expected globally unique axNodes nodeIds, got ${JSON.stringify(allNodeIds)}`);
+
+  const mainRoot = axNodes.find((n) => n.role === "RootWebArea" && n.name === "Parent");
+  const sameRoot = axNodes.find((n) => n.role === "RootWebArea" && n.name === "Embed");
+  const oopifRoot = axNodes.find((n) => n.role === "RootWebArea" && n.name === "Widget");
+  assert.equal(mainRoot.nodeId, "top:ax:1");
+  assert.equal(sameRoot.nodeId, "frame:same-f:ax:1");
+  assert.equal(oopifRoot.nodeId, "oopif:oopif-s1:ax:1");
+  assert.equal(mainRoot.refId, undefined);
+  assert.equal(mainRoot.id, undefined, "structural synthetic AX nodes omit id so older decoders never promote them to refId");
+
+  const mainBtn = axNodes.find((n) => n.name === "Parent Go");
+  const sameBtn = axNodes.find((n) => n.name === "Embed Go");
+  const oopifBtn = axNodes.find((n) => n.name === "Widget Go");
+  assert.equal(mainBtn.parentId, "top:ax:1");
+  assert.equal(sameBtn.parentId, "frame:same-f:ax:1");
+  assert.equal(oopifBtn.parentId, "oopif:oopif-s1:ax:1");
+  assert.ok(mainBtn.refId?.startsWith("@b") && mainBtn.nodeId === mainBtn.refId);
+  assert.ok(sameBtn.refId?.startsWith("@b") && sameBtn.nodeId === sameBtn.refId);
+  assert.ok(oopifBtn.refId?.startsWith("@b") && oopifBtn.nodeId === oopifBtn.refId);
+});
+
+test("CDP AX suppresses snapshot.axNodes when filter.role or filter.text is active, while keeping axNodes for viewportOnly", async (t) => {
+  const b = createDOMSnapshotBuilder();
+  const doc = b.addDocument({ url: "https://app.example/filter", title: "Filter", frameId: "f-flt", contentHeight: 2400 });
+  const html = doc.addNode({ name: "HTML", backendId: 1, bounds: [0, 0, 1280, 2400] });
+  const body = doc.addNode({ parent: html, name: "BODY", backendId: 2, bounds: [0, 0, 1280, 2400] });
+  doc.addNode({ parent: body, name: "BUTTON", backendId: 10, bounds: [20, 20, 100, 32] });
+  doc.addNode({ parent: body, name: "A", backendId: 11, attrs: { href: "https://app.example/docs" }, bounds: [20, 70, 120, 24] });
+  doc.addNode({ parent: body, name: "BUTTON", backendId: 12, bounds: [20, 1800, 120, 32] });
+
+  const snapPayload = b.build();
+  const axPayload = {
+    nodes: [
+      axNode("1", "RootWebArea", { name: "Filter", backendDOMNodeId: 1, childIds: ["10", "11", "12"] }),
+      axNode("10", "button", { name: "Save Draft", backendDOMNodeId: 10, parentId: "1" }),
+      axNode("11", "link", { name: "Read Docs", url: "https://app.example/docs", backendDOMNodeId: 11, parentId: "1" }),
+      axNode("12", "button", { name: "Offscreen Action", backendDOMNodeId: 12, parentId: "1" })
+    ]
+  };
+
+  const sb = createBackgroundSandbox({
+    tabs: [{ id: TAB, windowId: 1, url: "https://app.example/filter", title: "Filter", active: true }],
+    windows: [{ id: 1, focused: true }],
+    cdp: (tabId, method, params) => {
+      if (method === "Runtime.evaluate" && String(params?.expression || "").includes("window.innerWidth, height: window.innerHeight")) {
+        return { result: { value: { width: 1280, height: 800, scale: 1 } } };
+      }
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "f-flt", loaderId: "L1" } } };
+      if (method === "DOMSnapshot.captureSnapshot") return snapPayload;
+      if (method === "Accessibility.getFullAXTree") return axPayload;
+      return undefined;
+    }
+  });
+  t.after(() => sb.dispose());
+
+  // 1) filter.role suppresses unfiltered snapshot.axNodes while returning filtered elements
+  const byRole = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "observe",
+    tabId: TAB,
+    filter: { role: "link" }
+  })).response;
+  assert.equal(byRole.ok, true);
+  assert.deepEqual(byRole.snapshot.elements.map((e) => e.title), ["Read Docs"]);
+  assert.equal(byRole.snapshot.axNodes, undefined, "filter.role suppresses unfiltered snapshot.axNodes");
+
+  // 2) filter.text suppresses unfiltered snapshot.axNodes while returning matching elements
+  const byText = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "observe",
+    tabId: TAB,
+    filter: { text: "Save" }
+  })).response;
+  assert.equal(byText.ok, true);
+  assert.deepEqual(byText.snapshot.elements.map((e) => e.title), ["Save Draft"]);
+  assert.equal(byText.snapshot.axNodes, undefined, "filter.text suppresses unfiltered snapshot.axNodes");
+
+  // 3) viewportOnly without role/text still emits axNodes (with offscreen culled)
+  const byViewport = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "observe",
+    tabId: TAB,
+    includeOffscreen: true,
+    filter: { viewportOnly: true }
+  })).response;
+  assert.equal(byViewport.ok, true);
+  assert.ok(Array.isArray(byViewport.snapshot.axNodes) && byViewport.snapshot.axNodes.length > 0);
+  assert.ok(!byViewport.snapshot.axNodes.some((n) => n.name === "Offscreen Action"), "viewportOnly culls offscreen axNodes");
+});
+
+test("open, observe, and act forward preferCdpAx and includeOffscreen cleanly into observeTab", async (t) => {
+  const host = createMinimalJsDomHost({ elementCount: 2 });
+  const b = createDOMSnapshotBuilder();
+  const doc = b.addDocument({ url: "https://fallback.example/page", title: "Wire Page", frameId: "f-wire", contentHeight: 2400 });
+  const html = doc.addNode({ name: "HTML", backendId: 1, bounds: [0, 0, 1280, 2400] });
+  const body = doc.addNode({ parent: html, name: "BODY", backendId: 2, bounds: [0, 0, 1280, 2400] });
+  doc.addNode({ parent: body, name: "BUTTON", backendId: 10, bounds: [20, 40, 120, 32] });
+  doc.addNode({ parent: body, name: "BUTTON", backendId: 11, bounds: [20, 1900, 120, 32] });
+  const cdpSnap = b.build();
+  const cdpAx = {
+    nodes: [
+      axNode("1", "RootWebArea", { name: "Wire Page", backendDOMNodeId: 1, childIds: ["10", "11"] }),
+      axNode("10", "button", { name: "CDP Visible", backendDOMNodeId: 10, parentId: "1" }),
+      axNode("11", "button", { name: "CDP Offscreen", backendDOMNodeId: 11, parentId: "1" })
+    ]
+  };
+
+  let domSnapshotCalls = 0;
+  const sb = createBackgroundSandbox({
+    tabs: [{ id: TAB, windowId: 1, url: "https://fallback.example/page", title: "Wire Page", active: false }],
+    windows: [{ id: 1, focused: true }],
+    cdp: (tabId, method, params) => {
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "f-wire", loaderId: "L1" } } };
+      if (method === "DOMSnapshot.captureSnapshot") {
+        domSnapshotCalls += 1;
+        return cdpSnap;
+      }
+      if (method === "Accessibility.getFullAXTree") return cdpAx;
+      return host.cdp(tabId, method, params);
+    }
+  });
+  t.after(() => sb.dispose());
+
+  // 1) observe with preferCdpAx: false skips CDP AX and falls back to cached JS observer
+  domSnapshotCalls = 0;
+  const obsJs = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "observe",
+    tabId: TAB,
+    preferCdpAx: false
+  })).response;
+  assert.equal(obsJs.ok, true);
+  assert.equal(domSnapshotCalls, 0, "observe preferCdpAx: false skips DOMSnapshot.captureSnapshot");
+  assert.deepEqual(obsJs.snapshot.elements.map((e) => e.title), ["Action 0", "Action 1"]);
+
+  // 2) observe with preferCdpAx: true + includeOffscreen: true overrides _cdpAxUnavailable and returns offscreen CDP elements
+  sb.eval(`getOrCreateTabSession(${TAB})._cdpAxUnavailable = true;`);
+  domSnapshotCalls = 0;
+  const obsCdp = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "observe",
+    tabId: TAB,
+    preferCdpAx: true,
+    includeOffscreen: true
+  })).response;
+  assert.equal(obsCdp.ok, true);
+  assert.equal(domSnapshotCalls, 1, "observe preferCdpAx: true forces CDP AX path");
+  assert.deepEqual(obsCdp.snapshot.elements.map((e) => e.title), ["CDP Visible", "CDP Offscreen"]);
+
+  // 3) act forwards preferCdpAx: false and includeOffscreen: true into post-act observeTab
+  domSnapshotCalls = 0;
+  const actJs = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "act",
+    tabId: TAB,
+    observationMode: "full",
+    preferCdpAx: false,
+    steps: [{ action: "wait", durationMs: 1 }]
+  })).response;
+  assert.equal(actJs.ok, true);
+  assert.equal(domSnapshotCalls, 0, "act preferCdpAx: false skips CDP AX");
+  assert.deepEqual(actJs.actionResult.observation.elements.map((e) => e.title), ["Action 0", "Action 1"]);
+
+  const actCdpOffscreen = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "act",
+    tabId: TAB,
+    observationMode: "full",
+    preferCdpAx: true,
+    includeOffscreen: true,
+    steps: [{ action: "wait", durationMs: 1 }]
+  })).response;
+  assert.equal(actCdpOffscreen.ok, true);
+  assert.deepEqual(actCdpOffscreen.actionResult.observation.elements.map((e) => e.title), ["CDP Visible", "CDP Offscreen"]);
+
+  // 4) open forwards preferCdpAx and includeOffscreen cleanly
+  domSnapshotCalls = 0;
+  const openJs = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "open",
+    tabId: TAB,
+    url: "https://fallback.example/page",
+    stream: false,
+    preferCdpAx: false
+  })).response;
+  assert.equal(openJs.ok, true);
+  assert.equal(domSnapshotCalls, 0, "open preferCdpAx: false skips CDP AX");
+  assert.deepEqual(openJs.snapshot.elements.map((e) => e.title), ["Action 0", "Action 1"]);
+
+  const openCdpOffscreen = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "open",
+    tabId: TAB,
+    url: "https://fallback.example/page",
+    stream: false,
+    preferCdpAx: true,
+    includeOffscreen: true
+  })).response;
+  assert.equal(openCdpOffscreen.ok, true);
+  assert.deepEqual(openCdpOffscreen.snapshot.elements.map((e) => e.title), ["CDP Visible", "CDP Offscreen"]);
+});

@@ -4,7 +4,6 @@
 // user had open (reached through tabId) are never closed. Kept in session storage so a service-worker
 // restart does not forget them.
 const OWNED_TABS_KEY = "usemacOwnedTabIds";
-const workTabUnavailable = Symbol("work tab unavailable");
 let ownedTabIdsUpdates = Promise.resolve();
 let ownedTabIdsCache = null;
 let ownedTabIdsLoadPromise = null;
@@ -360,16 +359,21 @@ function stepsReferenceElementId(steps) {
   return false;
 }
 
-function shouldDeferStepSettle(steps, index) {
+function shouldDeferStepSettle(steps, index, batchDeferSettle = undefined) {
   const step = steps[index];
   if (!step) return false;
   if (step.deferSettle === true) return true;
   if (step.deferSettle === false) return false;
+  if (batchDeferSettle === false) return false;
+  const deferrable = ["click", "doubleClick", "rightClick", "hover", "fillForm"].includes(step.action);
+  if (batchDeferSettle === true) {
+    return deferrable;
+  }
   if (index >= steps.length - 1) return false;
   const nextStep = steps[index + 1];
   if (!nextStep) return false;
   // Auto-defer intermediate settle before rapid input/wait steps that don't require a fresh frame first.
-  if (["click", "doubleClick", "rightClick", "hover", "fillForm"].includes(step.action)) {
+  if (deferrable) {
     return ["type", "pressKey", "wait", "waitFor", "focus"].includes(nextStep.action);
   }
   return false;
@@ -383,7 +387,12 @@ async function flushDeferredBatchSettle(tabId) {
   }
 }
 
-async function runActionStepsPipeline(tabId, steps, { stopOnError = true, cancelToken = null, captureSemanticTargets = false } = {}) {
+async function runActionStepsPipeline(tabId, steps, {
+  stopOnError = true,
+  cancelToken = null,
+  captureSemanticTargets = false,
+  deferSettle: batchDeferSettle = undefined
+} = {}) {
   const stepResults = [];
   let allSucceeded = true;
   let cancelled = false;
@@ -423,7 +432,7 @@ async function runActionStepsPipeline(tabId, steps, { stopOnError = true, cancel
           await flushDeferredBatchSettle(tabId);
           hadDeferredSettle = false;
         }
-        const deferSettle = shouldDeferStepSettle(steps, i);
+        const deferSettle = shouldDeferStepSettle(steps, i, batchDeferSettle);
         const previousClickCount = clicks.length;
         const outcome = await executeActionStep(tabId, step, cancelToken, clicks, {
           captureSemanticTargets,
@@ -606,7 +615,7 @@ async function withDialogCapture(session, policy, run) {
   }
 }
 
-async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = false) {
+async function handleOpenCommand(req, cancelToken = null) {
   const dialogPolicy = requestDialogPolicy(req);
   const targetUrl = typeof req.url === "string" ? req.url.trim() : "";
   const activate = req.activate === true;
@@ -642,7 +651,7 @@ async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = fal
     }
   }
 
-  const workTab = !skipWorkTabReuse && !newWindow && req.tabId == null && req.newTab !== false
+  const workTab = !newWindow && req.tabId == null && req.newTab !== false
     && Number.isInteger(req.workTab?.tabId) && typeof req.workTab.url === "string" ? req.workTab : null;
   // New scriptable tabs start blank so Page.enable is listening before the site's first script runs.
   const createUrl = restrictedPageReason(targetUrl) ? targetUrl : "about:blank";
@@ -694,7 +703,6 @@ async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = fal
     }
 
     const ownedPersist = createdByUsemac ? markTabOwned(tab.id) : Promise.resolve();
-    const reusingWorkTab = Boolean(workTab && !createdByUsemac);
     // Enqueue onto per-tab queue BEFORE releasing openQueue so concurrent opens see tabQueues.has(tab.id).
     const attempt = enqueueTabCommand(tab.id, async () => {
       if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
@@ -708,7 +716,7 @@ async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = fal
       try {
         const run = async () => {
           const result = await navigateAndObserveOpenTab(req, tab, targetUrl, {
-            openSteps, needsNavigation, armDialogs, createdByUsemac, reusingWorkTab, cancelToken
+            openSteps, needsNavigation, armDialogs, createdByUsemac, cancelToken
           });
           await ownedPersist;
           return result;
@@ -719,16 +727,12 @@ async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = fal
       }
     });
     // Return a plain wrapper object so Promise chaining does NOT await `attempt` inside openQueue!
-    return { tab, createdByUsemac, reusingWorkTab, attempt };
+    return { tab, createdByUsemac, attempt };
   });
 
   try {
     return await acquired.attempt;
   } catch (error) {
-    if (acquired.reusingWorkTab && error === workTabUnavailable) {
-      // No navigation or page step has run. Keep the previous tab and replace its work-tab slot.
-      return handleOpenCommand(req, cancelToken, true);
-    }
     throw {
       code: error?.code,
       message: error?.message || String(error),
@@ -742,8 +746,16 @@ function moreRestrictiveSiteRule(a, b) {
   return (rank[b] || 0) > (rank[a] || 0) ? b : a;
 }
 
+function hasGovernedSiteRules(rules) {
+  if (!rules || typeof rules !== "object") return false;
+  return rules.mode === "allow"
+    || (Array.isArray(rules.deniedSites) && rules.deniedSites.length > 0)
+    || (Array.isArray(rules.readOnlySites) && rules.readOnlySites.length > 0)
+    || (Array.isArray(rules.askSites) && rules.askSites.length > 0);
+}
+
 async function navigateAndObserveOpenTab(req, tab, targetUrl, {
-  openSteps, needsNavigation, armDialogs, createdByUsemac, reusingWorkTab, cancelToken
+  openSteps, needsNavigation, armDialogs, createdByUsemac, cancelToken
 }) {
   const openSession = getOrCreateTabSession(tab.id);
   const consoleSeqStart = openSession.consoleSeq;
@@ -819,9 +831,15 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     return restrictedResponse(current, restriction);
   }
 
-  // Evaluate synced TargetRules against the final committed tab URL before running inline mutations.
-  const committedUrl = current.url || targetUrl;
-  let effectiveRule = evaluateSiteRule(committedUrl, state.siteRules);
+  // Evaluate synced TargetRules against the final tab URL (including pendingUrl) and preNavRule before running inline mutations.
+  const rawTabUrl = effectiveTabUrl(current);
+  const unresolvedBlank = targetUrl !== "about:blank" && (!rawTabUrl || rawTabUrl === "about:blank");
+  const committedUrl = rawTabUrl || targetUrl;
+  const stillNavigating = Boolean(unresolvedBlank || current?.status === "loading" || current?.pendingUrl);
+  let effectiveRule = moreRestrictiveSiteRule(preNavRule, evaluateSiteRule(committedUrl, state.siteRules));
+  if (current?.url && current.url !== committedUrl) {
+    effectiveRule = moreRestrictiveSiteRule(effectiveRule, evaluateSiteRule(current.url, state.siteRules));
+  }
   if (effectiveRule !== "denied" && openSteps.length > 0 && state.siteRules) {
     for (const st of openSteps) {
       if (st && (st.action === "openURL" || st.action === "navigate")) {
@@ -830,14 +848,12 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     }
   }
   const hasInlineMutations = req.emulation !== undefined || req.autoDismissOverlays === true || openSteps.length > 0;
+  const deferForPendingNavigation = hasInlineMutations && stillNavigating && hasGovernedSiteRules(state.siteRules);
   let deferredMutationsForRule = null;
-  if (effectiveRule !== "allowed") {
+  if (effectiveRule !== "allowed" || deferForPendingNavigation) {
     if (emulationApplied) {
       await applyTabEmulation(tab.id, openSession, { preset: "reset" }, { allowUnpersistedOwner: createdByUsemac }).catch(() => {});
       emulationApplied = false;
-    }
-    if (hasInlineMutations) {
-      deferredMutationsForRule = effectiveRule;
     }
     // Denied destination: do not stream, observe, or execute inline mutations — Swift enforces TARGET_BLOCKED.
     if (effectiveRule === "denied") {
@@ -848,10 +864,10 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
         tabId: tab.id,
         windowId: current.windowId ?? tab.windowId ?? null,
         profileName: state.profileName,
-        url: committedUrl,
+        url: unresolvedBlank ? targetUrl : committedUrl,
         title: current.title || "",
         createdTab: Boolean(createdByUsemac),
-        ...(deferredMutationsForRule ? { deferredMutationsForRule } : {}),
+        deferredMutationsForRule: "denied",
         screenshotBase64: null,
         screenshotWidth: null,
         screenshotHeight: null,
@@ -859,6 +875,17 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
         actionResult: null,
         error: null
       };
+    }
+    if (hasInlineMutations) {
+      if (effectiveRule !== "allowed") {
+        deferredMutationsForRule = effectiveRule;
+      } else {
+        // Navigation did not finish settling before waitForTabLoad timed out while site rules are active:
+        // conservatively defer inline mutations so Swift validates the final committed URL before acting.
+        deferredMutationsForRule = Array.isArray(state.siteRules?.askSites) && state.siteRules.askSites.length > 0
+          ? "ask"
+          : "loading";
+      }
     }
   }
 
@@ -883,7 +910,8 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     includeScreenshot: req.includeScreenshot === true || req.returnImageContent === true,
     fullResolution: req.fullResolution === true,
     viewportWidth: req.viewportWidth,
-    viewportHeight: req.viewportHeight
+    viewportHeight: req.viewportHeight,
+    ...(typeof req.preferCdpAx === "boolean" ? { preferCdpAx: req.preferCdpAx } : {})
   };
 
   try {
@@ -905,7 +933,13 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
         tab.id,
         req.maxElements || 280,
         effectiveOpenSteps.length > 0
-          ? { includeText: false, includeTables: false, includeOffscreen: req.includeOffscreen === true, observationMode: "interactive" }
+          ? {
+              includeText: false,
+              includeTables: false,
+              includeOffscreen: req.includeOffscreen === true,
+              observationMode: "interactive",
+              ...(typeof req.preferCdpAx === "boolean" ? { preferCdpAx: req.preferCdpAx } : {})
+            }
           : openObserveOpts
       );
       tabInfo = initial.tab || tabInfo;
@@ -951,7 +985,8 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
       const { stepResults, allSucceeded, cancelled } = await runActionStepsPipeline(tab.id, effectiveOpenSteps, {
         stopOnError: req.stopOnError !== false,
         cancelToken,
-        captureSemanticTargets: req.captureSemanticTargets === true
+        captureSemanticTargets: req.captureSemanticTargets === true,
+        deferSettle: typeof req.deferSettle === "boolean" ? req.deferSettle : undefined
       });
 
       if (cancelled || isCancelled(tab.id, cancelToken)) {
@@ -1032,6 +1067,12 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     }, openSession, consoleSeqStart);
   }
 
+  const tabInfoUrl = effectiveTabUrl(tabInfo);
+  const useCommittedPending = Boolean(current?.pendingUrl && (!tabInfoUrl || tabInfoUrl === current.url));
+  const finalUrl = useCommittedPending
+    ? committedUrl
+    : ((tabInfoUrl && (tabInfoUrl !== "about:blank" || targetUrl === "about:blank")) ? tabInfoUrl : committedUrl);
+
   return {
     type: "response",
     id: req.id,
@@ -1039,7 +1080,7 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     tabId: tab.id,
     windowId: tabInfo?.windowId ?? current.windowId ?? null,
     profileName: state.profileName,
-    url: tabInfo?.url || targetUrl,
+    url: finalUrl,
     title: tabInfo?.title || snapshot?.app?.windowTitle || "",
     createdTab: Boolean(createdByUsemac),
     ...(deferredMutationsForRule ? { deferredMutationsForRule } : {}),
@@ -1067,7 +1108,8 @@ async function handleObserveCommand(req, preResolvedTab = null) {
     includeScreenshot: req.includeScreenshot === true || req.returnImageContent === true,
     fullResolution: req.fullResolution === true,
     viewportWidth: req.viewportWidth,
-    viewportHeight: req.viewportHeight
+    viewportHeight: req.viewportHeight,
+    ...(typeof req.preferCdpAx === "boolean" ? { preferCdpAx: req.preferCdpAx } : {})
   });
   resetIdleTimer(tab.id);
 
@@ -1118,7 +1160,8 @@ async function executeActBatch(req, tab, session, cancelToken) {
   const { stepResults, allSucceeded, cancelled } = await runActionStepsPipeline(tab.id, steps, {
     stopOnError,
     cancelToken,
-    captureSemanticTargets: req.captureSemanticTargets === true
+    captureSemanticTargets: req.captureSemanticTargets === true,
+    deferSettle: typeof req.deferSettle === "boolean" ? req.deferSettle : undefined
   });
 
   if (cancelled || isCancelled(tab.id, cancelToken)) {
@@ -1210,7 +1253,8 @@ async function executeActBatch(req, tab, session, cancelToken) {
       includeScreenshot: wantScreenshot,
       fullResolution: req.fullResolution === true,
       viewportWidth: req.viewportWidth,
-      viewportHeight: req.viewportHeight
+      viewportHeight: req.viewportHeight,
+      ...(typeof req.preferCdpAx === "boolean" ? { preferCdpAx: req.preferCdpAx } : {})
     });
     observation = observed.snapshot;
     tabInfo = observed.tab || tabInfo;

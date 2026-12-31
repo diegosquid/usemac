@@ -119,15 +119,29 @@ async function sendProfileInfo(includeTabsSnapshot = false) {
     tabCount: allTabs.length
   });
   if (includeTabsSnapshot) {
+    let usemacGroupIds = new Set();
+    let ownedIds = new Set();
+    try {
+      usemacGroupIds = await legacyGroupIds();
+    } catch (_) {}
+    try {
+      await ownedTabIdsUpdates;
+      ownedIds = await loadOwnedTabIds();
+    } catch (_) {}
+    if (state.authState !== "ready") {
+      return;
+    }
     sendWS({
       type: "tabs_snapshot",
+      lastTabId: state.lastTabId ?? null,
       tabs: allTabs
         .filter((t) => Number.isInteger(t?.id))
         .map((t) => ({
           tabId: t.id,
           url: effectiveTabUrl(t),
-          loading: t.status === "loading",
-          active: Boolean(t.active)
+          loading: Boolean(t.status === "loading" || t.pendingUrl),
+          active: Boolean(t.active),
+          usemac: Boolean(ownedIds.has(t.id) || (t.groupId != null && usemacGroupIds.has(t.groupId)))
         }))
     });
   }

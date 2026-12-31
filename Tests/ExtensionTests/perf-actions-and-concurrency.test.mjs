@@ -241,9 +241,10 @@ test("ready syncs siteRules, advertises site_rules + cdp_ax capabilities, and pu
 
   const snapshotMsg = sb.sent.find((f) => f.type === "tabs_snapshot");
   assert.ok(snapshotMsg, "tabs_snapshot sent right after ready");
+  assert.equal(snapshotMsg.lastTabId, null);
   assert.deepEqual(snapshotMsg.tabs, [
-    { tabId: 101, url: "https://alpha.example/home", loading: false, active: true },
-    { tabId: 102, url: "https://beta.example/dest", loading: true, active: false }
+    { tabId: 101, url: "https://alpha.example/home", loading: false, active: true, usemac: false },
+    { tabId: 102, url: "https://beta.example/dest", loading: true, active: false, usemac: false }
   ]);
   assert.equal(sb.call("evaluateSiteRule", "https://sub.vault.example/login"), "denied");
   assert.equal(sb.call("evaluateSiteRule", "https://www.docs.example/a"), "readOnly");
@@ -405,6 +406,159 @@ test("browser_open gates inline steps, autoDismissOverlays, and emulation by syn
   assert.equal(askRes.deferredMutationsForRule, "ask");
   assert.equal(askRes.actionResult, null);
   assert.ok(askRes.snapshot, "snapshot returned for Ask approval flow");
+});
+
+test("tabs_snapshot includes lastTabId and per-tab usemac ownership matching handleTabsCommand", async (t) => {
+  const sb = createBackgroundSandbox({
+    tabs: [
+      { id: 201, windowId: 1, url: "https://personal.example/", active: true, status: "complete" },
+      { id: 202, windowId: 1, url: "https://work.example/", active: false, status: "complete" },
+      { id: 203, windowId: 1, url: "https://legacy-group.example/", active: false, status: "complete", groupId: 700, pendingUrl: "https://legacy-group.example/next" }
+    ],
+    groups: [{ id: 700, windowId: 1, title: "UseMac", color: "blue" }],
+    windows: [{ id: 1, focused: true }],
+    session: {
+      usemacGroupIdsByWindow: { "1": 700 }
+    }
+  });
+  t.after(() => sb.dispose());
+
+  sb.markReady();
+  sb.eval(`
+    state.lastTabId = 202;
+    state.authState = "authenticating";
+    state.awaitingAuthResult = true;
+    state.ws.onmessage({ data: JSON.stringify({
+      type: "ready",
+      ownedTabIds: [202]
+    }) });
+  `);
+  await sleep(15);
+
+  const snapshotMsg = sb.sent.find((f) => f.type === "tabs_snapshot");
+  assert.ok(snapshotMsg, "tabs_snapshot emitted after ready");
+  assert.equal(snapshotMsg.lastTabId, 202, "carries state.lastTabId");
+  assert.deepEqual(snapshotMsg.tabs, [
+    { tabId: 201, url: "https://personal.example/", loading: false, active: true, usemac: false },
+    { tabId: 202, url: "https://work.example/", loading: false, active: false, usemac: true },
+    { tabId: 203, url: "https://legacy-group.example/next", loading: true, active: false, usemac: true }
+  ]);
+});
+
+test("browser_open inspects pendingUrl, combines preNavRule, and conservatively defers inline mutations while still loading or on about:blank", async (t) => {
+  const sb = createBackgroundSandbox({
+    tabs: [{ id: 1, windowId: 1, url: "https://example.com/", active: true }],
+    windows: [{ id: 1, focused: true }]
+  });
+  t.after(() => sb.dispose());
+
+  // Override waitForTabLoad in this test to simulate a timed-out navigation leaving tab in various pending/loading states.
+  sb.eval(`
+    globalThis.__openNavOverride = null;
+    waitForTabLoad = async (tabId) => {
+      const live = await chrome.tabs.get(tabId);
+      return globalThis.__openNavOverride ? { ...live, ...globalThis.__openNavOverride } : live;
+    };
+  `);
+
+  await sb.deliver({
+    type: "site_rules",
+    siteRules: {
+      mode: "deny",
+      deniedSites: ["vault.example"],
+      readOnlySites: ["readonly.example"],
+      askSites: [],
+      allowedSites: []
+    }
+  });
+
+  // 1) Timed out on about:blank with pendingUrl pointing to a denied site -> blocks with deferredMutationsForRule: "denied" and rolls back emulation
+  sb.eval(`globalThis.__openNavOverride = { url: "about:blank", pendingUrl: "https://vault.example/login", status: "loading" };`);
+  const pendingDenied = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "open",
+    url: "https://redir.example/start",
+    stream: false,
+    emulation: { colorScheme: "dark" },
+    steps: [{ action: "wait", durationMs: 1 }]
+  })).response;
+  assert.equal(pendingDenied.ok, true);
+  assert.equal(pendingDenied.url, "https://vault.example/login");
+  assert.equal(pendingDenied.deferredMutationsForRule, "denied");
+  assert.equal(pendingDenied.actionResult, null);
+  assert.equal(pendingDenied.snapshot, null);
+  assert.equal(sb.eval(`state.tabSessions.get(${pendingDenied.tabId})?.emulation`), null, "emulation rolled back on pendingUrl denied");
+
+  // 2) Timed out with pendingUrl pointing to a readOnly site -> defers mutations with deferredMutationsForRule: "readOnly" and reports pendingUrl
+  sb.eval(`globalThis.__openNavOverride = { url: "https://redir.example/start", pendingUrl: "https://readonly.example/doc", status: "loading" };`);
+  const pendingRo = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "open",
+    url: "https://redir.example/start",
+    stream: false,
+    steps: [{ action: "wait", durationMs: 1 }]
+  })).response;
+  assert.equal(pendingRo.ok, true);
+  assert.equal(pendingRo.url, "https://readonly.example/doc");
+  assert.equal(pendingRo.deferredMutationsForRule, "readOnly");
+  assert.equal(pendingRo.actionResult, null);
+  assert.ok(pendingRo.snapshot, "readOnly snapshot still captured");
+
+  // 3) Allowed targetUrl still on about:blank (no pendingUrl) while deniedSites are active -> defers inline mutations conservatively ("loading")
+  sb.eval(`globalThis.__openNavOverride = { url: "about:blank", pendingUrl: undefined, status: "loading" };`);
+  const unresolvedBlank = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "open",
+    url: "https://redir.example/slow",
+    stream: false,
+    emulation: { colorScheme: "dark" },
+    steps: [{ action: "wait", durationMs: 1 }]
+  })).response;
+  assert.equal(unresolvedBlank.ok, true);
+  assert.equal(unresolvedBlank.deferredMutationsForRule, "loading");
+  assert.equal(unresolvedBlank.actionResult, null);
+  assert.equal(sb.eval(`state.tabSessions.get(${unresolvedBlank.tabId})?.emulation`), null, "emulation rolled back while unresolved");
+
+  // 4) preNavRule ("ask") combined with about:blank -> preserves "ask" instead of treating about:blank as "allowed"
+  await sb.deliver({
+    type: "site_rules",
+    siteRules: {
+      mode: "deny",
+      deniedSites: ["vault.example"],
+      readOnlySites: [],
+      askSites: ["bank.example"],
+      allowedSites: []
+    }
+  });
+  sb.eval(`globalThis.__openNavOverride = { url: "about:blank", pendingUrl: undefined, status: "complete" };`);
+  const preNavAsk = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "open",
+    url: "https://bank.example/transfer",
+    stream: false,
+    steps: [{ action: "wait", durationMs: 1 }]
+  })).response;
+  assert.equal(preNavAsk.ok, true);
+  assert.equal(preNavAsk.deferredMutationsForRule, "ask");
+  assert.equal(preNavAsk.actionResult, null);
+
+  // 5) Allowed targetUrl still status: "loading" when askSites are configured -> conservatively defers with "ask" so Swift validates Ask approval
+  sb.eval(`globalThis.__openNavOverride = { url: "https://redir.example/slow", pendingUrl: undefined, status: "loading" };`);
+  const loadingWithAsk = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "open",
+    url: "https://redir.example/slow",
+    stream: false,
+    steps: [{ action: "wait", durationMs: 1 }]
+  })).response;
+  assert.equal(loadingWithAsk.ok, true);
+  assert.equal(loadingWithAsk.deferredMutationsForRule, "ask");
+  assert.equal(loadingWithAsk.actionResult, null);
 });
 
 // =================================================================================================
@@ -703,6 +857,73 @@ test("onscreen click merges refresh+probe and post-rAF+probe read, skips pre-cli
   const probeRead = evals.find((e) => e.expr.startsWith('globalThis["__usemacClickProbe_'));
   assert.ok(probeRead && probeRead.expr.includes("(0)"), `deferred intermediate click should read probe with (0), got ${probeRead?.expr}`);
   assert.equal(probeRead.awaitPromise, false);
+
+  // Explicit request-level deferSettle: false disables auto-deferring even on [click, pressKey]!
+  evals.length = 0;
+  const noDeferBatch = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "act",
+    tabId: TAB,
+    returnObservation: false,
+    deferSettle: false,
+    steps: [{ action: "click", selector: "#btn" }, { action: "pressKey", key: "Enter" }]
+  })).response;
+  assert.equal(noDeferBatch.actionResult.success, true);
+  const noDeferProbe = evals.find((e) => e.expr.startsWith('globalThis["__usemacClickProbe_'));
+  assert.ok(noDeferProbe && noDeferProbe.expr.includes("(40)"), `deferSettle: false should settle click with (40), got ${noDeferProbe?.expr}`);
+  assert.equal(noDeferProbe.awaitPromise, true);
+
+  // Explicit request-level deferSettle: true enables deferred settle even on a standalone [click]!
+  evals.length = 0;
+  const forceDeferSingle = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "act",
+    tabId: TAB,
+    returnObservation: false,
+    deferSettle: true,
+    steps: [{ action: "click", selector: "#btn" }]
+  })).response;
+  assert.equal(forceDeferSingle.actionResult.success, true);
+  const forceDeferProbe = evals.find((e) => e.expr.startsWith('globalThis["__usemacClickProbe_'));
+  assert.ok(forceDeferProbe && forceDeferProbe.expr.includes("(0)"), `deferSettle: true should defer click probe with (0), got ${forceDeferProbe?.expr}`);
+  assert.equal(forceDeferProbe.awaitPromise, false);
+
+  // browser_open forwards req.deferSettle into runActionStepsPipeline as well!
+  evals.length = 0;
+  const openNoDefer = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "open",
+    tabId: TAB,
+    url: "https://app.example/click",
+    stream: false,
+    observationMode: "none",
+    deferSettle: false,
+    steps: [{ action: "click", selector: "#btn" }, { action: "pressKey", key: "Enter" }]
+  })).response;
+  assert.equal(openNoDefer.ok, true, JSON.stringify(openNoDefer.error));
+  const openNoDeferProbe = evals.find((e) => e.expr.startsWith('globalThis["__usemacClickProbe_'));
+  assert.ok(openNoDeferProbe && openNoDeferProbe.expr.includes("(40)"), `open deferSettle: false should settle with (40), got ${openNoDeferProbe?.expr}`);
+  assert.equal(openNoDeferProbe.awaitPromise, true);
+
+  evals.length = 0;
+  const openForceDefer = (await sb.request({
+    type: "request",
+    id: nextId(),
+    command: "open",
+    tabId: TAB,
+    url: "https://app.example/click",
+    stream: false,
+    observationMode: "none",
+    deferSettle: true,
+    steps: [{ action: "click", selector: "#btn" }]
+  })).response;
+  assert.equal(openForceDefer.ok, true, JSON.stringify(openForceDefer.error));
+  const openForceDeferProbe = evals.find((e) => e.expr.startsWith('globalThis["__usemacClickProbe_'));
+  assert.ok(openForceDeferProbe && openForceDeferProbe.expr.includes("(0)"), `open deferSettle: true should defer with (0), got ${openForceDeferProbe?.expr}`);
+  assert.equal(openForceDeferProbe.awaitPromise, false);
 });
 
 test("fast 1-eval setValue uses virtual paste without CDP mouse/insertText, and batched fillForm fills 4 fields in 1 eval", async (t) => {

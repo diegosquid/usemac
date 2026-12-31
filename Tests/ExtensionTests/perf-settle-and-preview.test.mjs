@@ -504,3 +504,105 @@ test("withTabIndicatorHidden fast-paths hidden tabs without waiting on queued re
   assert.ok(visMs < 85, `visible hide capped at 35ms instead of 120ms (took ${visMs.toFixed(1)}ms)`);
   assert.equal(page.shown, true, "pill restored after capture");
 });
+
+// --- 7. Regression: tab_url loading preservation + concurrent eviction safety ---
+
+test("onCreated and onUpdated tab_url emitters always send boolean loading (preserving loading: true mid-navigation)", async (t) => {
+  const sb = createBackgroundSandbox({
+    tabs: [{ id: TAB, windowId: 1, url: "https://old.example/", status: "complete", active: true }],
+    windows: [{ id: 1, focused: true }]
+  });
+  t.after(() => sb.dispose());
+  sb.markReady();
+
+  // 1) onCreated with status: "loading" or pendingUrl emits loading: true; settled blank emits loading: false
+  sb.call("emitTabCreatedUrl", {
+    id: 501,
+    windowId: 1,
+    url: "about:blank",
+    pendingUrl: "https://dest.example/",
+    title: "",
+    status: "loading",
+    active: false
+  });
+  sb.call("emitTabCreatedUrl", {
+    id: 502,
+    windowId: 1,
+    url: "https://ready.example/",
+    title: "Ready",
+    status: "complete",
+    active: false
+  });
+
+  // 2) onUpdated with URL/title change while tab.status === "loading" MUST emit loading: true (never undefined)
+  sb.events.tabsUpdated.emit(
+    TAB,
+    { url: "https://mid.example/step1" },
+    { id: TAB, windowId: 1, url: "https://mid.example/step1", title: "Loading...", status: "loading", active: true }
+  );
+  sb.events.tabsUpdated.emit(
+    TAB,
+    { title: "Almost there" },
+    { id: TAB, windowId: 1, url: "https://mid.example/step1", pendingUrl: "https://final.example/dest", title: "Almost there", status: "complete", active: true }
+  );
+  // 3) onUpdated with SPA URL change when status === "complete" and no pendingUrl emits loading: false
+  sb.events.tabsUpdated.emit(
+    TAB,
+    { url: "https://final.example/dest#v2" },
+    { id: TAB, windowId: 1, url: "https://final.example/dest#v2", title: "Done", status: "complete", active: true }
+  );
+
+  const tabUrlMsgs = sb.sent.filter((f) => f.type === "tab_url");
+  assert.equal(tabUrlMsgs.length, 5);
+  assert.equal(tabUrlMsgs[0].tabId, 501);
+  assert.equal(tabUrlMsgs[0].loading, true);
+  assert.equal(tabUrlMsgs[1].tabId, 502);
+  assert.equal(tabUrlMsgs[1].loading, false);
+  assert.equal(tabUrlMsgs[2].url, "https://mid.example/step1");
+  assert.equal(tabUrlMsgs[2].loading, true, "URL change while tab.status === 'loading' keeps loading: true");
+  assert.equal(tabUrlMsgs[3].pendingUrl, "https://final.example/dest");
+  assert.equal(tabUrlMsgs[3].loading, true, "title change with pendingUrl keeps loading: true");
+  assert.equal(tabUrlMsgs[4].url, "https://final.example/dest#v2");
+  assert.equal(tabUrlMsgs[4].loading, false, "settled SPA URL change sends loading: false");
+});
+
+test("evictOldestSessionIfNeeded marks evicting synchronously so >8 concurrent attaches never evict the same tab twice", async (t) => {
+  const tabs = Array.from({ length: 11 }, (_, i) => ({
+    id: 300 + i,
+    windowId: 1,
+    url: `https://example.com/p${i}`,
+    active: i === 0
+  }));
+  const sb = createBackgroundSandbox({ tabs, windows: [{ id: 1, focused: true }] });
+  t.after(() => sb.dispose());
+  sb.markReady();
+
+  // Fill all 8 concurrent attached slots with deterministic ascending timestamps.
+  for (let i = 0; i < 8; i++) {
+    await sb.call("ensureAttached", 300 + i);
+    sb.eval(`state.tabSessions.get(${300 + i}).lastActiveAt = ${1000 + i * 10};`);
+  }
+  assert.equal(sb.attached.size, 8);
+
+  // Add async delay to detach so concurrent evictOldestSessionIfNeeded calls overlap mid-eviction.
+  const origDetach = sb.chrome.debugger.detach;
+  sb.chrome.debugger.detach = async (target) => {
+    await sleep(25);
+    return origDetach(target);
+  };
+
+  // Fire 3 concurrent attaches beyond the 8-tab cap.
+  await Promise.all([
+    sb.call("ensureAttached", 308),
+    sb.call("ensureAttached", 309),
+    sb.call("ensureAttached", 310)
+  ]);
+
+  const evictedEvents = sb.sent.filter((f) => f.type === "stream_stopped" && f.reason === "evicted");
+  const evictedIds = evictedEvents.map((f) => f.tabId).sort((a, b) => a - b);
+  assert.deepEqual(evictedIds, [300, 301, 302], "each concurrent attach evicted a distinct oldest tab");
+  assert.equal(sb.attached.size, 8, "attached tab count never exceeds MAX_CONCURRENT_ATTACHED_TABS (8)");
+  assert.equal(sb.attached.has(308), true);
+  assert.equal(sb.attached.has(309), true);
+  assert.equal(sb.attached.has(310), true);
+});

@@ -913,6 +913,14 @@ function isRectInViewportBounds(rect, vpW, vpH) {
   return rect.y + rect.height > 0 && rect.y < vpH && rect.x + rect.width > 0 && rect.x < vpW;
 }
 
+function hasElementContentFilter(filter) {
+  if (!filter || typeof filter !== "object") return false;
+  return Boolean(
+    (typeof filter.role === "string" && filter.role.trim() !== "") ||
+    (typeof filter.text === "string" && filter.text.trim() !== "")
+  );
+}
+
 function matchesCdpObservationFilter(mappedRole, axRole, domMeta, title, value, offscreen, filter) {
   if (!filter) return true;
   if (filter.viewportOnly === true && offscreen) return false;
@@ -986,6 +994,7 @@ function processAXTreeForFrame({
   let textLen = 0;
   let focusedElementId = null;
   let syntheticAxCounter = 0;
+  const suppressAxNodes = hasElementContentFilter(filter);
   const visited = new Set();
 
   function walk(axNode, depth, parentOutId, activeOverlayBackendId) {
@@ -1152,14 +1161,15 @@ function processAXTreeForFrame({
       }
     }
 
-    // Emit compact AX node for Swift BrowserAXCompactor (skip empty presentation/none wrappers and offscreen nodes when culled).
+    // Emit compact AX node for Swift BrowserAXCompactor (skip empty presentation/none wrappers, offscreen nodes when culled,
+    // and whenever a role/text element filter is active so unfiltered axOutline never overrides filtered elements).
     const allowOffscreenAx = includeOffscreen && filter?.viewportOnly !== true;
     const lowerRole = axRole.toLowerCase();
     const isPresentation = lowerRole === "none" || lowerRole === "presentation";
     let myOutId = parentOutId;
     let nextDepth = depth;
     const skipOffscreenAx = !allowOffscreenAx && offscreen && hasUsableBounds;
-    if (!isPresentation && !skipOffscreenAx && compactAxNodes.length < maxAxOut) {
+    if (!suppressAxNodes && !isPresentation && !skipOffscreenAx && compactAxNodes.length < maxAxOut) {
       const states = [];
       if (focused) states.push("focused");
       if (!enabled) states.push("disabled");
@@ -1173,14 +1183,16 @@ function processAXTreeForFrame({
       if (props.modal) states.push("modal");
       if (offscreen) states.push("offscreen");
 
-      const outId = refId || `ax:${++syntheticAxCounter}`;
+      const outId = refId || `${targetKey || "top"}:ax:${++syntheticAxCounter}`;
       const compactNode = {
-        id: outId,
         nodeId: outId,
         depth,
         role: axRole || "generic"
       };
-      if (refId) compactNode.refId = refId;
+      if (refId) {
+        compactNode.id = refId;
+        compactNode.refId = refId;
+      }
       if (bId != null) compactNode.backendNodeId = bId;
       if (targetKey && targetKey !== "top") compactNode.targetId = targetKey;
       if (parentOutId != null) compactNode.parentId = parentOutId;
@@ -1707,7 +1719,7 @@ async function observeTabViaCDPAX(tabId, optionsOrMax = {}, maybeOptions = null)
     url: mm.url || "",
     focusedElementId,
     elements: selectedElements,
-    axNodes: allAxNodes,
+    axNodes: hasElementContentFilter(filter) ? null : allAxNodes,
     offscreenCount: totalOffscreenCount,
     overlayHighConfidence,
     pageState,
