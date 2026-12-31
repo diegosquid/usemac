@@ -645,7 +645,7 @@ public final class ActionExecutor: @unchecked Sendable {
 
     private func isMutatingStep(_ step: ActionStep) -> Bool {
         switch step.action {
-        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .waitForHuman, .assert, .scrollUntil:
+        case .target, .scroll, .hover, .wait, .scrollIntoView, .waitFor, .waitForHuman, .assert, .scrollUntil, .extract:
             return false
         case .openURL, .navigate, .click, .doubleClick, .rightClick, .setValue, .type, .pressKey, .focus, .uploadFile, .axAction, .fillForm, .menuAction, .drag, .saveFile:
             return true
@@ -711,6 +711,14 @@ public final class ActionExecutor: @unchecked Sendable {
         case .menuAction:
             return await performMenuAction(step: step, targetApp: targetApp, siteRuleGuard: siteRuleGuard)
 
+        case .extract:
+            return StepOutcome(
+                success: false,
+                mechanism: "dispatch",
+                message: "extract step is only supported in Chrome (browser_act / browser_open).",
+                errorCode: "INVALID_ARGUMENT"
+            )
+
         default:
             break
         }
@@ -759,7 +767,7 @@ public final class ActionExecutor: @unchecked Sendable {
             outcome = await performDrag(step: step, resolved: resolved, targetApp: targetApp, onOverlayEvent: onOverlayEvent)
         case .saveFile:
             outcome = await performNativeSaveFile(step: step, resolved: resolved, targetApp: targetApp, onOverlayEvent: onOverlayEvent)
-        case .target, .wait, .waitFor, .waitForHuman, .openURL, .navigate, .assert, .scrollUntil, .fillForm, .menuAction:
+        case .target, .wait, .waitFor, .waitForHuman, .openURL, .navigate, .assert, .scrollUntil, .fillForm, .menuAction, .extract:
             outcome = StepOutcome(success: false, mechanism: "dispatch", message: "Unreachable step type")
         }
 
@@ -1207,6 +1215,9 @@ public final class ActionExecutor: @unchecked Sendable {
         case .saveFile:
             let fileName = step.files?.first.map { URL(fileURLWithPath: $0).lastPathComponent } ?? ""
             return fileName.isEmpty ? "Saved file" : "Saved \(clippedText(fileName, limit: 28))"
+        case .extract:
+            let mode = step.mode?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (mode?.isEmpty == false) ? "Extracted \(mode!)" : "Extracted page data"
         }
     }
 

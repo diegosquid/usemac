@@ -4,8 +4,10 @@
 // user had open (reached through tabId) are never closed. Kept in session storage so a service-worker
 // restart does not forget them.
 const OWNED_TABS_KEY = "usemacOwnedTabIds";
-const workTabUnavailable = Symbol("work tab unavailable");
 let ownedTabIdsUpdates = Promise.resolve();
+let ownedTabIdsCache = null;
+let ownedTabIdsLoadPromise = null;
+const pendingOwnedTabIds = new Set();
 
 // A restore, an open, and a task cleanup can arrive on different command queues.
 function enqueueOwnedTabIdsUpdate(update) {
@@ -14,13 +16,30 @@ function enqueueOwnedTabIdsUpdate(update) {
   return next;
 }
 
-async function loadOwnedTabIds() {
-  try {
-    const stored = await chrome.storage.session.get(OWNED_TABS_KEY);
-    return new Set(Array.isArray(stored?.[OWNED_TABS_KEY]) ? stored[OWNED_TABS_KEY] : []);
-  } catch (_) {
-    return new Set();
+async function loadPersistedOwnedTabIds() {
+  if (ownedTabIdsCache === null) {
+    if (!ownedTabIdsLoadPromise) {
+      ownedTabIdsLoadPromise = (async () => {
+        try {
+          const stored = await chrome.storage.session.get(OWNED_TABS_KEY);
+          ownedTabIdsCache = new Set(Array.isArray(stored?.[OWNED_TABS_KEY]) ? stored[OWNED_TABS_KEY] : []);
+        } catch (_) {
+          ownedTabIdsCache = new Set();
+        } finally {
+          ownedTabIdsLoadPromise = null;
+        }
+        return ownedTabIdsCache;
+      })();
+    }
+    await ownedTabIdsLoadPromise;
   }
+  return new Set(ownedTabIdsCache);
+}
+
+async function loadOwnedTabIds() {
+  const out = await loadPersistedOwnedTabIds();
+  for (const id of pendingOwnedTabIds) out.add(id);
+  return out;
 }
 
 async function assertEmulationTabOwned(tabId) {
@@ -33,23 +52,27 @@ async function assertEmulationTabOwned(tabId) {
 }
 
 async function saveOwnedTabIds(ids) {
+  ownedTabIdsCache = new Set(ids);
   try {
-    await chrome.storage.session.set({ [OWNED_TABS_KEY]: Array.from(ids) });
+    await chrome.storage.session.set({ [OWNED_TABS_KEY]: Array.from(ownedTabIdsCache) });
   } catch (_) {}
 }
 
-async function markTabOwned(tabId) {
-  if (tabId == null) return;
+function markTabOwned(tabId) {
+  if (tabId == null) return Promise.resolve();
+  pendingOwnedTabIds.add(tabId);
   return enqueueOwnedTabIdsUpdate(async () => {
-    const ids = await loadOwnedTabIds();
+    const ids = await loadPersistedOwnedTabIds();
     ids.add(tabId);
+    pendingOwnedTabIds.delete(tabId);
     await saveOwnedTabIds(ids);
   });
 }
 
 async function forgetOwnedTab(tabId) {
+  pendingOwnedTabIds.delete(tabId);
   return enqueueOwnedTabIdsUpdate(async () => {
-    const ids = await loadOwnedTabIds();
+    const ids = await loadPersistedOwnedTabIds();
     if (ids.delete(tabId)) {
       await saveOwnedTabIds(ids);
       await dissolveFinishedGroups(new Set([tabId]));
@@ -61,7 +84,7 @@ async function syncOwnedTabIdsFromDaemon(tabIds) {
   if (!Array.isArray(tabIds) || tabIds.length === 0) return;
   const candidates = new Set(tabIds.filter((id) => Number.isInteger(id) && id > 0));
   return enqueueOwnedTabIdsUpdate(async () => {
-    const owned = await loadOwnedTabIds();
+    const owned = await loadPersistedOwnedTabIds();
     const previousSize = owned.size;
     for (const id of candidates) {
       if (!owned.has(id) && await getTabOrNull(id)) owned.add(id);
@@ -117,11 +140,14 @@ async function canReuseWorkTab(tab, expectedURL, currentRequestId) {
   if (!tab || tab.url !== expectedURL || tab.pendingUrl || tab.pinned || tabHasActiveWork(tab.id, currentRequestId) || state.userCancelledTabs.has(tab.id)
       || !(await loadOwnedTabIds()).has(tab.id)) return false;
   try {
-    const focused = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
-    if (!focused || (focused.focused && tab.active && focused.id === tab.windowId) || await hasPersonalGroup(tab)) return false;
-    const downloads = await queryActiveDownloads();
+    const [focused, personalGroup, downloads] = await Promise.all([
+      chrome.windows.getLastFocused({ windowTypes: ["normal"] }),
+      hasPersonalGroup(tab),
+      queryActiveDownloads()
+    ]);
+    if (!focused || (focused.focused && tab.active && focused.id === tab.windowId) || personalGroup || !downloads) return false;
     const latest = await getTabOrNull(tab.id);
-    return Boolean(downloads && latest && latest.url === expectedURL && !latest.pendingUrl
+    return Boolean(latest && latest.url === expectedURL && !latest.pendingUrl
       && !latest.pinned && latest.groupId === tab.groupId
       && latest.windowId === tab.windowId && !tabHasActiveWork(tab.id, currentRequestId)
       && !(focused.focused && latest.active && focused.id === latest.windowId)
@@ -322,10 +348,55 @@ function addBatchConsoleErrors(actionResult, session, sinceSeq) {
   return actionResult;
 }
 
-async function runActionStepsPipeline(tabId, steps, { stopOnError = true, cancelToken = null } = {}) {
+function stepsReferenceElementId(steps) {
+  if (!Array.isArray(steps)) return false;
+  for (const st of steps) {
+    if (!st || typeof st !== "object") continue;
+    if (typeof st.elementId === "string" && st.elementId.trim()) return true;
+    if (typeof st.toElementId === "string" && st.toElementId.trim()) return true;
+    if (Array.isArray(st.fields) && st.fields.some((f) => typeof f?.elementId === "string" && f.elementId.trim())) return true;
+  }
+  return false;
+}
+
+function shouldDeferStepSettle(steps, index, batchDeferSettle = undefined) {
+  const step = steps[index];
+  if (!step) return false;
+  if (step.deferSettle === true) return true;
+  if (step.deferSettle === false) return false;
+  if (batchDeferSettle === false) return false;
+  const deferrable = ["click", "doubleClick", "rightClick", "hover", "fillForm"].includes(step.action);
+  if (batchDeferSettle === true) {
+    return deferrable;
+  }
+  if (index >= steps.length - 1) return false;
+  const nextStep = steps[index + 1];
+  if (!nextStep) return false;
+  // Auto-defer intermediate settle before rapid input/wait steps that don't require a fresh frame first.
+  if (deferrable) {
+    return ["type", "pressKey", "wait", "waitFor", "focus"].includes(nextStep.action);
+  }
+  return false;
+}
+
+async function flushDeferredBatchSettle(tabId) {
+  if (typeof waitForAXQuiet === "function") {
+    await waitForAXQuiet(tabId, { maxWaitMs: 120 }).catch(() => {});
+  } else {
+    await waitForAnimationFrames(tabId, 30);
+  }
+}
+
+async function runActionStepsPipeline(tabId, steps, {
+  stopOnError = true,
+  cancelToken = null,
+  captureSemanticTargets = false,
+  deferSettle: batchDeferSettle = undefined
+} = {}) {
   const stepResults = [];
   let allSucceeded = true;
   let cancelled = false;
+  let hadDeferredSettle = false;
 
   const clicks = [];
   try {
@@ -356,8 +427,22 @@ async function runActionStepsPipeline(tabId, steps, { stopOnError = true, cancel
           const blocked = await restrictedPageErrorIfDetached(tabId);
           if (blocked) throw blocked;
         }
+        // Flush deferred settle right before read/verify steps (assert, extract).
+        if (hadDeferredSettle && (step.action === "assert" || step.action === "extract")) {
+          await flushDeferredBatchSettle(tabId);
+          hadDeferredSettle = false;
+        }
+        const deferSettle = shouldDeferStepSettle(steps, i, batchDeferSettle);
         const previousClickCount = clicks.length;
-        const outcome = await executeActionStep(tabId, step, cancelToken, clicks);
+        const outcome = await executeActionStep(tabId, step, cancelToken, clicks, {
+          captureSemanticTargets,
+          deferSettle
+        });
+        if (outcome.deferredSettle) {
+          hadDeferredSettle = true;
+        } else if (["openURL", "navigate", "waitFor", "assert", "extract"].includes(step.action)) {
+          hadDeferredSettle = false;
+        }
         const entry = {
           index: i,
           action: step.action,
@@ -374,6 +459,7 @@ async function runActionStepsPipeline(tabId, steps, { stopOnError = true, cancel
           entry.resolvedElementId = outcome.resolvedElementId;
         }
         if (outcome.resolvedSemanticTarget) entry.resolvedSemanticTarget = outcome.resolvedSemanticTarget;
+        if (outcome.extractResult) entry.extractResult = outcome.extractResult;
         if (outcome.effect != null) entry.effect = outcome.effect;
         if (outcome.warning != null) entry.warning = outcome.warning;
         stepResults.push(entry);
@@ -445,6 +531,10 @@ async function runActionStepsPipeline(tabId, steps, { stopOnError = true, cancel
           break;
         }
       }
+    }
+
+    if (hadDeferredSettle && !cancelled && !isCancelled(tabId, cancelToken)) {
+      await flushDeferredBatchSettle(tabId);
     }
 
     // Match downloads that began during an existing wait to the preceding click, without adding another wait.
@@ -525,7 +615,7 @@ async function withDialogCapture(session, policy, run) {
   }
 }
 
-async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = false) {
+async function handleOpenCommand(req, cancelToken = null) {
   const dialogPolicy = requestDialogPolicy(req);
   const targetUrl = typeof req.url === "string" ? req.url.trim() : "";
   const activate = req.activate === true;
@@ -561,97 +651,125 @@ async function handleOpenCommand(req, cancelToken = null, skipWorkTabReuse = fal
     }
   }
 
-  const workTab = !skipWorkTabReuse && !newWindow && req.tabId == null && req.newTab !== false
+  const workTab = !newWindow && req.tabId == null && req.newTab !== false
     && Number.isInteger(req.workTab?.tabId) && typeof req.workTab.url === "string" ? req.workTab : null;
-  let tab;
-  let createdByUsemac = false;
-  if (workTab && !state.tabQueues.has(workTab.tabId)) {
-    const existing = await getTabOrNull(workTab.tabId);
-    if (await canReuseWorkTab(existing, workTab.url)) tab = existing;
-  }
   // New scriptable tabs start blank so Page.enable is listening before the site's first script runs.
   const createUrl = restrictedPageReason(targetUrl) ? targetUrl : "about:blank";
-  if (isCancelled(req.tabId ?? null, cancelToken)) throw CANCELLED_ERROR;
-  if (!tab && newWindow) {
-    const createdWin = await createUsemacWindow(createUrl);
-    tab = createdWin?.tabs?.[0];
-    if (!tab) {
-      throw { code: "WINDOW_ERROR", message: "Failed to create a UseMac Chrome window." };
-    }
-    createdByUsemac = true;
-  } else if (!tab) {
-    const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+
+  // Narrow state.openQueue strictly to tab acquisition (workTab reuse check + tabs.create + in-memory ownedTabIds
+  // + queueing onto state.tabQueues). Release openQueue IMMEDIATELY once tab.id is known so navigation,
+  // waitForTabLoad, ensureStreaming, observeTab, and inline steps run concurrently across tabs!
+  const acquired = await enqueueOpenCommand(async () => {
     if (isCancelled(req.tabId ?? null, cancelToken)) throw CANCELLED_ERROR;
-    if (windows.length === 0) {
+    let tab = null;
+    let createdByUsemac = false;
+    // Call canReuseWorkTab ONCE per open (not 3 separate times).
+    if (workTab && !state.tabQueues.has(workTab.tabId)) {
+      const existing = await getTabOrNull(workTab.tabId);
+      if (await canReuseWorkTab(existing, workTab.url, req.id)) tab = existing;
+    }
+    if (isCancelled(req.tabId ?? null, cancelToken)) throw CANCELLED_ERROR;
+    if (!tab && newWindow) {
       const createdWin = await createUsemacWindow(createUrl);
       tab = createdWin?.tabs?.[0];
       if (!tab) {
-        throw { code: "WINDOW_ERROR", message: "Failed to create background Chrome window." };
+        throw { code: "WINDOW_ERROR", message: "Failed to create a UseMac Chrome window." };
       }
       createdByUsemac = true;
-    } else {
-      const targetWin = windows.find((w) => w.focused) || windows[0];
-      if (req.newTab !== false && req.tabId == null) {
-        tab = await chrome.tabs.create({
-          windowId: targetWin.id,
-          url: createUrl,
-          active: activate
-        });
-        if (activate) markSelfActivation(tab?.id);
+    } else if (!tab) {
+      const windows = await chrome.windows.getAll({ windowTypes: ["normal"] });
+      if (isCancelled(req.tabId ?? null, cancelToken)) throw CANCELLED_ERROR;
+      if (windows.length === 0) {
+        const createdWin = await createUsemacWindow(createUrl);
+        tab = createdWin?.tabs?.[0];
+        if (!tab) {
+          throw { code: "WINDOW_ERROR", message: "Failed to create background Chrome window." };
+        }
         createdByUsemac = true;
       } else {
-        tab = await resolveTargetTab(req.tabId);
+        const targetWin = windows.find((w) => w.focused) || windows[0];
+        if (req.newTab !== false && req.tabId == null) {
+          tab = await chrome.tabs.create({
+            windowId: targetWin.id,
+            url: createUrl,
+            active: activate
+          });
+          if (activate) markSelfActivation(tab?.id);
+          createdByUsemac = true;
+        } else {
+          tab = await resolveTargetTab(req.tabId);
+        }
       }
     }
-  }
 
-  if (createdByUsemac) await markTabOwned(tab.id);
-  const reusingWorkTab = Boolean(workTab && !createdByUsemac);
-  const attempt = enqueueTabCommand(tab.id, async () => {
-    if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
-    if (reusingWorkTab && !(await canReuseWorkTab(await getTabOrNull(tab.id), workTab.url))) {
-      throw workTabUnavailable;
-    }
-    if (emulation && !createdByUsemac) await assertEmulationTabOwned(tab.id);
-    if (state.tabSessions.get(tab.id)?.privateHandoff) throw CANCELLED_ERROR;
-    state.userCancelledTabs.delete(tab.id);
-    const needsNavigation = !createdByUsemac || createUrl !== targetUrl;
-    const armDialogs = state.tabSessions.get(tab.id)?.attached
-      || !restrictedPageReason(targetUrl) || (!createdByUsemac && dialogPolicy?.action != null);
-    const session = startTabActivity(tab.id, req.id, req.agentName);
-    try {
-      const run = () => navigateAndObserveOpenTab(req, tab, targetUrl, {
-        openSteps, needsNavigation, armDialogs, createdByUsemac, reusingWorkTab, cancelToken
-      });
-      return await (armDialogs ? withDialogCapture(session, dialogPolicy, run) : run());
-    } finally {
-      endTabActivity(session, req.id);
-    }
+    const ownedPersist = createdByUsemac ? markTabOwned(tab.id) : Promise.resolve();
+    // Enqueue onto per-tab queue BEFORE releasing openQueue so concurrent opens see tabQueues.has(tab.id).
+    const attempt = enqueueTabCommand(tab.id, async () => {
+      if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
+      if (emulation && !createdByUsemac) await assertEmulationTabOwned(tab.id);
+      if (state.tabSessions.get(tab.id)?.privateHandoff) throw CANCELLED_ERROR;
+      state.userCancelledTabs.delete(tab.id);
+      const needsNavigation = !createdByUsemac || createUrl !== targetUrl;
+      const armDialogs = state.tabSessions.get(tab.id)?.attached
+        || !restrictedPageReason(targetUrl) || (!createdByUsemac && dialogPolicy?.action != null);
+      const session = startTabActivity(tab.id, req.id, req.agentName);
+      try {
+        const run = async () => {
+          const result = await navigateAndObserveOpenTab(req, tab, targetUrl, {
+            openSteps, needsNavigation, armDialogs, createdByUsemac, cancelToken
+          });
+          await ownedPersist;
+          return result;
+        };
+        return await (armDialogs ? withDialogCapture(session, dialogPolicy, run) : run());
+      } finally {
+        endTabActivity(session, req.id);
+      }
+    });
+    // Return a plain wrapper object so Promise chaining does NOT await `attempt` inside openQueue!
+    return { tab, createdByUsemac, attempt };
   });
+
   try {
-    return await attempt;
+    return await acquired.attempt;
   } catch (error) {
-    if (reusingWorkTab && error === workTabUnavailable) {
-      // No navigation or page step has run. Keep the previous tab and replace its work-tab slot.
-      return handleOpenCommand(req, cancelToken, true);
-    }
-    throw { code: error?.code, message: error?.message || String(error), ...(createdByUsemac ? { tabId: tab.id, createdTab: true } : {}) };
+    throw {
+      code: error?.code,
+      message: error?.message || String(error),
+      ...(acquired.createdByUsemac ? { tabId: acquired.tab.id, createdTab: true } : {})
+    };
   }
 }
 
+function moreRestrictiveSiteRule(a, b) {
+  const rank = { allowed: 0, ask: 1, readOnly: 2, denied: 3 };
+  return (rank[b] || 0) > (rank[a] || 0) ? b : a;
+}
+
+function hasGovernedSiteRules(rules) {
+  if (!rules || typeof rules !== "object") return false;
+  return rules.mode === "allow"
+    || (Array.isArray(rules.deniedSites) && rules.deniedSites.length > 0)
+    || (Array.isArray(rules.readOnlySites) && rules.readOnlySites.length > 0)
+    || (Array.isArray(rules.askSites) && rules.askSites.length > 0);
+}
+
 async function navigateAndObserveOpenTab(req, tab, targetUrl, {
-  openSteps, needsNavigation, armDialogs, createdByUsemac, reusingWorkTab, cancelToken
+  openSteps, needsNavigation, armDialogs, createdByUsemac, cancelToken
 }) {
   const openSession = getOrCreateTabSession(tab.id);
   const consoleSeqStart = openSession.consoleSeq;
   const openStart = performance.now();
   let emulationApplied = false;
+  const preNavRule = evaluateSiteRule(targetUrl, state.siteRules);
+
   if (needsNavigation) {
     if (req.tabId != null) await waitIfTabUserPaused(tab.id, cancelToken);
     if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
 
     // Attach while still on the previous document so beforeunload cannot block tabs.update.
-    const current = (await getTabOrNull(tab.id)) || tab;
+    // For newly created tabs, `tab` is already fresh (`about:blank`); avoid a redundant chrome.tabs.get IPC.
+    const current = createdByUsemac ? tab : ((await getTabOrNull(tab.id)) || tab);
     if (armDialogs && !(await tabRestrictionReason(current))) {
       try {
         await ensureAttached(tab.id);
@@ -664,15 +782,11 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     }
     if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
     const attachedSession = state.tabSessions.get(tab.id);
-    if (req.emulation !== undefined && attachedSession?.attached) {
+    if (req.emulation !== undefined && attachedSession?.attached && preNavRule === "allowed") {
       await applyTabEmulation(tab.id, attachedSession, req.emulation, { allowUnpersistedOwner: createdByUsemac });
       emulationApplied = true;
     }
     if (isCancelled(tab.id, cancelToken) || getOrCreateTabSession(tab.id).privateHandoff) throw CANCELLED_ERROR;
-    if (reusingWorkTab && !(await canReuseWorkTab(await getTabOrNull(tab.id), req.workTab.url, req.id))) {
-      throw workTabUnavailable;
-    }
-    if (isCancelled(tab.id, cancelToken)) throw CANCELLED_ERROR;
     if (createdByUsemac && current.url === "about:blank" && state.tabSessions.get(tab.id)?.attached) {
       // The blank document is only there to arm dialog capture. Do not leave it in the tab's history.
       const result = await sendCDP(tab.id, "Runtime.evaluate", {
@@ -690,7 +804,7 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
   }
   if (createdByUsemac) await groupNewWorkTab(tab, req.taskGroup, targetUrl);
   const loaded = await waitForTabLoad(tab.id, 3000);
-  const current = loaded || (await getTabOrNull(tab.id)) || tab;
+  const current = loaded || tab;
   // Remember the tab even when no debugger attaches below (restricted pages), so commands without a tabId find
   // it. Set after the load: Chrome's forced detach during navigation onto a restricted page clears lastTabId.
   state.lastTabId = tab.id;
@@ -717,8 +831,70 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     return restrictedResponse(current, restriction);
   }
 
-  let tabInfo;
-  let snapshot;
+  // Evaluate synced TargetRules against the final tab URL (including pendingUrl) and preNavRule before running inline mutations.
+  const rawTabUrl = effectiveTabUrl(current);
+  const unresolvedBlank = targetUrl !== "about:blank" && (!rawTabUrl || rawTabUrl === "about:blank");
+  const committedUrl = rawTabUrl || targetUrl;
+  const stillNavigating = Boolean(unresolvedBlank || current?.status === "loading" || current?.pendingUrl);
+  let effectiveRule = moreRestrictiveSiteRule(preNavRule, evaluateSiteRule(committedUrl, state.siteRules));
+  if (current?.url && current.url !== committedUrl) {
+    effectiveRule = moreRestrictiveSiteRule(effectiveRule, evaluateSiteRule(current.url, state.siteRules));
+  }
+  if (effectiveRule !== "denied" && openSteps.length > 0 && state.siteRules) {
+    for (const st of openSteps) {
+      if (st && (st.action === "openURL" || st.action === "navigate")) {
+        effectiveRule = moreRestrictiveSiteRule(effectiveRule, evaluateSiteRule(st.url || st.text, state.siteRules));
+      }
+    }
+  }
+  const hasInlineMutations = req.emulation !== undefined || req.autoDismissOverlays === true || openSteps.length > 0;
+  const deferForPendingNavigation = hasInlineMutations && stillNavigating && hasGovernedSiteRules(state.siteRules);
+  let deferredMutationsForRule = null;
+  if (effectiveRule !== "allowed" || deferForPendingNavigation) {
+    if (emulationApplied) {
+      await applyTabEmulation(tab.id, openSession, { preset: "reset" }, { allowUnpersistedOwner: createdByUsemac }).catch(() => {});
+      emulationApplied = false;
+    }
+    // Denied destination: do not stream, observe, or execute inline mutations — Swift enforces TARGET_BLOCKED.
+    if (effectiveRule === "denied") {
+      return {
+        type: "response",
+        id: req.id,
+        ok: true,
+        tabId: tab.id,
+        windowId: current.windowId ?? tab.windowId ?? null,
+        profileName: state.profileName,
+        url: unresolvedBlank ? targetUrl : committedUrl,
+        title: current.title || "",
+        createdTab: Boolean(createdByUsemac),
+        deferredMutationsForRule: "denied",
+        screenshotBase64: null,
+        screenshotWidth: null,
+        screenshotHeight: null,
+        snapshot: null,
+        actionResult: null,
+        error: null
+      };
+    }
+    if (hasInlineMutations) {
+      if (effectiveRule !== "allowed") {
+        deferredMutationsForRule = effectiveRule;
+      } else {
+        // Navigation did not finish settling before waitForTabLoad timed out while site rules are active:
+        // conservatively defer inline mutations so Swift validates the final committed URL before acting.
+        deferredMutationsForRule = Array.isArray(state.siteRules?.askSites) && state.siteRules.askSites.length > 0
+          ? "ask"
+          : "loading";
+      }
+    }
+  }
+
+  const runEmulation = req.emulation !== undefined && !emulationApplied && !deferredMutationsForRule;
+  const runAutoDismiss = req.autoDismissOverlays === true && !deferredMutationsForRule;
+  const effectiveOpenSteps = deferredMutationsForRule ? [] : openSteps;
+
+  let tabInfo = current;
+  let snapshot = null;
   let overlayHighConfidence = false;
   let actionResult = null;
   let screenshotBase64 = null;
@@ -734,11 +910,12 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     includeScreenshot: req.includeScreenshot === true || req.returnImageContent === true,
     fullResolution: req.fullResolution === true,
     viewportWidth: req.viewportWidth,
-    viewportHeight: req.viewportHeight
+    viewportHeight: req.viewportHeight,
+    ...(typeof req.preferCdpAx === "boolean" ? { preferCdpAx: req.preferCdpAx } : {})
   };
 
   try {
-    if (req.emulation !== undefined && !emulationApplied) {
+    if (runEmulation) {
       await ensureAttached(tab.id);
       await applyTabEmulation(tab.id, getOrCreateTabSession(tab.id), req.emulation, { allowUnpersistedOwner: createdByUsemac });
     }
@@ -749,22 +926,32 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
       resetIdleTimer(tab.id);
     }
 
-    const initial = await observeTab(
-      tab.id,
-      req.maxElements || 280,
-      openSteps.length > 0
-        ? { includeText: false, includeTables: false, includeOffscreen: req.includeOffscreen === true, observationMode: "interactive" }
-        : openObserveOpts
-    );
-    tabInfo = initial.tab;
-    snapshot = initial.snapshot;
-    overlayHighConfidence = initial.overlayHighConfidence;
-    screenshotBase64 = initial.screenshotBase64;
-    screenshotWidth = initial.screenshotWidth;
-    screenshotHeight = initial.screenshotHeight;
+    // Skip the redundant pre-step observeTab when inline steps don't need autoDismissOverlays or explicit @bN refs!
+    const skipPreStepObserve = effectiveOpenSteps.length > 0 && !runAutoDismiss && !stepsReferenceElementId(effectiveOpenSteps);
+    if (!skipPreStepObserve) {
+      const initial = await observeTab(
+        tab.id,
+        req.maxElements || 280,
+        effectiveOpenSteps.length > 0
+          ? {
+              includeText: false,
+              includeTables: false,
+              includeOffscreen: req.includeOffscreen === true,
+              observationMode: "interactive",
+              ...(typeof req.preferCdpAx === "boolean" ? { preferCdpAx: req.preferCdpAx } : {})
+            }
+          : openObserveOpts
+      );
+      tabInfo = initial.tab || tabInfo;
+      snapshot = initial.snapshot;
+      overlayHighConfidence = initial.overlayHighConfidence;
+      screenshotBase64 = initial.screenshotBase64;
+      screenshotWidth = initial.screenshotWidth;
+      screenshotHeight = initial.screenshotHeight;
+    }
 
     // Auto-dismiss high-confidence cookie/consent overlay if requested.
-    if (req.autoDismissOverlays === true && overlayHighConfidence) {
+    if (runAutoDismiss && overlayHighConfidence) {
       const ov = snapshot?.pageState?.blockingOverlay;
       if (ov && (ov.closeElementId || (Number.isFinite(ov.closeX) && Number.isFinite(ov.closeY)))) {
         await waitIfTabUserPaused(tab.id, cancelToken);
@@ -776,7 +963,7 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
             y: ov.closeElementId ? undefined : ov.closeY
           }, cancelToken);
           await waitForAnimationFrames(tab.id, 40);
-          if (openSteps.length === 0) {
+          if (effectiveOpenSteps.length === 0) {
             const refreshed = await observeTab(tab.id, req.maxElements || 280, openObserveOpts);
             tabInfo = refreshed.tab || tabInfo;
             snapshot = refreshed.snapshot;
@@ -791,13 +978,15 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     }
 
     // Inline steps execution right inside browser_open!
-    if (openSteps.length > 0) {
+    if (effectiveOpenSteps.length > 0) {
       const batchStart = performance.now();
       const batchStartWallMs = Date.now();
       const session = getOrCreateTabSession(tab.id);
-      const { stepResults, allSucceeded, cancelled } = await runActionStepsPipeline(tab.id, openSteps, {
+      const { stepResults, allSucceeded, cancelled } = await runActionStepsPipeline(tab.id, effectiveOpenSteps, {
         stopOnError: req.stopOnError !== false,
-        cancelToken
+        cancelToken,
+        captureSemanticTargets: req.captureSemanticTargets === true,
+        deferSettle: typeof req.deferSettle === "boolean" ? req.deferSettle : undefined
       });
 
       if (cancelled || isCancelled(tab.id, cancelToken)) {
@@ -878,6 +1067,12 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     }, openSession, consoleSeqStart);
   }
 
+  const tabInfoUrl = effectiveTabUrl(tabInfo);
+  const useCommittedPending = Boolean(current?.pendingUrl && (!tabInfoUrl || tabInfoUrl === current.url));
+  const finalUrl = useCommittedPending
+    ? committedUrl
+    : ((tabInfoUrl && (tabInfoUrl !== "about:blank" || targetUrl === "about:blank")) ? tabInfoUrl : committedUrl);
+
   return {
     type: "response",
     id: req.id,
@@ -885,9 +1080,10 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
     tabId: tab.id,
     windowId: tabInfo?.windowId ?? current.windowId ?? null,
     profileName: state.profileName,
-    url: tabInfo?.url || targetUrl,
+    url: finalUrl,
     title: tabInfo?.title || snapshot?.app?.windowTitle || "",
     createdTab: Boolean(createdByUsemac),
+    ...(deferredMutationsForRule ? { deferredMutationsForRule } : {}),
     screenshotBase64: screenshotBase64 || null,
     screenshotWidth: screenshotWidth ?? null,
     screenshotHeight: screenshotHeight ?? null,
@@ -899,7 +1095,7 @@ async function navigateAndObserveOpenTab(req, tab, targetUrl, {
 
 async function handleObserveCommand(req, preResolvedTab = null) {
   const tab = preResolvedTab || await resolveTargetTab(req.tabId);
-  await assertTabScriptable(tab.id);
+  await assertTabScriptable(tab);
   const session = getOrCreateTabSession(tab.id);
   await ensureStreaming(tab.id);
   const { tab: tabInfo, snapshot, screenshotBase64, screenshotWidth, screenshotHeight } = await observeTab(tab.id, req.maxElements || 280, {
@@ -912,7 +1108,8 @@ async function handleObserveCommand(req, preResolvedTab = null) {
     includeScreenshot: req.includeScreenshot === true || req.returnImageContent === true,
     fullResolution: req.fullResolution === true,
     viewportWidth: req.viewportWidth,
-    viewportHeight: req.viewportHeight
+    viewportHeight: req.viewportHeight,
+    ...(typeof req.preferCdpAx === "boolean" ? { preferCdpAx: req.preferCdpAx } : {})
   });
   resetIdleTimer(tab.id);
 
@@ -940,7 +1137,7 @@ async function handleActCommand(req, preResolvedTab = null, cancelToken = null) 
     await assertEmulationTabOwned(tab.id);
     validateTabEmulation(req.emulation);
   }
-  await assertTabScriptable(tab.id);
+  await assertTabScriptable(tab);
   const session = getOrCreateTabSession(tab.id);
   return withDialogCapture(session, dialogPolicy, () => executeActBatch(req, tab, session, cancelToken));
 }
@@ -962,7 +1159,9 @@ async function executeActBatch(req, tab, session, cancelToken) {
   const batchStartWallMs = Date.now();
   const { stepResults, allSucceeded, cancelled } = await runActionStepsPipeline(tab.id, steps, {
     stopOnError,
-    cancelToken
+    cancelToken,
+    captureSemanticTargets: req.captureSemanticTargets === true,
+    deferSettle: typeof req.deferSettle === "boolean" ? req.deferSettle : undefined
   });
 
   if (cancelled || isCancelled(tab.id, cancelToken)) {
@@ -1028,7 +1227,11 @@ async function executeActBatch(req, tab, session, cancelToken) {
   resetIdleTimer(tab.id);
 
   let observation = null;
-  let tabInfo = await refreshTabMeta(tab.id);
+  if (finalTab) {
+    session.url = finalTab.url || session.url || "";
+    session.title = finalTab.title || session.title || "";
+  }
+  let tabInfo = finalTab || tab;
   let screenshotBase64 = null;
   let screenshotWidth = null;
   let screenshotHeight = null;
@@ -1050,7 +1253,8 @@ async function executeActBatch(req, tab, session, cancelToken) {
       includeScreenshot: wantScreenshot,
       fullResolution: req.fullResolution === true,
       viewportWidth: req.viewportWidth,
-      viewportHeight: req.viewportHeight
+      viewportHeight: req.viewportHeight,
+      ...(typeof req.preferCdpAx === "boolean" ? { preferCdpAx: req.preferCdpAx } : {})
     });
     observation = observed.snapshot;
     tabInfo = observed.tab || tabInfo;
@@ -1064,19 +1268,28 @@ async function executeActBatch(req, tab, session, cancelToken) {
   } else if (wantScreenshot) {
     const shotStart = performance.now();
     try {
-      const cap = await withTabIndicatorHidden(tab.id, () => sendCDP(tab.id, "Page.captureScreenshot", {
-        format: "jpeg",
+      const viewport = effectiveViewport(session);
+      const pixelRatio = viewport.scale || 1;
+      const fitBox = screenshotBox(req);
+      const scrollEval = fitBox
+        ? await sendCDP(tab.id, "Runtime.evaluate", {
+            expression: "({ x: window.scrollX || 0, y: window.scrollY || 0 })",
+            returnByValue: true
+          }).catch(() => null)
+        : null;
+      const captureParams = buildScaledCaptureParams({
         quality: 82,
-        fromSurface: true
-      }));
+        fitBox,
+        viewport,
+        scroll: scrollEval?.result?.value || { x: 0, y: 0 }
+      });
+      const cap = await withTabIndicatorHidden(tab.id, () => sendCDP(tab.id, "Page.captureScreenshot", captureParams));
       if (cap?.data) {
-        const viewport = effectiveViewport(session);
-        const pixelRatio = viewport.scale || 1;
+        const clipScale = captureParams.clip?.scale ?? 1;
         let shot = jpegShot(cap.data, {
-          width: Math.round(viewport.width * pixelRatio),
-          height: Math.round(viewport.height * pixelRatio)
+          width: Math.round((captureParams.clip ? captureParams.clip.width : viewport.width) * clipScale * pixelRatio),
+          height: Math.round((captureParams.clip ? captureParams.clip.height : viewport.height) * clipScale * pixelRatio)
         });
-        const fitBox = screenshotBox(req);
         if (fitBox) {
           const fitted = sizeInBox(shot.width, shot.height, fitBox);
           if (shot.estimated || fitted.width !== shot.width || fitted.height !== shot.height) {
@@ -1217,13 +1430,8 @@ function dispatchDaemonRequest(req) {
   if (req.command === "open") {
     const reqTabGen = req.tabId != null ? getTabCancelGen(req.tabId) : null;
     const cancelToken = createCancelToken(req.tabId ?? null, reqGlobalGen, reqTabGen, req.id);
-    enqueueOpenCommand(async () => {
-      if (isCancelled(req.tabId ?? null, cancelToken)) {
-        sendCancelledResponse(req, req.tabId ?? null);
-        return;
-      }
-      await handleDaemonRequest(req, null, cancelToken);
-    });
+    // Do NOT wrap the full open lifecycle in state.openQueue; handleOpenCommand narrows openQueue strictly to tab acquisition!
+    handleDaemonRequest(req, null, cancelToken);
     return;
   }
 

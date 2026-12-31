@@ -5,23 +5,39 @@ import UseMacProtocol
 
 /// Sensitive steps in Ask mode, and mutations on targets with an Ask rule, wait for an answer in the HUD.
 extension UseMacEngineService {
+    struct ApprovalEvaluation {
+        var refusal: RPCResponse?
+        var browserSiteDecision: ChromeExtensionBridge.GovernedSiteDecision?
+    }
+
     /// Returns a refusal or waits for approval when required. `browserAct` supplies the validated browser steps
     /// (including canonical file paths) in place of the wire payload.
     func approvalRefusal(for request: RPCRequest, startNs: UInt64, browserAct: BrowserActParams? = nil) async -> RPCResponse? {
+        await evaluateApproval(for: request, startNs: startNs, browserAct: browserAct).refusal
+    }
+
+    /// Evaluates per-target rules and Ask-mode approvals, returning both any refusal and the freshly verified
+    /// browser site decision so callers can thread it into `chromeBridge` without a redundant `lookupRulesTab`.
+    func evaluateApproval(for request: RPCRequest, startNs: UInt64, browserAct: BrowserActParams? = nil) async -> ApprovalEvaluation {
         let mode = killSwitch.getPolicy()
-        guard !killSwitch.isTripped, mode != .paused, mode != .readOnly else { return nil }
+        guard !killSwitch.isTripped, mode != .paused, mode != .readOnly else { return ApprovalEvaluation() }
         var checked = request
         if let browserAct { checked.browserAct = browserAct }
 
         let targetCheck = await targetRuleApproval(for: checked)
         let held: HeldRequest
+        var verifiedBrowserDecision: ChromeExtensionBridge.GovernedSiteDecision?
         switch targetCheck {
         case .refuse(let error):
-            return targetApprovalRefusal(error, request: checked, startNs: startNs)
-        case .hold(let prompt):
+            return ApprovalEvaluation(refusal: targetApprovalRefusal(error, request: checked, startNs: startNs))
+        case .hold(let prompt, let decision):
             held = prompt
-        case .none:
-            guard mode == .ask, let prompt = approvalRequest(for: checked) else { return nil }
+            verifiedBrowserDecision = decision
+        case .none(let decision):
+            verifiedBrowserDecision = decision
+            guard mode == .ask, let prompt = approvalRequest(for: checked) else {
+                return ApprovalEvaluation(refusal: nil, browserSiteDecision: verifiedBrowserDecision)
+            }
             held = prompt
         }
         let ask = held.request
@@ -50,14 +66,16 @@ extension UseMacEngineService {
             // cannot use that answer, even when it was a grant for the same task.
             switch await targetRuleApproval(for: checked) {
             case .refuse(let error):
-                return targetApprovalRefusal(error, request: checked, startNs: startNs)
-            case .hold(let current) where !targetAsk || current.request.grantTarget != ask.grantTarget:
-                return targetApprovalRefusal(
+                return ApprovalEvaluation(refusal: targetApprovalRefusal(error, request: checked, startNs: startNs))
+            case .hold(let current, _) where !targetAsk || current.request.grantTarget != ask.grantTarget:
+                return ApprovalEvaluation(refusal: targetApprovalRefusal(
                     RPCErrorPayload(code: "POLICY_BLOCKED", message: "The target changed while waiting for approval, so nothing ran. Retry to check the new target."),
                     request: checked, startNs: startNs
-                )
-            default:
-                break
+                ))
+            case .hold(_, let rechecked):
+                verifiedBrowserDecision = rechecked
+            case .none(let rechecked):
+                verifiedBrowserDecision = rechecked
             }
             if let reason = cancelReason() { outcome = .cancelled(reason: reason) }
         }
@@ -76,7 +94,7 @@ extension UseMacEngineService {
         var hint: String?
         switch outcome {
         case .allowedOnce, .allowedForTask, .allowedByTaskGrant:
-            return nil
+            return ApprovalEvaluation(refusal: nil, browserSiteDecision: verifiedBrowserDecision)
         case .denied:
             code = "APPROVAL_DENIED"
             message = "The user denied this step in UseMac (\(stepsText) in \(ask.target)). Nothing was run."
@@ -94,7 +112,7 @@ extension UseMacEngineService {
                 ?? ExecutionModeNotice.modeChangedWhileWaitingHint
         }
         onLiveActivity?(held.activity(title: activityTitle, subtitle: message, success: false, inProgress: false, latencyMs: latencyMs))
-        return .failure(id: request.id, code: code, message: message, latencyMs: latencyMs, hint: hint)
+        return ApprovalEvaluation(refusal: .failure(id: request.id, code: code, message: message, latencyMs: latencyMs, hint: hint))
     }
 
     /// Where the app shows the approval prompt (global coordinates, top-left origin), or nil once it is gone. UseMac
@@ -264,8 +282,8 @@ extension UseMacEngineService {
     }
 
     private enum TargetRuleApproval {
-        case none
-        case hold(HeldRequest)
+        case none(ChromeExtensionBridge.GovernedSiteDecision?)
+        case hold(HeldRequest, ChromeExtensionBridge.GovernedSiteDecision?)
         case refuse(RPCErrorPayload)
     }
 
@@ -276,7 +294,7 @@ extension UseMacEngineService {
         switch request.method {
         case .act:
             guard hasNativePolicies, let act = request.act, act.steps.contains(where: isMutatingStepForPolicy) else {
-                return .none
+                return .none(nil)
             }
             let mainApp = workspaceMonitor.resolveApp(query: act.app)
             let stepApps = act.steps.compactMap { step -> AppDescriptor? in
@@ -290,16 +308,16 @@ extension UseMacEngineService {
                 guessed: workspaceMonitor.isGuessedTarget(requestApp: act.app, stepApps: act.steps.map(\.app))
             )
         case .appMenu:
-            guard hasNativePolicies, let params = request.appMenu else { return .none }
+            guard hasNativePolicies, let params = request.appMenu else { return .none(nil) }
             let path = (params.menuPath ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            guard !path.isEmpty, let app = workspaceMonitor.resolveApp(query: params.app) else { return .none }
+            guard !path.isEmpty, let app = workspaceMonitor.resolveApp(query: params.app) else { return .none(nil) }
             return await nativeTargetRuleApproval(
                 request: request, rules: rules, apps: [app],
                 line: "Choose menu \(path.joined(separator: " > "))"
             )
         case .browserAct:
             guard hasSitePolicies, let params = request.browserAct,
-                  params.steps.contains(where: isMutatingStepForPolicy) || params.dialogAction != nil || params.emulation != nil else { return .none }
+                  params.steps.contains(where: isMutatingStepForPolicy) || params.dialogAction != nil || params.emulation != nil else { return .none(nil) }
             let extras = [params.dialogAction == nil ? nil : "Answer a browser dialog",
                           params.emulation == nil ? nil : "Change browser emulation"].compactMap { $0 }
             return await browserTargetRuleApproval(
@@ -308,12 +326,12 @@ extension UseMacEngineService {
                 steps: params.steps, extraLine: extras.isEmpty ? nil : extras.joined(separator: "; ")
             )
         case .browserOpen:
-            guard hasSitePolicies, let params = request.browserOpen else { return .none }
+            guard hasSitePolicies, let params = request.browserOpen else { return .none(nil) }
             let steps = params.steps ?? []
             let overlays = params.autoDismissOverlays == true ? "Dismiss browser overlays" : nil
             let dialog = params.dialogAction != nil ? "Answer a browser dialog" : nil
             let extras = [overlays, dialog, params.emulation == nil ? nil : "Change browser emulation"].compactMap { $0 }
-            guard steps.contains(where: isMutatingStepForPolicy) || !extras.isEmpty else { return .none }
+            guard steps.contains(where: isMutatingStepForPolicy) || !extras.isEmpty else { return .none(nil) }
             return await browserTargetRuleApproval(
                 request: request, profile: params.profile, tabId: params.tabId,
                 candidateURLs: [params.url] + Self.navigationDestinations(in: steps),
@@ -322,21 +340,21 @@ extension UseMacEngineService {
             )
         case .browserExtract:
             guard hasSitePolicies, let params = request.browserExtract,
-                  params.mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "eval" else { return .none }
+                  params.mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "eval" else { return .none(nil) }
             return await browserTargetRuleApproval(
                 request: request, profile: params.profile, tabId: params.tabId,
                 candidateURLs: [], checksTab: true, steps: [], extraLine: AuditRedactor.evalSummary(params.expression ?? "", recordText: false),
                 extraKinds: [.script]
             )
         case .browserPermission:
-            guard hasSitePolicies, let params = request.browserPermission, let pending = params.pendingPress else { return .none }
+            guard hasSitePolicies, let params = request.browserPermission, let pending = params.pendingPress else { return .none(nil) }
             return await browserTargetRuleApproval(
                 request: request, profile: params.profile, tabId: params.tabId,
                 candidateURLs: [], checksTab: true, steps: [], extraLine: pending.line,
                 extraKinds: pending.grants ? [.sitePermission] : []
             )
         default:
-            return .none
+            return .none(nil)
         }
     }
 
@@ -382,7 +400,7 @@ extension UseMacEngineService {
         if let readOnlyMessage {
             return .refuse(RPCErrorPayload(code: "POLICY_BLOCKED", message: readOnlyMessage, hint: TargetRules.stopHint))
         }
-        guard let app = approvalApp else { return .none }
+        guard let app = approvalApp else { return .none(nil) }
         let details = Self.targetApprovalSteps(steps, extraLine: line)
         let taskId = seen.count == 1 ? runningNamedTaskId(of: request) : nil
         let target = labels.joined(separator: ", ")
@@ -393,7 +411,7 @@ extension UseMacEngineService {
                 grantTarget: identities.sorted().joined(separator: "|"), agentName: approvalAgent(for: request, taskId: taskId)
             ),
             appName: app.name, appPid: app.pid, bundleId: app.bundleId, targetGuessed: guessed
-        ))
+        ), nil)
     }
 
     private func browserTargetRuleApproval(
@@ -409,7 +427,7 @@ extension UseMacEngineService {
                 code: "POLICY_BLOCKED", message: TargetRules.readOnlySiteMessage(host: target.site?.host), hint: TargetRules.stopHint
             ))
         }
-        guard target.policy == .ask else { return .none }
+        guard target.policy == .ask else { return .none(target) }
 
         let profileName = target.profile ?? chromeBridge.connectedProfiles().first?.profileName ?? "Browser"
         let label = checksTab
@@ -427,7 +445,7 @@ extension UseMacEngineService {
                 grantTarget: identity, agentName: approvalAgent(for: request, taskId: taskId)
             ),
             appName: "Chrome (\(profileName))", browserTabId: target.tabId, browserProfile: profileName, targetGuessed: false
-        ))
+        ), target)
     }
 
     private static func navigationDestinations(in steps: [ActionStep]) -> [String] {

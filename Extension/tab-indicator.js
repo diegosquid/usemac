@@ -42,7 +42,7 @@ let tabIndicatorHeartbeat = null;
 // self-contained: it is sent as source text.
 function usemacTabIndicatorPage(cmd) {
   const KEY = "__usemacTabIndicator";
-  const VERSION = 9;
+  const VERSION = 10;
   let ctl = globalThis[KEY];
   if (!ctl || ctl.version !== VERSION) {
     if (ctl && typeof ctl.destroy === "function") {
@@ -459,19 +459,21 @@ function usemacTabIndicatorPage(cmd) {
       if (host) host.remove();
     }
 
-    // Two frames, so the capture that follows paints without the indicator. A hidden page paints nothing anyway.
+    // Single frame (capped at 35 ms), so the capture that follows paints without the indicator. A hidden page paints nothing anyway.
     function settle() {
       if (doc.visibilityState !== "visible" || typeof requestAnimationFrame !== "function") return Promise.resolve();
       return new Promise((resolve) => {
         let done = false;
+        let timer = null;
         const finish = () => {
           if (!done) {
             done = true;
+            clearTimeout(timer);
             resolve();
           }
         };
-        requestAnimationFrame(() => requestAnimationFrame(finish));
-        setTimeout(finish, 120);
+        requestAnimationFrame(finish);
+        timer = setTimeout(finish, 35);
       });
     }
 
@@ -540,7 +542,7 @@ function usemacTabIndicatorPage(cmd) {
 const TAB_INDICATOR_PAGE_SOURCE = usemacTabIndicatorPage.toString();
 // Tiny dispatcher used once TAB_INDICATOR_PAGE_SOURCE has bootstrapped __usemacTabIndicator in a contextId.
 const TAB_INDICATOR_FAST_CALL_SOURCE =
-  "function(cmd){const c=globalThis.__usemacTabIndicator;return c&&c.version===9?c.apply(cmd||{}):{__usemacUnbootstrapped:true};}";
+  "function(cmd){const c=globalThis.__usemacTabIndicator;return c&&c.version===10?c.apply(cmd||{}):{__usemacUnbootstrapped:true};}";
 
 // --- Extension side -------------------------------------------------------------------------------------------------
 
@@ -571,6 +573,7 @@ function tabIndicatorState(session) {
       shown: false,
       lastHiddenAt: 0,
       renderInFlight: false,
+      renderingVisible: false,
       renderRetryTimer: null,
       pill: null,
       token: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""),
@@ -825,19 +828,25 @@ async function renderTabIndicatorNow(tabId, session) {
     ind.shown = false;
     ind.pill = null;
   } else {
-    const result = await callTabIndicatorPage(tabId, session, {
-      op: "render",
-      show: visible,
-      mode: ind.stopped ? "stopped" : ind.humanHandoff ? "human_handoff"
-        : ind.recording ? "recording" : session.activity?.blocked ? "user_paused" : session.activity ? "active" : "idle",
-      step: ind.humanHandoff ? ind.handoffTitle || "" : "",
-      agentName: session.agentName || "",
-      locale: chrome.i18n?.getUILanguage?.() || "",
-      lease: ind.stopped ? TAB_INDICATOR_TIMING.stoppedLingerMs : TAB_INDICATOR_TIMING.leaseMs,
-      binding: TAB_INDICATOR_BINDING,
-      token: ind.token,
-      inert: ind.inert
-    });
+    ind.renderingVisible = visible;
+    let result;
+    try {
+      result = await callTabIndicatorPage(tabId, session, {
+        op: "render",
+        show: visible,
+        mode: ind.stopped ? "stopped" : ind.humanHandoff ? "human_handoff"
+          : ind.recording ? "recording" : session.activity?.blocked ? "user_paused" : session.activity ? "active" : "idle",
+        step: ind.humanHandoff ? ind.handoffTitle || "" : "",
+        agentName: session.agentName || "",
+        locale: chrome.i18n?.getUILanguage?.() || "",
+        lease: ind.stopped ? TAB_INDICATOR_TIMING.stoppedLingerMs : TAB_INDICATOR_TIMING.leaseMs,
+        binding: TAB_INDICATOR_BINDING,
+        token: ind.token,
+        inert: ind.inert
+      });
+    } finally {
+      ind.renderingVisible = false;
+    }
     applyTabIndicatorReport(ind, result, { expectVisible: visible });
     if (visible && !ind.shown && !ind.stopped && !ind.renderRetryTimer) {
       // A busy page or early navigation commit can reject one render call: retry quickly so the pill never vanishes.
@@ -1030,9 +1039,17 @@ async function tabIndicatorBeforeDetach(tabId, session) {
 async function withTabIndicatorHidden(tabId, capture, { requireClean = false } = {}) {
   const session = state.tabSessions.get(tabId);
   const ind = session?.tabIndicator;
+  if (!ind) return await capture();
+  // Fast-path immediately when the pill is neither mounted nor shown — never block on ind.renderChain
+  // queued 1 ms earlier by startTabActivity on hidden tabs! Only wait for an in-flight/queued render when
+  // the tab is actually visible (so an in-flight visible render can't paint the pill into an agent capture).
+  if (!ind.mounted && !ind.shown) {
+    const visibleRenderPending = Boolean((session?.visibleToUser || ind.renderingVisible) && (ind.renderQueued || ind.renderInFlight));
+    if (!visibleRenderPending) return await capture();
+  }
   // `renderQueued` drops back to false when a render starts, so an in-flight render must also wait for the chain.
-  if (!ind || (!ind.shown && !ind.renderQueued && !ind.renderInFlight && !(requireClean && ind.mounted))) {
-    return capture();
+  if (!ind.shown && !ind.renderQueued && !ind.renderInFlight && !(requireClean && ind.mounted)) {
+    return await capture();
   }
   const pending = ind.captureChain.then(async () => {
     await ind.renderChain;

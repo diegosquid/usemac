@@ -105,16 +105,18 @@ public final class LiveVideoSink: ObservableObject {
     }
 
     public func reset() {
+        let defaultName = String(localized: "Agent")
+        let hadSurface = latestSurface != nil
         latestSurface = nil
-        hasReceivedFrame = false
-        frameSize = .zero
-        sourceBounds = nil
-        sourceName = String(localized: "Agent")
-        isWindowCapture = false
-        isBrowserStream = false
-        sourceWindowId = nil
-        sourcePid = nil
-        if let targetLayer {
+        if hasReceivedFrame { hasReceivedFrame = false }
+        if frameSize != .zero { frameSize = .zero }
+        if sourceBounds != nil { sourceBounds = nil }
+        if sourceName != defaultName { sourceName = defaultName }
+        if isWindowCapture { isWindowCapture = false }
+        if isBrowserStream { isBrowserStream = false }
+        if sourceWindowId != nil { sourceWindowId = nil }
+        if sourcePid != nil { sourcePid = nil }
+        if let targetLayer, hadSurface || targetLayer.contents != nil {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             targetLayer.contents = nil

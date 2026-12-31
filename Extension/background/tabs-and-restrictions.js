@@ -14,13 +14,37 @@ function withUsemacGroupLock(fn) {
 // Chrome group IDs and this registry share a browser-session lifetime. Titles are for display:
 // two tasks (or a personal group) can have the same title.
 const TASK_GROUPS_KEY = "usemacTaskGroups";
+const LEGACY_GROUPS_KEY = "usemacGroupIdsByWindow";
+
+let taskGroupsCache = null;
+let taskGroupsLoadPromise = null;
+let legacyGroupsMapCache = null;
+let legacyGroupsLoadPromise = null;
 
 async function taskGroups() {
-  return (await chrome.storage.session.get(TASK_GROUPS_KEY))[TASK_GROUPS_KEY] || {};
+  if (taskGroupsCache !== null) {
+    return JSON.parse(JSON.stringify(taskGroupsCache));
+  }
+  if (!taskGroupsLoadPromise) {
+    taskGroupsLoadPromise = (async () => {
+      try {
+        const stored = (await chrome.storage.session.get(TASK_GROUPS_KEY))[TASK_GROUPS_KEY];
+        taskGroupsCache = stored && typeof stored === "object" ? stored : {};
+      } catch (_) {
+        taskGroupsCache = {};
+      } finally {
+        taskGroupsLoadPromise = null;
+      }
+      return taskGroupsCache;
+    })();
+  }
+  const loaded = await taskGroupsLoadPromise;
+  return JSON.parse(JSON.stringify(loaded));
 }
 
 async function storeTaskGroups(groups) {
-  await chrome.storage.session.set({ [TASK_GROUPS_KEY]: groups });
+  taskGroupsCache = JSON.parse(JSON.stringify(groups || {}));
+  await chrome.storage.session.set({ [TASK_GROUPS_KEY]: taskGroupsCache });
 }
 
 function sameGroup(group, record) {
@@ -28,8 +52,26 @@ function sameGroup(group, record) {
 }
 
 async function legacyGroupIds() {
-  const key = "usemacGroupIdsByWindow";
-  const remembered = (await chrome.storage.session.get(key))[key] || {};
+  if (legacyGroupsMapCache === null) {
+    if (!legacyGroupsLoadPromise) {
+      legacyGroupsLoadPromise = (async () => {
+        try {
+          const stored = (await chrome.storage.session.get(LEGACY_GROUPS_KEY))[LEGACY_GROUPS_KEY];
+          legacyGroupsMapCache = stored && typeof stored === "object" ? stored : {};
+        } catch (_) {
+          legacyGroupsMapCache = {};
+        } finally {
+          legacyGroupsLoadPromise = null;
+        }
+        return legacyGroupsMapCache;
+      })();
+    }
+    await legacyGroupsLoadPromise;
+  }
+  const remembered = legacyGroupsMapCache || {};
+  if (Object.keys(remembered).length === 0) {
+    return new Set();
+  }
   const groups = await chrome.tabGroups.query({ title: USEMAC_GROUP_TITLE });
   return new Set(groups.filter(group => remembered[group.windowId] === group.id).map(group => group.id));
 }
@@ -394,9 +436,164 @@ async function toRestrictedPageErrorIfNeeded(err, tabId) {
   return urlReason ? restrictedPageError(tab, urlReason) : err;
 }
 
+// --- Extension-side TargetRules site matching (100% parity with Sources/UseMacEngine/TargetRules.swift) ---------
+
+function normalizeSiteRulesPayload(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const list = (arr) => Array.isArray(arr) ? arr.filter((v) => typeof v === "string" && v.trim() !== "") : [];
+  return {
+    mode: raw.mode === "allow" ? "allow" : "deny",
+    deniedSites: list(raw.deniedSites),
+    readOnlySites: list(raw.readOnlySites),
+    askSites: list(raw.askSites),
+    allowedSites: list(raw.allowedSites)
+  };
+}
+
+function normalizeSiteHost(raw) {
+  let host = String(raw ?? "").trim().toLowerCase();
+  if (host.startsWith("[") && host.endsWith("]")) {
+    host = host.slice(1, -1);
+  }
+  while (host.endsWith(".")) {
+    host = host.slice(0, -1);
+  }
+  if (!host || /[\s/*]/.test(host)) return null;
+  return host;
+}
+
+function parseSiteOfUrl(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return null;
+  const isBlob = trimmed.slice(0, 5).toLowerCase() === "blob:";
+  const address = isBlob ? trimmed.slice(5) : trimmed;
+  if (isBlob) {
+    const prefix = address.slice(0, 8).toLowerCase();
+    if (!["http://", "https://", "ws://", "wss://"].some((p) => prefix.startsWith(p))) {
+      return null;
+    }
+  }
+  let parsed;
+  try {
+    parsed = new URL(address);
+  } catch (_) {
+    return null;
+  }
+  const host = normalizeSiteHost(parsed.hostname);
+  if (!host) return null;
+  let port = parsed.port ? Number(parsed.port) : null;
+  if (port == null || !Number.isInteger(port)) {
+    switch (parsed.protocol.toLowerCase()) {
+      case "http:":
+      case "ws:":
+        port = 80;
+        break;
+      case "https:":
+      case "wss:":
+        port = 443;
+        break;
+      default:
+        port = null;
+        break;
+    }
+  }
+  return { host, port };
+}
+
+function parseSitePattern(raw) {
+  let text = String(raw ?? "").trim().toLowerCase();
+  if (!text) return null;
+  const schemeIdx = text.indexOf("://");
+  if (schemeIdx !== -1) {
+    text = text.slice(schemeIdx + 3);
+  }
+  const cutIdx = text.search(/[/?#]/);
+  if (cutIdx !== -1) {
+    text = text.slice(0, cutIdx);
+  }
+  const atIdx = text.lastIndexOf("@");
+  if (atIdx !== -1) {
+    text = text.slice(atIdx + 1);
+  }
+  let exactHost = false;
+  if (text.startsWith("*.")) {
+    text = text.slice(2);
+  } else if (text.startsWith(".")) {
+    exactHost = true;
+    text = text.slice(1);
+  }
+
+  let hostPart = text;
+  let port = null;
+  if (text.startsWith("[")) {
+    const closeIdx = text.indexOf("]");
+    if (closeIdx === -1) return null;
+    hostPart = text.slice(1, closeIdx);
+    const rest = text.slice(closeIdx + 1);
+    if (rest.startsWith(":")) {
+      const portStr = rest.slice(1);
+      if (!/^\d+$/.test(portStr)) return null;
+      const val = Number(portStr);
+      if (val < 1 || val > 65535) return null;
+      port = val;
+    } else if (rest.length > 0) {
+      return null;
+    }
+  } else {
+    const firstColon = text.indexOf(":");
+    if (firstColon !== -1 && text.indexOf(":", firstColon + 1) === -1) {
+      hostPart = text.slice(0, firstColon);
+      const portStr = text.slice(firstColon + 1);
+      if (!/^\d+$/.test(portStr)) return null;
+      const val = Number(portStr);
+      if (val < 1 || val > 65535) return null;
+      port = val;
+    }
+  }
+  const host = normalizeSiteHost(hostPart);
+  if (!host) return null;
+  return { host, port, exactHost };
+}
+
+function sitePatternMatches(pattern, site) {
+  const p = parseSitePattern(pattern);
+  if (!p || !site) return false;
+  if (p.port != null && p.port !== site.port) return false;
+  if (p.exactHost) return site.host === p.host;
+  return site.host === p.host || site.host.endsWith("." + p.host);
+}
+
+// Evaluates a URL against synced TargetRules site rules. Precedence: denied > readOnly > ask > allowed.
+function evaluateSiteRule(url, siteRules = state.siteRules) {
+  if (!siteRules || typeof siteRules !== "object") return "allowed";
+  const raw = String(url ?? "").trim();
+  if (!raw || raw.toLowerCase() === "about:blank") return "allowed";
+  const site = parseSiteOfUrl(raw);
+  const denied = Array.isArray(siteRules.deniedSites) ? siteRules.deniedSites : [];
+  const readOnly = Array.isArray(siteRules.readOnlySites) ? siteRules.readOnlySites : [];
+  const ask = Array.isArray(siteRules.askSites) ? siteRules.askSites : [];
+  const allowed = Array.isArray(siteRules.allowedSites) ? siteRules.allowedSites : [];
+  if (site && denied.some((p) => sitePatternMatches(p, site))) {
+    return "denied";
+  }
+  if (siteRules.mode === "allow") {
+    if (!site) return "denied";
+    const inAnyAllowedList =
+      allowed.some((p) => sitePatternMatches(p, site)) ||
+      readOnly.some((p) => sitePatternMatches(p, site)) ||
+      ask.some((p) => sitePatternMatches(p, site));
+    if (!inAnyAllowedList) return "denied";
+  }
+  if (!site) return "allowed";
+  if (readOnly.some((p) => sitePatternMatches(p, site))) return "readOnly";
+  if (ask.some((p) => sitePatternMatches(p, site))) return "ask";
+  return "allowed";
+}
+
 // Throws RESTRICTED_PAGE before anything attaches the debugger to (or groups) a tab Chrome will not let us script.
-async function assertTabScriptable(tabId) {
-  const tab = await getTabOrNull(tabId);
+// Accepts either a tabId or an already-resolved chrome.tabs.Tab object to avoid redundant chrome.tabs.get IPCs.
+async function assertTabScriptable(tabOrId) {
+  const tab = tabOrId && typeof tabOrId === "object" ? tabOrId : await getTabOrNull(tabOrId);
   if (!tab) return null;
   const reason = await tabRestrictionReason(tab);
   if (reason) {

@@ -26,10 +26,16 @@ extension ChromeExtensionBridge {
         var instanceId: String?
         var health: ChromeExtensionHealth?
         var capabilities: Set<String> = []
+        var syncedSiteRules: TargetRules? = nil
+        var frameEpochByTab: [Int: UInt64] = [:]
         var privateTabs: Set<Int> = []
         var loadingTabs: Set<Int> = []
         var previewActivities: [Int: BrowserPreviewActivity] = [:]
         var targetInstanceId: String { instanceId ?? id }
+        /// True when the extension advertised `"site_rules"` in `hello.capabilities`.
+        var supportsSiteRules: Bool { capabilities.contains("site_rules") }
+        /// True when the extension advertised `"cdp_ax"` in `hello.capabilities`.
+        var supportsCDPAX: Bool { capabilities.contains("cdp_ax") }
         /// Set from hello (`browser`) and the running apps; Google Chrome for extensions that predate the field.
         var browser = NativeBrowserSiteRules.googleChrome
 
@@ -107,6 +113,8 @@ extension ChromeExtensionBridge {
         let recorderCommand: String?
         let recorderId: String?
         let tracksPreview: Bool
+        let axDiffMode: BrowserAXDiffMode
+        let includeOffscreen: Bool
         var previewHasStarted = false
     }
 
@@ -220,6 +228,9 @@ extension ChromeExtensionBridge {
         let removedProfile = removedSession?.profileName ?? ""
         tabUrlsBySession.removeValue(forKey: sessionId)
         tabUrlPushSessions.remove(sessionId)
+        lastActiveTabIdBySession.removeValue(forKey: sessionId)
+        let sessionFramePrefix = "\(sessionId):"
+        pendingPreviewFramesByKey = pendingPreviewFramesByKey.filter { !$0.key.hasPrefix(sessionFramePrefix) }
         if let instanceId = removedSession?.targetInstanceId {
             cachedFramesByTab = cachedFramesByTab.filter { $0.value.extensionInstanceId != instanceId }
         }
@@ -233,6 +244,7 @@ extension ChromeExtensionBridge {
         lock.unlock()
 
         guard let removedSession else { return }
+        axCompactor.reset(matchingPrefix: "\(removedSession.targetInstanceId):")
         previewHandler?()
         removedSession.cancelChallengeTimeout()
         removedSession.connection.cancel()

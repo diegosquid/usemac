@@ -71,6 +71,8 @@ extension ChromeExtensionBridge {
         recorderCommand: String? = nil,
         recorderId: String? = nil,
         tracksPreview: Bool = false,
+        axDiffMode: BrowserAXDiffMode = .auto,
+        includeOffscreen: Bool = false,
         buildCommand: (String) -> Command
     ) async -> BridgeResponse {
         let requestId = UUID().uuidString
@@ -171,7 +173,9 @@ extension ChromeExtensionBridge {
                 sendsCancel: sendCancelOnTimeout,
                 recorderCommand: recorderCommand,
                 recorderId: recorderId,
-                tracksPreview: tracksPreview
+                tracksPreview: tracksPreview,
+                axDiffMode: axDiffMode,
+                includeOffscreen: includeOffscreen
             )
             // Queue the command before releasing the pending-request lock, so a racing cancellation cannot
             // reach the socket before the request it cancels.

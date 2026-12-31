@@ -77,7 +77,9 @@ extension AppState {
         engine.liveStreamer.onStatusChange = { [weak self] status in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.streamStatus = status
+                if self.streamStatus != status {
+                    self.streamStatus = status
+                }
                 if case .idle = status, !self.isBrowserStreamActive && !self.showingFrozenBrowserFrame {
                     self.videoSink.reset()
                     self.showFrontCardStillIfStreamIdle()
@@ -101,7 +103,9 @@ extension AppState {
         engine.chromeBridge.onProfilesChanged = { [weak self] profiles in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.connectedBrowserProfiles = profiles
+                if self.connectedBrowserProfiles != profiles {
+                    self.connectedBrowserProfiles = profiles
+                }
                 self.scheduleRefreshState()
             }
         }
@@ -117,7 +121,10 @@ extension AppState {
 
         engine.localVision.onStatusChanged = { [weak self] status in
             Task { @MainActor [weak self] in
-                self?.visionStatus = status
+                guard let self else { return }
+                if self.visionStatus != status {
+                    self.visionStatus = status
+                }
             }
         }
 
@@ -163,32 +170,41 @@ extension AppState {
         var expiringCards: [(cardId: String, operation: BrowserPreviewOperation, endTabControlIfIdle: Bool)] = []
         var shortestWake: TimeInterval?
         var deckOperations: Set<BrowserPreviewOperation> = []
+        var updatedDeck = hudDeck
+        var deckMutated = false
+        var shouldClearFrontOverlay = false
 
-        for index in hudDeck.indices {
-            guard let operation = hudDeck[index].browserOperation else { continue }
+        for index in updatedDeck.indices {
+            guard let operation = updatedDeck[index].browserOperation else { continue }
             deckOperations.insert(operation)
-            guard privacyAllowed else { leaveNowIds.insert(hudDeck[index].id); continue }
+            guard privacyAllowed else { leaveNowIds.insert(updatedDeck[index].id); continue }
             guard let activity = active[operation] else {
                 if isHUDFadingOut && active.isEmpty && engine.chromeBridge.browserPreviewMayLinger(after: operation) {
                     // Already fading out cleanly after session retirement; let performHideHUD clear the deck at fade end.
                     continue
                 }
                 // Removed from bridge: tab closed, debugger detached, human handoff, blocked site, or disconnected.
-                leaveNowIds.insert(hudDeck[index].id)
+                leaveNowIds.insert(updatedDeck[index].id)
                 continue
             }
 
-            if let taskId = activity.taskId, !taskId.isEmpty {
-                hudDeck[index].taskId = taskId
+            var card = updatedDeck[index]
+            var cardMutated = false
+
+            if let taskId = activity.taskId, !taskId.isEmpty, card.taskId != taskId {
+                card.taskId = taskId
+                cardMutated = true
             }
-            if let agent = activity.agentName, !agent.isEmpty {
-                hudDeck[index].agentName = agent
+            if let agent = activity.agentName, !agent.isEmpty, card.agentName != agent {
+                card.agentName = agent
+                cardMutated = true
             }
-            if hudDeck[index].isBrowserInputBlocked != activity.isBlockedByUser {
-                hudDeck[index].isBrowserInputBlocked = activity.isBlockedByUser
+            if card.isBrowserInputBlocked != activity.isBlockedByUser {
+                card.isBrowserInputBlocked = activity.isBlockedByUser
+                cardMutated = true
                 if activity.isBlockedByUser {
-                    hudDeck[index].cursorPoint = nil
-                    if index == 0 { clearOverlay() }
+                    card.cursorPoint = nil
+                    if index == 0 { shouldClearFrontOverlay = true }
                 }
             }
 
@@ -199,8 +215,9 @@ extension AppState {
                 activity.lastEndedAt ?? activity.lastActivityAt,
                 heartbeat?.lastActivityAt ?? .distantPast
             )
-            if effectiveLastActivity > hudDeck[index].lastActivityDate {
-                hudDeck[index].lastActivityDate = effectiveLastActivity
+            if effectiveLastActivity > card.lastActivityDate {
+                card.lastActivityDate = effectiveLastActivity
+                cardMutated = true
             }
 
             let verdict = PreviewCardLifecycle.evaluateBrowserSession(
@@ -208,7 +225,7 @@ extension AppState {
                 isCompleted: activity.isCompleted,
                 hasExplicitTask: hasExplicitTask,
                 hasInFlightTaskRequest: hasInFlightTask,
-                shownAt: hudDeck[index].firstShownAt,
+                shownAt: card.firstShownAt,
                 lastActivityAt: effectiveLastActivity,
                 completedAt: activity.completedAt,
                 now: now
@@ -216,30 +233,50 @@ extension AppState {
 
             switch verdict {
             case .executing:
-                hudDeck[index].isBusy = true
-                hudDeck[index].isCompleted = false
-                hudDeck[index].browserOperationEndedAt = nil
+                if !card.isBusy || card.isCompleted || card.browserOperationEndedAt != nil {
+                    card.isBusy = true
+                    card.isCompleted = false
+                    card.browserOperationEndedAt = nil
+                    cardMutated = true
+                }
                 if !activity.isExecuting && hasInFlightTask {
                     // Kept alive by an in-flight request elsewhere in the same task: re-check soon in case it finishes.
                     shortestWake = min(shortestWake ?? 2.0, 2.0)
                 }
             case .hold(let remaining, let isBusy):
-                hudDeck[index].isBusy = isBusy
-                hudDeck[index].isCompleted = activity.isCompleted
-                hudDeck[index].browserOperationEndedAt = activity.completedAt ?? activity.lastEndedAt
+                let newEndedAt = activity.completedAt ?? activity.lastEndedAt
+                if card.isBusy != isBusy || card.isCompleted != activity.isCompleted || card.browserOperationEndedAt != newEndedAt {
+                    card.isBusy = isBusy
+                    card.isCompleted = activity.isCompleted
+                    card.browserOperationEndedAt = newEndedAt
+                    cardMutated = true
+                }
                 shortestWake = min(shortestWake ?? remaining, remaining)
             case .expireIdle:
                 if isHUDManuallyPinned {
-                    if hudDeck[index].isBusy {
-                        hudDeck[index].isBusy = false
+                    if card.isBusy {
+                        card.isBusy = false
+                        cardMutated = true
                         engine.chromeBridge.endIdleTabControlIfNotExecuting(operation)
                     }
                 } else {
-                    expiringCards.append((hudDeck[index].id, operation, true))
+                    expiringCards.append((card.id, operation, true))
                 }
             case .expireCompleted:
-                expiringCards.append((hudDeck[index].id, operation, false))
+                expiringCards.append((card.id, operation, false))
             }
+
+            if cardMutated {
+                updatedDeck[index] = card
+                deckMutated = true
+            }
+        }
+
+        if deckMutated {
+            hudDeck = updatedDeck
+        }
+        if shouldClearFrontOverlay {
+            clearOverlay()
         }
 
         // Also track active bridge sessions not currently in the HUD deck (e.g. user dismissed the preview or a fast
@@ -312,6 +349,10 @@ extension AppState {
                 hideHUD(userInitiated: false)
                 return
             }
+            for leavingId in leavingIds {
+                lastBackTabFrameUpdateAt.removeValue(forKey: leavingId)
+                browserFrameCoalescer.clearPending(for: leavingId)
+            }
             let removeLeaving = { self.hudDeck.removeAll { leavingIds.contains($0.id) } }
             if hudDeck.contains(where: { !leavingIds.contains($0.id) }) {
                 withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) { removeLeaving() }
@@ -321,7 +362,9 @@ extension AppState {
         }
 
         let nowBusy = hudDeck.contains(where: \.isBusy)
-        isAgentBusy = nowBusy
+        if isAgentBusy != nowBusy {
+            isAgentBusy = nowBusy
+        }
         if nowBusy {
             pulseActivityIndicator()
         } else if !leavingIds.isEmpty {
@@ -339,17 +382,34 @@ extension AppState {
         }
     }
 
+    /// Per-tab drop-if-busy latest-frame coalescing: while a JPEG decode is in flight for a tab,
+    /// any newer frames replace a single pending slot so bursts never accumulate memory or decode backlog.
     nonisolated private func decodeBrowserFrame(
         _ operation: BrowserPreviewOperation,
         frame: ChromeExtensionBridge.CachedBrowserFrame
     ) {
         let receivedAt = ProcessInfo.processInfo.systemUptime
+        let key = "browser:\(operation.connectionId):\(operation.tabId)"
+        let entry = PendingBrowserFrame(operation: operation, frame: frame, receivedAt: receivedAt)
+        let (shouldStart, _) = browserFrameCoalescer.submit(entry, for: key)
+        guard shouldStart else { return }
+
         Self.browserFrameDecodeQueue.async { [weak self] in
-            let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
-            guard let source = CGImageSourceCreateWithData(frame.jpegData as CFData, options as CFDictionary),
-                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
-            Task { @MainActor [weak self] in
-                self?.handleDecodedBrowserFrame(operation, frame: frame, image: image, receivedAt: receivedAt)
+            guard let self else { return }
+            while let pending = self.browserFrameCoalescer.takeNext(for: key) {
+                let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
+                guard let source = CGImageSourceCreateWithData(pending.frame.jpegData as CFData, options as CFDictionary),
+                      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                    continue
+                }
+                Task { @MainActor [weak self] in
+                    self?.handleDecodedBrowserFrame(
+                        pending.operation,
+                        frame: pending.frame,
+                        image: image,
+                        receivedAt: pending.receivedAt
+                    )
+                }
             }
         }
     }
@@ -373,19 +433,46 @@ extension AppState {
         let width = frame.viewportWidth
         let height = frame.viewportHeight
         let bounds = ScreenRect(x: 0, y: 0, width: Double(width), height: Double(height))
-        if !firstFrame, let front = hudDeck.first, BrowserFrontFrame.canBypassDeck(
-            isFrontOperation: front.id == id && front.browserOperation == operation,
-            cardHasPreview: front.previewImage != nil,
-            card: front.frontFrameMetadata,
-            frame: BrowserFrontFrame.Metadata(
+        let existingIdx = firstFrame ? nil : hudDeck.firstIndex(where: { $0.id == id })
+        let incomingMeta: (HUDSessionCard) -> BrowserFrontFrame.Metadata = { card in
+            BrowserFrontFrame.Metadata(
                 title: title, url: frame.url, profile: frame.profileName, tabId: operation.tabId,
                 isBusy: !activity.isCompleted, isInputBlocked: activity.isBlockedByUser,
                 isCompleted: activity.isCompleted, taskId: activity.taskId, agentName: activity.agentName,
-                aspect: HUDSessionCard.stabilizedAspect(front.stablePreviewAspect, for: image).map(Double.init)
+                aspect: HUDSessionCard.stabilizedAspect(card.stablePreviewAspect, for: image).map(Double.init)
             )
+        }
+
+        if let existingIdx, existingIdx == 0, let front = hudDeck.first, BrowserFrontFrame.canBypassDeck(
+            isFrontOperation: front.id == id && front.browserOperation == operation,
+            cardHasPreview: front.previewImage != nil,
+            card: front.frontFrameMetadata,
+            frame: incomingMeta(front)
         ) {
             // Nothing the deck shows changed: only the live preview needs this frame (BrowserFrontFrame).
             frontFrame = FrontBrowserFrame(cardId: id, image: image, sourceBounds: bounds)
+        } else if let existingIdx, existingIdx > 0 {
+            let card = hudDeck[existingIdx]
+            let metadataUnchanged = BrowserFrontFrame.canBypassDeck(
+                isFrontOperation: true,
+                cardHasPreview: card.previewImage != nil,
+                card: card.frontFrameMetadata,
+                frame: incomingMeta(card)
+            )
+            let throttleInterval = existingIdx < BrowserPreviewStackLayout.visibleLimit
+                ? Self.visibleBackTabFrameIntervalSeconds
+                : Self.hiddenBackTabFrameIntervalSeconds
+            let lastUpdated = lastBackTabFrameUpdateAt[id] ?? 0
+            if !metadataUnchanged || (receivedAt - lastUpdated) >= throttleInterval {
+                lastBackTabFrameUpdateAt[id] = receivedAt
+                upsertHUDCard(
+                    id: id, isBrowser: true, browserProfile: frame.profileName, browserTabId: operation.tabId,
+                    browserUrl: frame.url, browserOperation: operation, title: title, previewImage: image,
+                    sourceBounds: bounds, isBusy: !activity.isCompleted, isBrowserInputBlocked: activity.isBlockedByUser,
+                    isCompleted: activity.isCompleted, taskId: activity.taskId, agentName: activity.agentName,
+                    refreshAgentActivity: false
+                )
+            }
         } else {
             // The deck takes this frame, which is newer than any kept aside for the card.
             if frontFrame?.cardId == id { discardFrontFrame() }
@@ -396,9 +483,15 @@ extension AppState {
                 isCompleted: activity.isCompleted, taskId: activity.taskId, agentName: activity.agentName,
                 refreshAgentActivity: firstFrame
             )
+            if firstFrame {
+                lastBackTabFrameUpdateAt[id] = receivedAt
+            }
         }
         if firstFrame {
-            isAgentBusy = hudDeck.contains(where: \.isBusy)
+            let nowBusy = hudDeck.contains(where: \.isBusy)
+            if isAgentBusy != nowBusy {
+                isAgentBusy = nowBusy
+            }
             if !activity.isCompleted {
                 pulseActivityIndicator()
             }
@@ -408,7 +501,7 @@ extension AppState {
             reconcileBrowserPreview()
         }
         if hudDeck.first?.browserOperation == operation {
-            showingFrozenBrowserFrame = true
+            if !showingFrozenBrowserFrame { showingFrozenBrowserFrame = true }
             // A published property announces every assignment, even of the value it holds, and rebuilds the preview.
             if !isBrowserStreamActive { isBrowserStreamActive = true }
             syncLiveStream()
@@ -423,13 +516,15 @@ extension AppState {
     private func handleBrowserPreviewCursor(_ operation: BrowserPreviewOperation, event: BrowserCursorEvent) {
         guard !isHandoffPreviewPrivate, !engine.isKillSwitchTripped(), engine.getGovernancePolicy() != .paused,
               engine.chromeBridge.browserPreviewActivity(for: operation)?.isBlockedByUser == false,
-              let card = hudDeck.first(where: { $0.browserOperation == operation }) else { return }
+              hudDeck.first?.browserOperation == operation else { return }
         let point = CGPoint(x: event.x, y: event.y)
-        upsertHUDCard(id: card.id, isBrowser: true, cursorPoint: point, refreshAgentActivity: false)
-        guard hudDeck.first?.browserOperation == operation else { return }
         virtualAgentMoveTask?.cancel()
-        virtualAgentEventTarget = nil
-        virtualAgentPoint = point
+        if virtualAgentEventTarget != nil {
+            virtualAgentEventTarget = nil
+        }
+        if virtualAgentPoint != point {
+            virtualAgentPoint = point
+        }
         if event.phase == "click" { virtualClickPulseId = UUID() }
         scheduleVirtualAgentFade()
     }

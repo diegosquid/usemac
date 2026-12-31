@@ -89,7 +89,7 @@ async function sendHello(socket = state.ws) {
   sendWS({
     type: "hello",
     protocol: PROTOCOL_VERSION,
-    capabilities: ["console", "emulation", "recorder", "human_handoff", "tab_activity", "scoped_tab_cleanup"],
+    capabilities: ["console", "emulation", "recorder", "human_handoff", "tab_activity", "scoped_tab_cleanup", "site_rules", "cdp_ax"],
     extensionVersion: EXTENSION_VERSION,
     extensionId: typeof chrome.runtime.id === "string" ? chrome.runtime.id : undefined,
     extensionInstanceId,
@@ -100,15 +100,15 @@ async function sendHello(socket = state.ws) {
   });
 }
 
-async function sendProfileInfo() {
+async function sendProfileInfo(includeTabsSnapshot = false) {
   if (state.authState !== "ready") {
     return;
   }
   await resolveProfileInfo();
-  let tabCount = 0;
+  let allTabs = [];
   try {
-    const allTabs = await chrome.tabs.query({});
-    tabCount = Array.isArray(allTabs) ? allTabs.length : 0;
+    const queried = await chrome.tabs.query({});
+    if (Array.isArray(queried)) allTabs = queried;
   } catch (_) {}
   if (state.authState !== "ready") {
     return;
@@ -116,8 +116,35 @@ async function sendProfileInfo() {
   sendWS({
     type: "profile_info",
     profileName: state.profileName,
-    tabCount
+    tabCount: allTabs.length
   });
+  if (includeTabsSnapshot) {
+    let usemacGroupIds = new Set();
+    let ownedIds = new Set();
+    try {
+      usemacGroupIds = await legacyGroupIds();
+    } catch (_) {}
+    try {
+      await ownedTabIdsUpdates;
+      ownedIds = await loadOwnedTabIds();
+    } catch (_) {}
+    if (state.authState !== "ready") {
+      return;
+    }
+    sendWS({
+      type: "tabs_snapshot",
+      lastTabId: state.lastTabId ?? null,
+      tabs: allTabs
+        .filter((t) => Number.isInteger(t?.id))
+        .map((t) => ({
+          tabId: t.id,
+          url: effectiveTabUrl(t),
+          loading: Boolean(t.status === "loading" || t.pendingUrl),
+          active: Boolean(t.active),
+          usemac: Boolean(ownedIds.has(t.id) || (t.groupId != null && usemacGroupIds.has(t.groupId)))
+        }))
+    });
+  }
 }
 
 function stopPingTimer() {
@@ -162,6 +189,7 @@ function advanceBridgePort() {
 }
 
 function cancelDisconnectedSessionWork() {
+  state.siteRules = null;
   revokeRecorder(null, "bridge_disconnected");
   handleCancel(null, null).catch(() => {});
   clearAllTabIndicatorUserPauses(true);
@@ -393,10 +421,13 @@ function connectWS(force = false) {
         state.nextReconnectAllowedAt = 0;
         state.appExtensionStatus = msg.extensionStatus && typeof msg.extensionStatus === "object" ? msg.extensionStatus : null;
         state.appBrowser = browserFromApp(msg);
+        state.siteRules = msg.siteRules && typeof msg.siteRules === "object"
+          ? normalizeSiteRulesPayload(msg.siteRules)
+          : null;
         if (Array.isArray(msg.ownedTabIds) && msg.ownedTabIds.length > 0) {
           syncOwnedTabIdsFromDaemon(msg.ownedTabIds);
         }
-        sendProfileInfo();
+        sendProfileInfo(true);
       } else if (state.authState === "authenticating") {
         enterKeyMismatch(socket);
       }
@@ -429,6 +460,13 @@ function connectWS(force = false) {
 
     if (msg.type === "sync_owned_tabs") {
       syncOwnedTabIdsFromDaemon(msg.tabIds);
+      return;
+    }
+
+    if (msg.type === "site_rules") {
+      state.siteRules = msg.siteRules && typeof msg.siteRules === "object"
+        ? normalizeSiteRulesPayload(msg.siteRules)
+        : null;
       return;
     }
 

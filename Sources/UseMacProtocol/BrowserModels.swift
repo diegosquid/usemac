@@ -106,6 +106,14 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
     public var emulation: BrowserEmulationParams?
     public var dialogAction: String?
     public var dialogPromptText: String?
+    /// Defer intermediate settle waits across inline steps (settling once before final observe).
+    public var deferSettle: Bool?
+    /// Request semantic target synthesis metadata for inline steps (normally disabled on hot paths).
+    public var captureSemanticTargets: Bool?
+    /// Compaction/diff mode when the extension returns raw CDP AX nodes (`auto`, `diff`, `full`).
+    public var axDiffMode: BrowserAXDiffMode?
+    /// Include offscreen elements in the returned observation and compacted AX outline.
+    public var includeOffscreen: Bool?
 
     public init(
         url: String,
@@ -124,7 +132,11 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
         waitForLeaseMs: Int? = nil,
         dialogAction: String? = nil,
         dialogPromptText: String? = nil,
-        emulation: BrowserEmulationParams? = nil
+        emulation: BrowserEmulationParams? = nil,
+        deferSettle: Bool? = nil,
+        captureSemanticTargets: Bool? = nil,
+        axDiffMode: BrowserAXDiffMode? = nil,
+        includeOffscreen: Bool? = nil
     ) {
         self.url = url
         self.profile = profile
@@ -143,6 +155,10 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
         self.dialogAction = dialogAction
         self.dialogPromptText = dialogPromptText
         self.emulation = emulation
+        self.deferSettle = deferSettle
+        self.captureSemanticTargets = captureSemanticTargets
+        self.axDiffMode = axDiffMode
+        self.includeOffscreen = includeOffscreen
     }
 }
 
@@ -160,6 +176,14 @@ public struct BrowserObserveParams: Codable, Equatable, Sendable {
     public var viewportWidth: Int?
     public var viewportHeight: Int?
     public var deviceScaleFactor: Double?
+    /// Prefer the 2-wave native C++ CDP AX observation path when supported by the extension.
+    public var preferCdpAx: Bool?
+    /// Compaction/diff mode when the extension returns raw CDP AX nodes (`auto`, `diff`, `full`).
+    public var axDiffMode: BrowserAXDiffMode?
+    /// Include offscreen elements in the returned observation and compacted AX outline.
+    public var includeOffscreen: Bool?
+    /// Request an incremental diff against the previous observation baseline when available.
+    public var includeDiff: Bool?
 
     public init(
         profile: String? = nil,
@@ -172,7 +196,11 @@ public struct BrowserObserveParams: Codable, Equatable, Sendable {
         filter: ElementFilter? = nil,
         viewportWidth: Int? = nil,
         viewportHeight: Int? = nil,
-        deviceScaleFactor: Double? = nil
+        deviceScaleFactor: Double? = nil,
+        preferCdpAx: Bool? = nil,
+        axDiffMode: BrowserAXDiffMode? = nil,
+        includeOffscreen: Bool? = nil,
+        includeDiff: Bool? = nil
     ) {
         self.profile = profile
         self.tabId = tabId
@@ -185,6 +213,10 @@ public struct BrowserObserveParams: Codable, Equatable, Sendable {
         self.viewportWidth = viewportWidth
         self.viewportHeight = viewportHeight
         self.deviceScaleFactor = deviceScaleFactor
+        self.preferCdpAx = preferCdpAx
+        self.axDiffMode = axDiffMode
+        self.includeOffscreen = includeOffscreen
+        self.includeDiff = includeDiff
     }
 }
 
@@ -403,6 +435,22 @@ public struct BrowserExtractResult: Codable, Equatable, Sendable {
         self.jsonResult = jsonResult
         self.downloads = downloads
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.mode = try c.decode(String.self, forKey: .mode)
+        self.tabId = try c.decodeIfPresent(Int.self, forKey: .tabId)
+        self.url = try c.decodeIfPresent(String.self, forKey: .url)
+        self.title = try c.decodeIfPresent(String.self, forKey: .title)
+        self.latencyMs = try c.decodeIfPresent(Double.self, forKey: .latencyMs) ?? 0
+        self.tablesMarkdown = try c.decodeIfPresent(String.self, forKey: .tablesMarkdown)
+        self.rowCount = try c.decodeIfPresent(Int.self, forKey: .rowCount)
+        self.columnCount = try c.decodeIfPresent(Int.self, forKey: .columnCount)
+        self.scannedHorizontalSteps = try c.decodeIfPresent(Int.self, forKey: .scannedHorizontalSteps)
+        self.text = try c.decodeIfPresent(String.self, forKey: .text)
+        self.jsonResult = try c.decodeIfPresent(String.self, forKey: .jsonResult)
+        self.downloads = try c.decodeIfPresent([BrowserDownloadInfo].self, forKey: .downloads)
+    }
 }
 
 public struct BrowserScreenshotParams: Codable, Equatable, Sendable {
@@ -470,6 +518,14 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
     public var emulation: BrowserEmulationParams?
     public var dialogAction: String?
     public var dialogPromptText: String?
+    /// Defer intermediate settle waits across consecutive steps in the batch.
+    public var deferSettle: Bool?
+    /// Request semantic target synthesis metadata (normally disabled on hot paths unless recording).
+    public var captureSemanticTargets: Bool?
+    /// Compaction/diff mode when the extension returns raw CDP AX nodes (`auto`, `diff`, `full`).
+    public var axDiffMode: BrowserAXDiffMode?
+    /// Include offscreen elements in the returned observation and compacted AX outline.
+    public var includeOffscreen: Bool?
 
     public init(
         profile: String? = nil,
@@ -489,7 +545,11 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
         waitForLeaseMs: Int? = nil,
         dialogAction: String? = nil,
         dialogPromptText: String? = nil,
-        emulation: BrowserEmulationParams? = nil
+        emulation: BrowserEmulationParams? = nil,
+        deferSettle: Bool? = nil,
+        captureSemanticTargets: Bool? = nil,
+        axDiffMode: BrowserAXDiffMode? = nil,
+        includeOffscreen: Bool? = nil
     ) {
         self.profile = profile
         self.tabId = tabId
@@ -509,6 +569,10 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
         self.dialogAction = dialogAction
         self.dialogPromptText = dialogPromptText
         self.emulation = emulation
+        self.deferSettle = deferSettle
+        self.captureSemanticTargets = captureSemanticTargets
+        self.axDiffMode = axDiffMode
+        self.includeOffscreen = includeOffscreen
     }
 
     public init(from decoder: Decoder) throws {
@@ -531,6 +595,10 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
         self.dialogAction = try c.decodeIfPresent(String.self, forKey: .dialogAction)
         self.dialogPromptText = try c.decodeIfPresent(String.self, forKey: .dialogPromptText)
         self.emulation = try c.decodeIfPresent(BrowserEmulationParams.self, forKey: .emulation)
+        self.deferSettle = try c.decodeIfPresent(Bool.self, forKey: .deferSettle)
+        self.captureSemanticTargets = try c.decodeIfPresent(Bool.self, forKey: .captureSemanticTargets)
+        self.axDiffMode = try c.decodeIfPresent(BrowserAXDiffMode.self, forKey: .axDiffMode)
+        self.includeOffscreen = try c.decodeIfPresent(Bool.self, forKey: .includeOffscreen)
     }
 }
 
@@ -562,5 +630,332 @@ public struct BrowserCursorEvent: Codable, Equatable, Sendable {
         self.viewportHeight = viewportHeight
         self.phase = phase
         self.label = label
+    }
+}
+
+// MARK: - Native Swift CDP AX Compaction & Diff Wire Types
+
+public enum BrowserAXDiffMode: String, Codable, Equatable, Sendable {
+    /// Emit a diff only when BOTH `savedBytes >= 1024` AND `savedRatio >= 0.30`; otherwise emit the full compact outline.
+    case auto
+    /// Always emit an incremental diff when a previous baseline exists for the tab.
+    case diff
+    /// Always emit the full compact outline (still updating the per-tab baseline for later turns).
+    case full
+}
+
+/// Wire representation of a single pre-filtered CDP Accessibility node sent by the Chrome extension
+/// (or synthesized from `ElementNode` for fallback compaction).
+public struct BrowserAXWireNode: Codable, Equatable, Sendable {
+    public var nodeId: String?
+    public var backendNodeId: Int?
+    public var refId: String?
+    public var targetId: String?
+    public var frameId: String?
+    public var role: String
+    public var name: String?
+    public var value: String?
+    public var description: String?
+    public var url: String?
+    public var domId: String?
+    public var tagName: String?
+    public var placeholder: String?
+    public var ignored: Bool?
+    public var disabled: Bool?
+    public var focused: Bool?
+    public var settable: Bool?
+    public var checked: String?
+    public var expanded: Bool?
+    public var selected: Bool?
+    public var required: Bool?
+    public var readonly: Bool?
+    public var offscreen: Bool?
+    public var bounds: ScreenRect?
+    public var parentId: String?
+    public var childIds: [String]?
+    public var labelledByIds: [String]?
+    public var depth: Int?
+    public var actions: [String]?
+
+    public init(
+        nodeId: String? = nil,
+        backendNodeId: Int? = nil,
+        refId: String? = nil,
+        targetId: String? = nil,
+        frameId: String? = nil,
+        role: String,
+        name: String? = nil,
+        value: String? = nil,
+        description: String? = nil,
+        url: String? = nil,
+        domId: String? = nil,
+        tagName: String? = nil,
+        placeholder: String? = nil,
+        ignored: Bool? = nil,
+        disabled: Bool? = nil,
+        focused: Bool? = nil,
+        settable: Bool? = nil,
+        checked: String? = nil,
+        expanded: Bool? = nil,
+        selected: Bool? = nil,
+        required: Bool? = nil,
+        readonly: Bool? = nil,
+        offscreen: Bool? = nil,
+        bounds: ScreenRect? = nil,
+        parentId: String? = nil,
+        childIds: [String]? = nil,
+        labelledByIds: [String]? = nil,
+        depth: Int? = nil,
+        actions: [String]? = nil
+    ) {
+        self.nodeId = nodeId
+        self.backendNodeId = backendNodeId
+        self.refId = refId
+        self.targetId = targetId
+        self.frameId = frameId
+        self.role = role
+        self.name = name
+        self.value = value
+        self.description = description
+        self.url = url
+        self.domId = domId
+        self.tagName = tagName
+        self.placeholder = placeholder
+        self.ignored = ignored
+        self.disabled = disabled
+        self.focused = focused
+        self.settable = settable
+        self.checked = checked
+        self.expanded = expanded
+        self.selected = selected
+        self.required = required
+        self.readonly = readonly
+        self.offscreen = offscreen
+        self.bounds = bounds
+        self.parentId = parentId
+        self.childIds = childIds
+        self.labelledByIds = labelledByIds
+        self.depth = depth
+        self.actions = actions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case nodeId, backendNodeId, backendDOMNodeId, refId, id, targetId, frameId
+        case role, name, title, value, description, url, href, domId, tagName, tag, placeholder
+        case ignored, disabled, enabled, focused, settable, checked, expanded, selected
+        case required, readonly, offscreen, states, bounds, frame, parentId, childIds, labelledByIds
+        case depth, actions
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawId: String? = (try? c.decodeIfPresent(String.self, forKey: .id))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .id)).map(String.init)
+        if let s = try? c.decodeIfPresent(String.self, forKey: .nodeId) {
+            self.nodeId = s
+        } else if let n = try? c.decodeIfPresent(Int.self, forKey: .nodeId) {
+            self.nodeId = String(n)
+        } else {
+            self.nodeId = rawId
+        }
+        self.backendNodeId = (try? c.decodeIfPresent(Int.self, forKey: .backendNodeId))
+            ?? (try? c.decodeIfPresent(Int.self, forKey: .backendDOMNodeId))
+        if let explicitRef = try? c.decodeIfPresent(String.self, forKey: .refId), !explicitRef.isEmpty {
+            self.refId = explicitRef
+        } else if let rawId, rawId.hasPrefix("@b") {
+            self.refId = rawId
+        } else {
+            self.refId = nil
+        }
+        self.targetId = try? c.decodeIfPresent(String.self, forKey: .targetId)
+        self.frameId = try? c.decodeIfPresent(String.self, forKey: .frameId)
+        self.role = (try? c.decode(String.self, forKey: .role)) ?? "generic"
+        self.name = (try? c.decodeIfPresent(String.self, forKey: .name))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .title))
+        self.value = try? c.decodeIfPresent(String.self, forKey: .value)
+        self.description = try? c.decodeIfPresent(String.self, forKey: .description)
+        self.url = (try? c.decodeIfPresent(String.self, forKey: .url))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .href))
+        self.domId = try? c.decodeIfPresent(String.self, forKey: .domId)
+        self.tagName = (try? c.decodeIfPresent(String.self, forKey: .tagName))
+            ?? (try? c.decodeIfPresent(String.self, forKey: .tag))
+        self.placeholder = try? c.decodeIfPresent(String.self, forKey: .placeholder)
+        self.ignored = try? c.decodeIfPresent(Bool.self, forKey: .ignored)
+        let stateSet = Set(((try? c.decodeIfPresent([String].self, forKey: .states)) ?? []).map { $0.lowercased() })
+        if let dis = try? c.decodeIfPresent(Bool.self, forKey: .disabled) {
+            self.disabled = dis
+        } else if let en = try? c.decodeIfPresent(Bool.self, forKey: .enabled) {
+            self.disabled = !en
+        } else if stateSet.contains("disabled") {
+            self.disabled = true
+        } else {
+            self.disabled = nil
+        }
+        self.focused = (try? c.decodeIfPresent(Bool.self, forKey: .focused)) ?? (stateSet.contains("focused") ? true : nil)
+        self.settable = try? c.decodeIfPresent(Bool.self, forKey: .settable)
+        if let s = try? c.decodeIfPresent(String.self, forKey: .checked) {
+            self.checked = s
+        } else if let b = try? c.decodeIfPresent(Bool.self, forKey: .checked) {
+            self.checked = b ? "true" : "false"
+        } else if stateSet.contains("mixed") {
+            self.checked = "mixed"
+        } else if stateSet.contains("checked") {
+            self.checked = "true"
+        } else {
+            self.checked = nil
+        }
+        if let exp = try? c.decodeIfPresent(Bool.self, forKey: .expanded) {
+            self.expanded = exp
+        } else if stateSet.contains("expanded") {
+            self.expanded = true
+        } else if stateSet.contains("collapsed") {
+            self.expanded = false
+        } else {
+            self.expanded = nil
+        }
+        self.selected = (try? c.decodeIfPresent(Bool.self, forKey: .selected)) ?? (stateSet.contains("selected") ? true : nil)
+        self.required = (try? c.decodeIfPresent(Bool.self, forKey: .required)) ?? (stateSet.contains("required") ? true : nil)
+        self.readonly = (try? c.decodeIfPresent(Bool.self, forKey: .readonly)) ?? (stateSet.contains("readonly") ? true : nil)
+        self.offscreen = (try? c.decodeIfPresent(Bool.self, forKey: .offscreen)) ?? (stateSet.contains("offscreen") ? true : nil)
+        self.bounds = (try? c.decodeIfPresent(ScreenRect.self, forKey: .bounds))
+            ?? (try? c.decodeIfPresent(ScreenRect.self, forKey: .frame))
+        if let s = try? c.decodeIfPresent(String.self, forKey: .parentId) {
+            self.parentId = s
+        } else if let n = try? c.decodeIfPresent(Int.self, forKey: .parentId) {
+            self.parentId = String(n)
+        } else {
+            self.parentId = nil
+        }
+        if let arr = try? c.decodeIfPresent([String].self, forKey: .childIds) {
+            self.childIds = arr
+        } else if let arr = try? c.decodeIfPresent([Int].self, forKey: .childIds) {
+            self.childIds = arr.map(String.init)
+        } else {
+            self.childIds = nil
+        }
+        if let arr = try? c.decodeIfPresent([String].self, forKey: .labelledByIds) {
+            self.labelledByIds = arr
+        } else if let arr = try? c.decodeIfPresent([Int].self, forKey: .labelledByIds) {
+            self.labelledByIds = arr.map(String.init)
+        } else {
+            self.labelledByIds = nil
+        }
+        self.depth = try? c.decodeIfPresent(Int.self, forKey: .depth)
+        self.actions = try? c.decodeIfPresent([String].self, forKey: .actions)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(nodeId, forKey: .nodeId)
+        try c.encodeIfPresent(backendNodeId, forKey: .backendNodeId)
+        try c.encodeIfPresent(refId, forKey: .refId)
+        try c.encodeIfPresent(targetId, forKey: .targetId)
+        try c.encodeIfPresent(frameId, forKey: .frameId)
+        try c.encode(role, forKey: .role)
+        try c.encodeIfPresent(name, forKey: .name)
+        try c.encodeIfPresent(value, forKey: .value)
+        try c.encodeIfPresent(description, forKey: .description)
+        try c.encodeIfPresent(url, forKey: .url)
+        try c.encodeIfPresent(domId, forKey: .domId)
+        try c.encodeIfPresent(tagName, forKey: .tagName)
+        try c.encodeIfPresent(placeholder, forKey: .placeholder)
+        try c.encodeIfPresent(ignored, forKey: .ignored)
+        try c.encodeIfPresent(disabled, forKey: .disabled)
+        try c.encodeIfPresent(focused, forKey: .focused)
+        try c.encodeIfPresent(settable, forKey: .settable)
+        try c.encodeIfPresent(checked, forKey: .checked)
+        try c.encodeIfPresent(expanded, forKey: .expanded)
+        try c.encodeIfPresent(selected, forKey: .selected)
+        try c.encodeIfPresent(required, forKey: .required)
+        try c.encodeIfPresent(readonly, forKey: .readonly)
+        try c.encodeIfPresent(offscreen, forKey: .offscreen)
+        try c.encodeIfPresent(bounds, forKey: .bounds)
+        try c.encodeIfPresent(parentId, forKey: .parentId)
+        try c.encodeIfPresent(childIds, forKey: .childIds)
+        try c.encodeIfPresent(labelledByIds, forKey: .labelledByIds)
+        try c.encodeIfPresent(depth, forKey: .depth)
+        try c.encodeIfPresent(actions, forKey: .actions)
+    }
+}
+
+/// Output of the native Swift `BrowserAXCompactor` (compact plain-text outline or gated incremental diff).
+public struct BrowserCompactedAXResult: Codable, Equatable, Sendable {
+    public var outline: String
+    public var isDiff: Bool
+    public var noChanges: Bool
+    public var nodeCount: Int
+    public var visibleCount: Int
+    public var offscreenCount: Int
+    public var fullByteCount: Int
+    public var emittedByteCount: Int
+    public var savedBytes: Int
+    public var savedRatio: Double
+    public var addedCount: Int
+    public var changedCount: Int
+    public var removedCount: Int
+    public var focusedLine: String?
+    public var refToBackendNodeId: [String: Int]
+
+    public init(
+        outline: String,
+        isDiff: Bool,
+        noChanges: Bool = false,
+        nodeCount: Int,
+        visibleCount: Int,
+        offscreenCount: Int,
+        fullByteCount: Int,
+        emittedByteCount: Int,
+        savedBytes: Int,
+        savedRatio: Double,
+        addedCount: Int = 0,
+        changedCount: Int = 0,
+        removedCount: Int = 0,
+        focusedLine: String? = nil,
+        refToBackendNodeId: [String: Int] = [:]
+    ) {
+        self.outline = outline
+        self.isDiff = isDiff
+        self.noChanges = noChanges
+        self.nodeCount = nodeCount
+        self.visibleCount = visibleCount
+        self.offscreenCount = offscreenCount
+        self.fullByteCount = fullByteCount
+        self.emittedByteCount = emittedByteCount
+        self.savedBytes = savedBytes
+        self.savedRatio = savedRatio
+        self.addedCount = addedCount
+        self.changedCount = changedCount
+        self.removedCount = removedCount
+        self.focusedLine = focusedLine
+        self.refToBackendNodeId = refToBackendNodeId
+    }
+}
+
+/// Compound inline extract step descriptor for browser `act` batches.
+public struct BrowserExtractStepParams: Codable, Equatable, Sendable {
+    public var mode: String
+    public var selector: String?
+    public var urlFilter: String?
+    public var maxChars: Int?
+    public var scanHorizontal: Bool?
+    public var scanVertical: Bool?
+    public var deferSettle: Bool?
+
+    public init(
+        mode: String = "text",
+        selector: String? = nil,
+        urlFilter: String? = nil,
+        maxChars: Int? = nil,
+        scanHorizontal: Bool? = nil,
+        scanVertical: Bool? = nil,
+        deferSettle: Bool? = nil
+    ) {
+        self.mode = mode
+        self.selector = selector
+        self.urlFilter = urlFilter
+        self.maxChars = maxChars
+        self.scanHorizontal = scanHorizontal
+        self.scanVertical = scanVertical
+        self.deferSettle = deferSettle
     }
 }

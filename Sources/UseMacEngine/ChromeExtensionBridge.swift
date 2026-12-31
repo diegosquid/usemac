@@ -41,6 +41,14 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         public var ownershipKey: String? = nil
         /// Whether an open command created a tab rather than navigating an existing one.
         public var createdTab: Bool? = nil
+        /// Raw decoded JPEG bytes when the response included a screenshot, avoiding redundant base64 re-decoding.
+        public var screenshotData: Data? = nil
+        /// Non-nil when an extension with `site_rules` deferred inline `open` mutations after a redirect hit a governed rule (`denied`, `readOnly`, `ask`).
+        public var deferredMutationsForRule: String? = nil
+        /// Optional raw pre-filtered CDP Accessibility nodes returned by the extension.
+        public var axNodes: [BrowserAXWireNode]? = nil
+        /// Native Swift compacted AX outline/diff produced from `axNodes` by `BrowserAXCompactor`.
+        public var axCompacted: BrowserCompactedAXResult? = nil
 
         public init(
             ok: Bool,
@@ -59,7 +67,11 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             closedTabs: [OwnedTabOutcome]? = nil,
             keptTabs: [OwnedTabOutcome]? = nil,
             ownershipKey: String? = nil,
-            createdTab: Bool? = nil
+            createdTab: Bool? = nil,
+            screenshotData: Data? = nil,
+            deferredMutationsForRule: String? = nil,
+            axNodes: [BrowserAXWireNode]? = nil,
+            axCompacted: BrowserCompactedAXResult? = nil
         ) {
             self.ok = ok
             self.tabId = tabId
@@ -78,6 +90,10 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             self.keptTabs = keptTabs
             self.ownershipKey = ownershipKey
             self.createdTab = createdTab
+            self.screenshotData = screenshotData
+            self.deferredMutationsForRule = deferredMutationsForRule
+            self.axNodes = axNodes
+            self.axCompacted = axCompacted
         }
     }
 
@@ -111,9 +127,21 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     let configuredPort: UInt16
     private let pairingStore: BridgePairingStore
     let queue = DispatchQueue(label: "app.usemac.chrome-bridge", qos: .userInitiated)
+    /// Dedicated background queue for live-preview JPEG base64 decoding + URL checks (never blocks RPCs on `queue`).
+    let previewQueue = DispatchQueue(label: "app.usemac.chrome-bridge.preview", qos: .userInitiated)
+    /// Concurrent I/O queue for atomic screenshot disk writes off `queue`.
+    let ioQueue = DispatchQueue(label: "app.usemac.chrome-bridge.io", qos: .userInitiated, attributes: .concurrent)
     let lock = NSLock()
     let encoder = JSONEncoder()
     let decoder = JSONDecoder()
+    /// Native Swift CDP Accessibility compactor and incremental differ (per-bridge isolated state).
+    public let axCompactor = BrowserAXCompactor()
+
+    struct PendingPreviewFrame: Sendable {
+        let payload: FramePayload
+        let sessionId: String
+        let epoch: UInt64
+    }
 
     /// One listener per port: the extension's port first, then the legacy ports older extensions dial.
     /// Their fields are guarded by `lock`.
@@ -124,14 +152,20 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     var _onListenerStateChanged: (@Sendable () -> Void)?
     var _portHolderLookup: @Sendable (UInt16) -> String? = { PortHolderLookup.describe(port: $0) }
     private var activeKey: BridgeKey?
+    private var targetRulesObserver: NSObjectProtocol?
     var sessions: [String: ExtensionSession] = [:]
     var sessionOrder: [String] = []
     var pendingRequests: [String: PendingRequest] = [:]
     var cachedFramesByTab: [String: CachedBrowserFrame] = [:]
-    /// Live `lowercased(profileName) -> [tabId: CachedTabURL]` cache populated by `tab_url` push events and `tabs`/`open` responses.
+    /// Per-`(sessionId, tabId)` latest-frame coalescing state for `previewQueue` (guarded by `lock`).
+    var activePreviewFrameKeys: Set<String> = []
+    var pendingPreviewFramesByKey: [String: PendingPreviewFrame] = [:]
+    /// Live `sessionId -> [tabId: CachedTabURL]` cache populated by `tabs_snapshot`, `tab_url`, and `tabs`/`open` responses.
     var tabUrlsBySession: [String: [Int: CachedTabURL]] = [:]
-    /// Lowercased profile names whose active session has pushed at least one `tab_url` event.
+    /// Session IDs whose active connection has pushed `tabs_snapshot` or at least one `tab_url` event.
     var tabUrlPushSessions: Set<String> = []
+    /// Last active/used tab ID per session (populated by `tabs_snapshot`, `tab_url`, and command responses) so untargeted (`tabId == nil`) preflights avoid extra `tabs` round-trips.
+    var lastActiveTabIdBySession: [String: Int] = [:]
     var recordings: [String: Recording] = [:]
     var _onRecordedEvent: (@Sendable (ChromeRecordedEvent) -> Void)?
     var _onRecordingRevoked: (@Sendable (String, UInt64, Int, String) -> Void)?
@@ -320,9 +354,19 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             + legacy.map { ListenerSlot(port: $0, isLegacy: true) }
         self.pairingStore = pairingStore
         self.bundledExtension = bundledExtension
+        self.targetRulesObserver = NotificationCenter.default.addObserver(
+            forName: TargetRulesStore.didChangeNotification,
+            object: TargetRulesStore.shared,
+            queue: nil
+        ) { [weak self] _ in
+            self?.pushSiteRulesToAllSessions()
+        }
     }
 
     deinit {
+        if let observer = targetRulesObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         stop()
     }
 
@@ -363,7 +407,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         sessionOrder.removeAll()
         tabUrlsBySession.removeAll()
         tabUrlPushSessions.removeAll()
+        lastActiveTabIdBySession.removeAll()
         cachedFramesByTab.removeAll()
+        pendingPreviewFramesByKey.removeAll()
 
         let pending = pendingRequests
         pendingRequests.removeAll()
@@ -372,6 +418,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let stoppedHandler = _onBrowserStreamStopped
         let targetLost = onHandoffTargetLost
         lock.unlock()
+
+        axCompactor.resetAll()
 
         previewHandler?()
         for session in activeSessions {
@@ -566,7 +614,9 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         sessionOrder.removeAll()
         tabUrlsBySession.removeAll()
         tabUrlPushSessions.removeAll()
+        lastActiveTabIdBySession.removeAll()
         cachedFramesByTab.removeAll()
+        pendingPreviewFramesByKey.removeAll()
 
         let pending = pendingRequests
         pendingRequests.removeAll()
@@ -574,6 +624,8 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         let pairingHandler = _onPairingStateChanged
         let targetLost = onHandoffTargetLost
         lock.unlock()
+
+        axCompactor.resetAll()
 
         previewHandler?()
         activeListeners.forEach { $0.cancel() }
@@ -771,23 +823,42 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             return
         }
 
-        session.authState = .ready
-        let snapshot = readySessionsLocked().map(\.status)
-        let profilesHandler = _onProfilesChanged
+        // Fetch ownedTabIds BEFORE publishing `.ready` or sending `readyMessage`, so no concurrent
+        // `TargetRules` update can race `site_rules` ahead of `ready` (or pin stale rules forever).
         let provider = _ownedTabIdsProvider
         let ownershipKey = session.ownershipKey
-        var readyMessage = ReadyWireMessage(extensionStatus: session.health.map {
-            ReadyExtensionStatus(source: $0.source.rawValue, bundledVersion: $0.bundledVersion, outdated: $0.outdated, reloadable: $0.reloadable, note: $0.note)
-        })
-        readyMessage.browserName = session.browser.appName
-        readyMessage.browserBundleId = session.browser.bundleId
         lock.unlock()
 
         timeoutTask.cancel()
-        if let owned = provider?(ownershipKey), !owned.isEmpty {
+        let owned = provider?(ownershipKey)
+
+        lock.lock()
+        guard let currentSession = sessions[sessionId],
+              currentSession === session,
+              case .challenged = currentSession.authState else {
+            lock.unlock()
+            return
+        }
+
+        currentSession.authState = .ready
+        let currentRules = TargetRulesStore.shared.rules
+        currentSession.syncedSiteRules = currentRules
+        var readyMessage = ReadyWireMessage(extensionStatus: currentSession.health.map {
+            ReadyExtensionStatus(source: $0.source.rawValue, bundledVersion: $0.bundledVersion, outdated: $0.outdated, reloadable: $0.reloadable, note: $0.note)
+        })
+        readyMessage.browserName = currentSession.browser.appName
+        readyMessage.browserBundleId = currentSession.browser.bundleId
+        readyMessage.siteRules = WireSiteRules(rules: currentRules)
+        if let owned, !owned.isEmpty {
             readyMessage.ownedTabIds = owned
         }
+        // Enqueue `ready` on `NWConnection` while still holding `lock`, strictly before any concurrent
+        // `pushSiteRulesToAllSessions` / `ensureSiteRulesSynced` / `sendCommand` can see `.ready`.
         sendEncodable(readyMessage, on: connection)
+        let snapshot = readySessionsLocked().map(\.status)
+        let profilesHandler = _onProfilesChanged
+        lock.unlock()
+
         profilesHandler?(snapshot)
     }
 }

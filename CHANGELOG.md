@@ -6,6 +6,26 @@ All notable changes to UseMac are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-31
+
+### Added
+
+- **Native 2-wave CDP Accessibility observation & Swift AX compactor.** `browser_observe`, `browser_open` and `browser_act` now use parallel `DOMSnapshot.captureSnapshot` + `Accessibility.getFullAXTree` (automatically scaling Retina device coordinates to CSS pixels, stripping closed shadow roots and `<usemac-tab-indicator>`, and keeping viewport-first ordering with offscreen counts). A native Swift `BrowserAXCompactor` (`<1 ms` on 500 nodes, zero WASM) normalizes roles, preserves Chrome `@bN` refs verbatim via stable `(targetId, backendNodeId)` keys, and produces compact plain-text `axOutline` snapshots and gated incremental diffs (`>= 1 KB` and `>= 30%` savings), cutting dense-page MCP payloads by up to 90%+.
+- **Compound `extract` step & deferred batch settling.** `browser_act` and `browser_open` `steps[]` now accept `{ "action": "extract", "mode": "text" | "tables" | "kpis" | "network" | "auto" | "console" }` (with full `TargetRules` and console sanitization) and `deferSettle` so multi-step workflows finish in fewer LLM turns.
+- **Additive protocol & CLI options.** Added optional `includeOffscreen`, `includeDiff`, `preferCdpAx`, `deferSettle`, `captureSemanticTargets` and `axDiffMode` on browser requests, `backendNodeId` on observed elements, `axOutline` / `axOutlineIsDiff` on `WindowSnapshot`, and `--compact-json` on the CLI. Protocol version stays `1`.
+
+### Changed
+
+- **Event-driven page load & AX settling.** `waitForTabLoad` now resolves on CDP lifecycle events (`domContentEventFired`, `loadEventFired`, `navigatedWithinDocument`, `firstContentfulPaint`) and event-driven `waitForAXQuiet`, replacing slow `tabs.onUpdated` waits and the 450 ms `innerText` stall. `Emulation.setFocusEmulationEnabled` keeps background-tab focus reliable without stealing OS focus, and unused `Network`/`DOM` domains are no longer enabled on OOPIFs.
+- **True 1-turn `browser_open` with synced site rules.** The daemon now syncs `TargetRules` (`site_rules`) and initial tab URLs (`tabs_snapshot`) with the extension so `browser_open` with `autoDismissOverlays`, `emulation` or `steps` runs in one round trip on allowed sites while still enforcing `denied`, `readOnly`, `ask` and redirect checks defense-in-depth.
+- **Parallel multi-tab opens & per-target socket pipelining.** Narrowed `openQueue` to tab creation only, bumped concurrent attached tabs to 8, replaced single-socket global FIFO ordering in `UnixSocketServer` with per-target queues (`tabId` / `app` / `taskId` with true barriers for global policy and `task_complete`), and made `MCPStdioServer` non-blocking with lock-free reconnect checks.
+- **Faster actions, cached fallback & native scaled screenshots.** Gated `synthesizeDomTargetInFrame` to active recording only, added `backendNodeId` targeting (`DOM.getContentQuads` / `DOM.resolveNode`), merged click probes/evals, switched `setValue` to single-eval virtual paste, batched same-frame `fillForm` fields, cached the JS observer runtime (`__usemacDomRuntimeV1`), parallelized iframe discovery and `browser_extract`, and switched screenshots to 1-shot `Page.startScreencast` + native CDP `clip.scale` instead of Service Worker JPEG transcoding.
+- **Zero preview & MainActor contention during actions.** Paused the background preview capture pump while commands execute, throttled screencast frames (`everyNthFrame: 3`), moved preview decoding and screenshot disk writes off the serial `ChromeExtensionBridge.queue`, added per-tab latest-frame coalescing, and moved `AppState` status refreshes off `@MainActor`.
+
+### Fixed
+
+- **No hidden Apple Vision OCR on observation-free actions.** Fixed `domUnchanged` triggering synchronous `computeDirtyRegion` and Apple Vision OCR when `returnObservation: false` or `observationMode: "none"`, stripped `base64Data` when `returnImageContent: false`, eliminated double Ask prompts on direct `browser_open` to `askSites`, and made `browser_act` `serverLatencyMs` cover post-action processing accurately.
+
 ## [1.5.0] - 2026-12-08
 
 ### Added

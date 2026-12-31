@@ -65,6 +65,8 @@ public struct ElementNode: Codable, Equatable, Identifiable, Sendable {
     /// True when the element exists but is scrolled out of view (Chrome reports clipped, zero-size bounds).
     /// Acting on it scrolls it into view first with AXScrollToVisible.
     public var offscreen: Bool?
+    /// Optional CDP DOM backendNodeId for direct backend-node targeting in Chrome.
+    public var backendNodeId: Int?
 
     public init(
         id: String,
@@ -76,7 +78,8 @@ public struct ElementNode: Codable, Equatable, Identifiable, Sendable {
         focused: Bool = false,
         frame: ScreenRect,
         actions: [String] = [],
-        offscreen: Bool? = nil
+        offscreen: Bool? = nil,
+        backendNodeId: Int? = nil
     ) {
         self.id = id
         self.role = role
@@ -88,6 +91,7 @@ public struct ElementNode: Codable, Equatable, Identifiable, Sendable {
         self.frame = frame
         self.actions = actions
         self.offscreen = offscreen
+        self.backendNodeId = backendNodeId
     }
 
     private static func shortRole(for role: String) -> String {
@@ -375,6 +379,10 @@ public struct WindowSnapshot: Codable, Equatable, Sendable {
     public var pageState: PageState?
     public var agentFeedback: AgentFeedback?
     public var offscreenCount: Int?
+    /// Optional pre-compacted accessibility tree outline (e.g. from BrowserAXCompactor) for token-lean rendering.
+    public var axOutline: String?
+    /// True when `axOutline` is an incremental diff (e.g. from `BrowserAXCompactor` with `isDiff == true`).
+    public var axOutlineIsDiff: Bool?
 
     public init(
         app: AppDescriptor,
@@ -387,7 +395,9 @@ public struct WindowSnapshot: Codable, Equatable, Sendable {
         screenshotPath: String? = nil,
         pageState: PageState? = nil,
         agentFeedback: AgentFeedback? = nil,
-        offscreenCount: Int? = nil
+        offscreenCount: Int? = nil,
+        axOutline: String? = nil,
+        axOutlineIsDiff: Bool? = nil
     ) {
         self.app = app
         self.timestampMs = timestampMs
@@ -400,49 +410,84 @@ public struct WindowSnapshot: Codable, Equatable, Sendable {
         self.pageState = pageState
         self.agentFeedback = agentFeedback
         self.offscreenCount = offscreenCount
+        self.axOutline = axOutline
+        self.axOutlineIsDiff = axOutlineIsDiff
+    }
+
+    private var isAxOutlineDiff: Bool {
+        if axOutlineIsDiff == true { return true }
+        if axOutlineIsDiff == false { return false }
+        guard let trimmed = axOutline?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return false
+        }
+        return Self.isDiffOutline(trimmed)
+    }
+
+    private static func isDiffOutline(_ outline: String) -> Bool {
+        if outline == "No changes." { return true }
+        let firstLine = outline.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first ?? ""
+        return firstLine.hasPrefix("+\t")
+            || firstLine.hasPrefix("~\t")
+            || firstLine.hasPrefix("-\t")
+            || firstLine.hasPrefix("+ ")
+            || firstLine.hasPrefix("~ ")
+            || firstLine.hasPrefix("- ")
+            || firstLine.hasPrefix("Removed:")
     }
 
     public func formattedCompactSummary(
         maxElements: Int = 250,
         returnDiffOnly: Bool = false,
         includeFrames: Bool = false,
-        includeLatency: Bool = false
+        includeLatency: Bool = false,
+        omitAppHeader: Bool = false,
+        omitDialog: Bool = false,
+        omitAgentFeedback: Bool = false,
+        maxReadableTextChars: Int? = nil,
+        maxTablesMarkdownChars: Int? = nil
     ) -> String {
         var lines: [String] = []
-        let titlePart = app.windowTitle.map { " — \($0)" } ?? ""
-        lines.append("App: \(app.name) (pid \(app.pid))\(titlePart)")
+        if !omitAppHeader {
+            let titlePart = app.windowTitle.map { " — \($0)" } ?? ""
+            lines.append("App: \(app.name) (pid \(app.pid))\(titlePart)")
+        }
         if includeLatency {
             let cacheTag = fromHotCache ? "hot-cache" : "live-ax"
             lines.append(String(format: "Latency: %.2f ms [%@] | Elements: %d", latencyMs, cacheTag, elements.count))
         }
-        if let focusedElementId {
+        if let focusedElementId, !focusedElementId.isEmpty {
             lines.append("Focused: \(focusedElementId)")
         }
-        if let screenshotPath {
+        if let screenshotPath, !screenshotPath.isEmpty {
             lines.append("Screenshot: \(screenshotPath)")
         }
         if let page = pageState {
-            let lockTag = page.scrollLocked ? " [SCROLL LOCKED]" : ""
-            var horizPart = ""
-            if let sw = page.scrollWidth, sw > page.viewportWidth + 8 {
-                horizPart = String(
-                    format: ", x=%.0f/%.0f, canRight=%@",
-                    page.scrollX,
-                    sw,
-                    (page.canScrollRight ?? false) ? "yes" : "no"
-                )
+            let hasHorizontalScroll = (page.scrollWidth ?? 0) > page.viewportWidth + 8
+            let hasScrollState = page.scrollHeight > 0 || page.scrollY > 0 || page.scrollX > 0
+                || page.canScrollDown || page.canScrollUp || page.scrollLocked || hasHorizontalScroll
+            if hasScrollState {
+                let lockTag = page.scrollLocked ? " [SCROLL LOCKED]" : ""
+                var horizPart = ""
+                if let sw = page.scrollWidth, sw > page.viewportWidth + 8 {
+                    horizPart = String(
+                        format: ", x=%.0f/%.0f, canRight=%@",
+                        page.scrollX,
+                        sw,
+                        (page.canScrollRight ?? false) ? "yes" : "no"
+                    )
+                }
+                lines.append(String(
+                    format: "Scroll: y=%.0f/%.0f%@ (viewport %.0fx%.0f, canDown=%@, canUp=%@)%@",
+                    page.scrollY,
+                    page.scrollHeight,
+                    horizPart,
+                    page.viewportWidth,
+                    page.viewportHeight,
+                    page.canScrollDown ? "yes" : "no",
+                    page.canScrollUp ? "yes" : "no",
+                    lockTag
+                ))
             }
-            lines.append(String(
-                format: "Scroll: y=%.0f/%.0f%@ (viewport %.0fx%.0f, canDown=%@, canUp=%@)%@",
-                page.scrollY,
-                page.scrollHeight,
-                horizPart,
-                page.viewportWidth,
-                page.viewportHeight,
-                page.canScrollDown ? "yes" : "no",
-                page.canScrollUp ? "yes" : "no",
-                lockTag
-            ))
             if let containers = page.scrollableContainers, !containers.isEmpty {
                 lines.append("ScrollContainers: " + containers.prefix(4).joined(separator: " ; "))
             }
@@ -462,7 +507,7 @@ public struct WindowSnapshot: Codable, Equatable, Sendable {
             if let webMcpTools = page.webMcpTools, !webMcpTools.isEmpty {
                 lines.append("WebMCP: \(webMcpTools.joined(separator: ", "))")
             }
-            if let dialog = page.lastDialog {
+            if !omitDialog, let dialog = page.lastDialog {
                 let outcome = dialog.accepted ? "accepted" : "dismissed"
                 lines.append("Dialog: [\(dialog.type)] \"\(dialog.message)\" (\(outcome))")
             }
@@ -470,13 +515,26 @@ public struct WindowSnapshot: Codable, Equatable, Sendable {
         if let offscreenCount, offscreenCount > 0 {
             lines.append("Offscreen: \(offscreenCount) elements")
         }
-        if let feedback = agentFeedback {
+        if !omitAgentFeedback, let feedback = agentFeedback {
             lines.append(feedback.formattedBanner)
         }
         if let diff {
             lines.append("Diff: \(diff.summary)")
         }
-        if returnDiffOnly, let diff {
+
+        let trimmedOutline = axOutline?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let outlineIsDiff = isAxOutlineDiff
+        let useAxOutline = trimmedOutline.map { outline in
+            !outline.isEmpty && !(returnDiffOnly && diff != nil && !outlineIsDiff)
+        } ?? false
+
+        if useAxOutline, let outline = trimmedOutline {
+            lines.append("---")
+            lines.append(outline)
+            if returnDiffOnly && outlineIsDiff {
+                return lines.joined(separator: "\n")
+            }
+        } else if returnDiffOnly, let diff {
             lines.append("---")
             for node in diff.added {
                 lines.append("+ \(node.compactLine(includeFrames: includeFrames))")
@@ -488,24 +546,34 @@ public struct WindowSnapshot: Codable, Equatable, Sendable {
                 lines.append("- \(diff.removedIds.joined(separator: ", "))")
             }
             return lines.joined(separator: "\n")
+        } else {
+            lines.append("---")
+            let visible = elements.filter { $0.offscreen != true }
+            let offscreen = elements.filter { $0.offscreen == true }
+            let ordered = visible + offscreen
+            for node in ordered.prefix(maxElements) {
+                lines.append(node.compactLine(includeFrames: includeFrames))
+            }
+            if ordered.count > maxElements {
+                lines.append("... (\(ordered.count - maxElements) more elements omitted)")
+            }
         }
-        lines.append("---")
-        let visible = elements.filter { $0.offscreen != true }
-        let offscreen = elements.filter { $0.offscreen == true }
-        let ordered = visible + offscreen
-        for node in ordered.prefix(maxElements) {
-            lines.append(node.compactLine(includeFrames: includeFrames))
-        }
-        if ordered.count > maxElements {
-            lines.append("... (\(ordered.count - maxElements) more elements omitted)")
-        }
+
         if let tables = pageState?.tablesMarkdown, !tables.isEmpty {
             lines.append("--- TABLES / DATA GRIDS ---")
-            lines.append(tables)
+            if let limit = maxTablesMarkdownChars, limit > 0, tables.count > limit {
+                lines.append(String(tables.prefix(limit)) + "\n... (\(tables.count - limit) chars omitted; use browser_extract(mode: \"tables\") for full tables)")
+            } else {
+                lines.append(tables)
+            }
         }
         if let text = pageState?.readableText, !text.isEmpty {
             lines.append("--- READABLE TEXT ---")
-            lines.append(text)
+            if let limit = maxReadableTextChars, limit > 0, text.count > limit {
+                lines.append(String(text.prefix(limit)) + "\n... (\(text.count - limit) chars omitted; use browser_extract(mode: \"text\") for full text)")
+            } else {
+                lines.append(text)
+            }
         }
         return lines.joined(separator: "\n")
     }

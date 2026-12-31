@@ -1,0 +1,7 @@
+<h3>What's New in UseMac 1.6.0</h3>
+<ul>
+  <li><strong>Much faster Chrome automation.</strong> Opening pages, clicking, filling forms and running parallel tabs are dramatically faster: UseMac now settles on Chrome lifecycle events instead of waiting on slow subresources, runs multi-tab opens and socket commands in parallel, and executes <code>browser_open</code> with inline steps in one round trip while keeping all site rules enforced.</li>
+  <li><strong>Native Accessibility observation &amp; smart diffs.</strong> Chrome observations now read Chrome's native accessibility and DOM snapshot directly (zero page-JS layout thrashing) and compact them in Swift with stable <code>@bN</code> references and automatic incremental diffs, cutting agent payload size by up to 90%+ on dense pages.</li>
+  <li><strong>Calmer, non-blocking previews and actions.</strong> Background preview capture pauses while actions run, frames coalesce without blocking RPCs or the main thread, screenshots downscale in Chrome instead of the extension worker, and <code>browser_act</code> supports inline <code>extract</code> steps and deferred settling.</li>
+</ul>
+<p>After updating, reload the UseMac Browser Bridge from Settings → Chrome Extension.</p>

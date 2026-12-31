@@ -348,22 +348,32 @@ test("live preview streams directly without hiding or blinking the visible tab p
   const captureHidesBefore = page.calls.filter((c) => c?.op === "capture" && c.hidden === true).length;
 
   const requestId = "preview-test";
-  await sb.call("startTabActivity", VISIBLE, requestId);
+  sb.eval(`state.tabSessions.get(${VISIBLE}).lastFrameAt = 0; state.tabSessions.get(${VISIBLE}).lastScreencastEmitAt = 0;`);
+  const session = sb.call("startTabActivity", VISIBLE, requestId);
   const preview = () => sb.sent.filter((frame) => frame.type === "frame" && frame.requestId === requestId);
-  await waitFor(() => preview().length >= 1 && page.shown, "a start frame while pill stays visible");
-  assert.equal(preview()[0].jpegBase64, "painted");
-  assert.equal(preview()[0].indicator, true, "flagged so agent vision never reuses a frame with the pill");
 
-  // Screencast frames on a visible tab forward directly without calling withTabIndicatorHidden or blinking the pill.
+  // Screencast frames on a visible tab forward directly without calling withTabIndicatorHidden or blinking the pill,
+  // while SW-side throttling caps rapid bursts and still acks every frame promptly.
   sb.debuggerEvent(VISIBLE, "Page.screencastFrame", {
     data: "cast-1", sessionId: 1, metadata: { timestamp: Date.now() / 1000 }
   });
   sb.debuggerEvent(VISIBLE, "Page.screencastFrame", {
-    data: "cast-2", sessionId: 2, metadata: { timestamp: Date.now() / 1000 }
+    data: "cast-burst", sessionId: 2, metadata: { timestamp: Date.now() / 1000 }
+  });
+  await sleep(170);
+  sb.debuggerEvent(VISIBLE, "Page.screencastFrame", {
+    data: "cast-2", sessionId: 3, metadata: { timestamp: Date.now() / 1000 }
   });
   const castFrames = preview().filter((f) => f.jpegBase64.startsWith("cast-"));
-  assert.equal(castFrames.length, 2);
+  assert.deepEqual(castFrames.map((f) => f.jpegBase64), ["cast-1", "cast-2"]);
   assert.ok(castFrames.every((frame) => frame.indicator === true));
+
+  // Ending activity emits one preview frame without hiding/blinking the pill (throttled when recent).
+  sb.eval(`state.tabSessions.get(${VISIBLE}).lastFrameAt = 0; state.tabSessions.get(${VISIBLE}).lastPreviewRequestId = null;`);
+  sb.call("endTabActivity", session, requestId);
+  await waitFor(() => preview().some((f) => f.jpegBase64 === "painted") && page.shown, "an end-of-activity frame while pill stays visible");
+  const endFrame = preview().find((f) => f.jpegBase64 === "painted");
+  assert.equal(endFrame.indicator, true, "flagged so agent vision never reuses a frame with the pill");
   const captureHidesAfter = page.calls.filter((c) => c?.op === "capture" && c.hidden === true).length;
   assert.equal(captureHidesAfter, captureHidesBefore, "live preview never hides or blinks the pill");
   assert.equal(page.shown, true);

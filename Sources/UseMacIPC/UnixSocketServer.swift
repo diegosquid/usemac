@@ -529,21 +529,211 @@ public final class UnixSocketServer: @unchecked Sendable {
         }
     }
 
-    private static func requiresOrderedExecution(_ request: RPCRequest) -> Bool {
+    /// Per-target FIFO ordering map with true barrier support so concurrent requests on different tabs/apps
+    /// run in parallel while mutations aimed at the same target preserve arrival order and global/task_complete
+    /// barriers drain all currently in-flight requests and hold subsequent enqueues until the barrier completes.
+    internal final class OrderedTargetQueueMap: @unchecked Sendable {
+        // @unchecked: `lock` guards `tails`, `concurrentTasks`, and `activeBarrier`.
+        private let lock = NSLock()
+        private var tails: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+        private var concurrentTasks: [UUID: Task<Void, Never>] = [:]
+        private var activeBarrier: (id: UUID, task: Task<Void, Never>)?
+
+        func enqueue(
+            key: String,
+            id: UUID,
+            operation: @escaping @Sendable () async -> Void
+        ) -> Task<Void, Never> {
+            lock.lock()
+            let previous = tails[key]?.task ?? activeBarrier?.task
+            let task = Task {
+                defer { self.removeIfCurrent(key: key, id: id) }
+                if let previous {
+                    _ = await previous.value
+                }
+                await operation()
+            }
+            tails[key] = (id, task)
+            lock.unlock()
+            return task
+        }
+
+        func enqueueConcurrent(
+            id: UUID,
+            operation: @escaping @Sendable () async -> Void
+        ) -> Task<Void, Never> {
+            lock.lock()
+            let barrier = activeBarrier?.task
+            let task = Task {
+                defer { self.removeConcurrent(id: id) }
+                if let barrier {
+                    _ = await barrier.value
+                }
+                await operation()
+            }
+            concurrentTasks[id] = task
+            lock.unlock()
+            return task
+        }
+
+        func enqueueBarrier(
+            id: UUID,
+            operation: @escaping @Sendable () async -> Void
+        ) -> Task<Void, Never> {
+            lock.lock()
+            var dependencies: [Task<Void, Never>] = []
+            dependencies.reserveCapacity(tails.count + concurrentTasks.count + 1)
+            if let existingBarrier = activeBarrier?.task {
+                dependencies.append(existingBarrier)
+            }
+            dependencies.append(contentsOf: tails.values.map(\.task))
+            dependencies.append(contentsOf: concurrentTasks.values)
+            tails.removeAll()
+            concurrentTasks.removeAll()
+            let capturedDependencies = dependencies
+            let task = Task {
+                defer { self.removeBarrierIfCurrent(id: id) }
+                for dep in capturedDependencies {
+                    _ = await dep.value
+                }
+                await operation()
+            }
+            activeBarrier = (id, task)
+            lock.unlock()
+            return task
+        }
+
+        private func removeIfCurrent(key: String, id: UUID) {
+            lock.lock()
+            if tails[key]?.id == id {
+                tails.removeValue(forKey: key)
+            }
+            lock.unlock()
+        }
+
+        private func removeConcurrent(id: UUID) {
+            lock.lock()
+            concurrentTasks.removeValue(forKey: id)
+            lock.unlock()
+        }
+
+        private func removeBarrierIfCurrent(id: UUID) {
+            lock.lock()
+            if activeBarrier?.id == id {
+                activeBarrier = nil
+            }
+            lock.unlock()
+        }
+
+        var activeQueueCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return tails.count + concurrentTasks.count + (activeBarrier == nil ? 0 : 1)
+        }
+    }
+
+    private static func targetAppName(for request: RPCRequest) -> String? {
+        let candidate: String?
+        switch request.method {
+        case .act: candidate = request.act?.app
+        case .observe: candidate = request.observe?.app
+        case .screenshot: candidate = request.screenshot?.app
+        case .appMenu: candidate = request.appMenu?.app
+        case .skillRun: candidate = request.skillRun?.app
+        case .visionQuery: candidate = request.visionQuery?.app
+        case .humanHandoff: candidate = request.humanHandoff?.app
+        case .taskStart: candidate = request.taskStart?.app
+        case .taskComplete: candidate = request.taskComplete?.app
+        default: candidate = nil
+        }
+        guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func effectiveTaskId(for request: RPCRequest) -> String? {
+        let candidate = request.namedTaskId
+            ?? request.taskStart?.taskId
+            ?? request.taskComplete?.taskId
+            ?? request.taskId
+        guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// True when `request` must execute immediately without waiting behind any barrier (e.g. inspecting or
+    /// cancelling an in-flight `human_handoff`).
+    internal static func bypassesOrdering(for request: RPCRequest) -> Bool {
+        let hasTaskLifecycle = request.taskStart != nil || request.taskComplete != nil
         if request.method == .humanHandoff,
+           !hasTaskLifecycle,
            let operation = request.humanHandoff?.effectiveOperation,
            operation == .status || operation == .cancel {
-            return false
-        }
-        if request.actsOnTarget || request.taskStart != nil || request.taskComplete != nil {
             return true
         }
+        return false
+    }
+
+    /// True when `request` must act as a full connection barrier (draining all current in-flight target/concurrent
+    /// requests and holding subsequent requests until it finishes): `"global"` mutations (`set_policy`, `pair_app`,
+    /// `skill_save`, `browser_reload_extension`, untargeted mutations) and `task_complete`.
+    internal static func isOrderingBarrier(for request: RPCRequest) -> Bool {
+        if request.method == .taskComplete || request.taskComplete != nil {
+            return true
+        }
+        return orderingKey(for: request) == "global"
+    }
+
+    /// Returns the per-target ordering key for `request`, or `nil` when `request` can execute concurrently
+    /// without serializing behind any other in-flight request on the same socket connection.
+    internal static func orderingKey(for request: RPCRequest) -> String? {
+        let hasTaskLifecycle = request.taskStart != nil || request.taskComplete != nil
+
+        if request.method == .humanHandoff,
+           !hasTaskLifecycle,
+           let operation = request.humanHandoff?.effectiveOperation,
+           operation == .status || operation == .cancel {
+            return nil
+        }
+
+        // Opening fresh tabs or parallel batches can run concurrently across tabs without blocking each other.
+        if request.method == .browserOpen,
+           !hasTaskLifecycle,
+           request.browserOpen?.tabId == nil,
+           request.browserOpen?.newTab != false,
+           request.browserOpen?.reuseTaskTab != true {
+            return nil
+        }
+        if request.method == .browserBatch, !hasTaskLifecycle {
+            return nil
+        }
+
         switch request.method {
-        case .taskStart, .taskComplete, .setPolicy, .pairApp, .skillSave, .browserOpen, .browserBatch, .browserReloadExtension:
-            return true
+        case .setPolicy, .pairApp, .skillSave, .browserReloadExtension:
+            return "global"
         default:
-            return false
+            break
         }
+
+        let requiresOrder = request.actsOnTarget
+            || hasTaskLifecycle
+            || request.method == .taskStart
+            || request.method == .taskComplete
+            || request.method == .browserOpen
+        guard requiresOrder else { return nil }
+
+        if let tabId = request.namedTabId {
+            return "browser-tab:\(request.namedProfile ?? ""):\(tabId)"
+        }
+        if let app = targetAppName(for: request) {
+            return "native-app:\(app)"
+        }
+        if let taskId = effectiveTaskId(for: request) {
+            return "task:\(taskId)"
+        }
+        return "global"
     }
 
     private func handleClient(clientFd: Int32) {
@@ -553,7 +743,7 @@ public final class UnixSocketServer: @unchecked Sendable {
         let concurrencyLimit = DispatchSemaphore(value: Self.maxConcurrentRequestsPerClient)
         let taskRegistry = ClientTaskRegistry()
         let writeFailed = AtomicFlag()
-        var orderedTail: Task<Void, Never>?
+        let orderedQueues = OrderedTargetQueueMap()
 
         defer {
             if writeFailed.value || !isRunning {
@@ -566,7 +756,7 @@ public final class UnixSocketServer: @unchecked Sendable {
 
         let sendResponse: @Sendable (RPCResponse) -> Void = { [weak self] response in
             guard let self, self.isRunning, !writeFailed.value else { return }
-            guard var line = try? JSONEncoder().encode(response) else { return }
+            guard var line = try? JSONCoderPool.shared.encode(response) else { return }
             line.append(0x0A)
             // A `let` copy: Swift 6 rejects a captured `var` in the @Sendable closure below.
             let encoded = line
@@ -624,28 +814,31 @@ public final class UnixSocketServer: @unchecked Sendable {
                             }
                             let request = decoded
                             let svc = service
-                            let ordered = Self.requiresOrderedExecution(request)
-                            let previousOrdered = ordered ? orderedTail : nil
+                            let targetKey = Self.orderingKey(for: request)
                             let taskId = UUID()
                             concurrencyLimit.wait()
                             inFlightGroup.enter()
-                            let task = Task {
+                            let body: @Sendable () async -> Void = {
                                 defer {
                                     taskRegistry.remove(taskId)
                                     inFlightGroup.leave()
                                     concurrencyLimit.signal()
                                 }
-                                if let previousOrdered {
-                                    _ = await previousOrdered.value
-                                }
                                 guard !Task.isCancelled, !writeFailed.value else { return }
                                 let response = await svc.handle(request)
                                 sendResponse(response)
                             }
-                            taskRegistry.register(taskId, task: task)
-                            if ordered {
-                                orderedTail = task
+                            let task: Task<Void, Never>
+                            if Self.bypassesOrdering(for: request) {
+                                task = Task { await body() }
+                            } else if Self.isOrderingBarrier(for: request) {
+                                task = orderedQueues.enqueueBarrier(id: taskId, operation: body)
+                            } else if let targetKey {
+                                task = orderedQueues.enqueue(key: targetKey, id: taskId, operation: body)
+                            } else {
+                                task = orderedQueues.enqueueConcurrent(id: taskId, operation: body)
                             }
+                            taskRegistry.register(taskId, task: task)
                         } catch {
                             let failure = RPCResponse.failure(
                                 id: "unknown",
@@ -678,7 +871,7 @@ public final class UnixSocketServer: @unchecked Sendable {
             code: "message_too_large",
             message: "Request exceeds 16 MiB"
         )
-        if var encoded = try? JSONEncoder().encode(response) {
+        if var encoded = try? JSONCoderPool.shared.encode(response) {
             encoded.append(0x0A)
             _ = writeAll(fd: clientFd, data: encoded)
         }

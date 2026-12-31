@@ -36,6 +36,21 @@ const MIN_USABLE_VIEWPORT = 100;
 const IDLE_TIMEOUT_MS = 180000;
 const CAPTURE_INTERVAL_MS = 240;
 const CAPTURE_STALE_MS = 220;
+const PREVIEW_MIN_INTERVAL_MS = 400;
+const SCREENCAST_MIN_INTERVAL_MS = 150;
+const CAPTURE_IDLE_SLOW_AFTER_MS = 5000;
+const CAPTURE_IDLE_SLOW_INTERVAL_MS = 1000;
+const CAPTURE_IDLE_STOP_AFTER_MS = 15000;
+// Mutable timing table (tests shorten idle/throttle windows without sleeping real seconds).
+const PREVIEW_TIMING = {
+  captureIntervalMs: CAPTURE_INTERVAL_MS,
+  captureStaleMs: CAPTURE_STALE_MS,
+  idleSlowAfterMs: CAPTURE_IDLE_SLOW_AFTER_MS,
+  idleSlowIntervalMs: CAPTURE_IDLE_SLOW_INTERVAL_MS,
+  idleStopAfterMs: CAPTURE_IDLE_STOP_AFTER_MS,
+  minPreviewIntervalMs: PREVIEW_MIN_INTERVAL_MS,
+  screencastMinIntervalMs: SCREENCAST_MIN_INTERVAL_MS
+};
 const DEFAULT_SCREENSHOT_MAX_WIDTH = 1280;
 const DEFAULT_SCREENSHOT_MAX_HEIGHT = 800;
 const NETWORK_RING_MAX = 25;
@@ -60,7 +75,7 @@ const CANCELLED_ERROR = Object.freeze({ code: "CANCELLED", message: CANCELLED_ME
 const URL_BLOCKED_ERROR = Object.freeze({ code: "URL_BLOCKED", message: "Only http(s) URLs can be opened." });
 const PRE_READY_ALLOWED_TYPES = new Set(["hello", "auth", "ping", "pong"]);
 
-const MAX_CONCURRENT_ATTACHED_TABS = 4;
+const MAX_CONCURRENT_ATTACHED_TABS = 8;
 
 const state = {
   ws: null,
@@ -128,6 +143,11 @@ function getOrCreateTabSession(tabId) {
       liveViewport: null,
       // A visible tab whose window is covered polls again (see checkCoveredWhileVisible).
       lastScreencastFrameAt: 0,
+      lastScreencastEmitAt: 0,
+      lastActivityEndedAt: 0,
+      lastPreviewRequestId: null,
+      pumpStartedAt: 0,
+      previewPendingAfterActivity: false,
       coveredWhileVisible: false,
       coverProbeAt: 0,
       coverProbeInFlight: false,
@@ -139,9 +159,30 @@ function getOrCreateTabSession(tabId) {
       dialogPolicy: null,
       batchDialogs: null,
       lastDialog: null,
+      enabledDomains: new Set(), // `${sessionId||"top"}:${domain}`
+      enablingDomains: new Map(), // `${sessionId||"top"}:${domain}` -> Promise<boolean>
+      axEnabled: false,
+      lastAXUpdateMs: 0,
+      axLoadCompleteAt: 0,
+      axWaiters: new Set(),
+      loadWaiters: new Set(),
+      topFrameId: null,
+      lifecycle: {
+        lastNavStartedAt: 0,
+        domContentLoadedAt: 0,
+        loadEventAt: 0,
+        navigatedWithinDocumentAt: 0,
+        firstContentfulPaintAt: 0,
+        firstMeaningfulPaintAt: 0,
+        networkIdleAt: 0,
+        lastLifecycleEventAt: 0,
+        readyForCurrentNav: false
+      },
       childTargets: new Map(), // childSessionId -> { sessionId, targetId, parentSessionId, url, title, type, ready, initPromise }
       executionContexts: new Map(), // `${sessionId||"top"}:${frameId}` -> default main-world contextId
       elementFrameMap: new Map(), // "@bN" -> { sessionId, contextId, frameId, parentSessionId, offsetX, offsetY, url, ancestors }
+      elementBackendNodes: new Map(), // "@bN" -> { backendNodeId, frameId, targetId, rect }
+      backendToRef: new Map(), // identity -> "@bN"
       frameSlots: new Map(), // frameId -> stable slot number >= 1 for non-colliding parallel @bN ranges
       nextFrameSlot: 1,
       lastChildFrames: [], // cached visible child frames from latest discovery

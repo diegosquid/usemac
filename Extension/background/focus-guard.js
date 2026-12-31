@@ -11,6 +11,7 @@
 
 const FOCUS_GUARD_GRACE_MS = 3000;
 const FOCUS_GUARD_SETTLE_MS = 200;
+const FOCUS_CACHE_TTL_MS = 30000;
 
 const focusGuard = {
   armedRequests: new Set(),
@@ -21,6 +22,18 @@ const focusGuard = {
   pending: new Map(),
   selfActivations: new Set(),
   restoredCount: 0
+};
+
+// Event-driven cache of Chrome's focus state and active tab per window so armFocusGuard avoids 2 sequential
+// Chrome API IPCs (windows.getLastFocused + tabs.query) on every open/act.
+const focusCache = {
+  hasFocus: false,
+  focusKnown: false,
+  focusUpdatedAt: 0,
+  activeTabs: new Map(), // windowId -> active tabId
+  tabsKnown: false,
+  tabsUpdatedAt: 0,
+  dirtyWindows: new Set()
 };
 
 function focusGuardArmed() {
@@ -35,6 +48,18 @@ async function chromeHasFocus() {
   } catch (_) {
     return true;
   }
+}
+
+async function getCachedChromeFocus() {
+  const now = Date.now();
+  if (focusCache.focusKnown && now - focusCache.focusUpdatedAt < FOCUS_CACHE_TTL_MS) {
+    return focusCache.hasFocus;
+  }
+  const focused = await chromeHasFocus();
+  focusCache.hasFocus = focused;
+  focusCache.focusKnown = true;
+  focusCache.focusUpdatedAt = Date.now();
+  return focused;
 }
 
 async function activeTabsByWindow() {
@@ -52,16 +77,40 @@ function markSelfActivation(tabId) {
 }
 
 async function armFocusGuard(requestId) {
-  if (requestId == null || await chromeHasFocus()) return false;
-  const fresh = !focusGuardArmed();
+  if (requestId == null) return false;
+  const alreadyArmed = focusGuardArmed();
+  const hasFocus = alreadyArmed && focusCache.focusKnown && !focusCache.hasFocus
+    ? false
+    : await getCachedChromeFocus();
+  if (hasFocus) return false;
+
+  const fresh = !alreadyArmed;
   if (fresh) {
     focusGuard.baseline.clear();
     focusGuard.pending.clear();
     focusGuard.selfActivations.clear();
   }
   focusGuard.armedRequests.add(requestId);
+
+  const now = Date.now();
+  const tabsCacheFresh = focusCache.tabsKnown &&
+    focusCache.dirtyWindows.size === 0 &&
+    (alreadyArmed || now - focusCache.tabsUpdatedAt < FOCUS_CACHE_TTL_MS);
+
+  if (tabsCacheFresh) {
+    for (const [windowId, tabId] of focusCache.activeTabs) {
+      if (fresh || !focusGuard.baseline.has(windowId)) focusGuard.baseline.set(windowId, tabId);
+    }
+    return true;
+  }
+
   try {
-    for (const [windowId, tabId] of await activeTabsByWindow()) {
+    const byWindow = await activeTabsByWindow();
+    focusCache.activeTabs = new Map(byWindow);
+    focusCache.tabsKnown = true;
+    focusCache.tabsUpdatedAt = Date.now();
+    focusCache.dirtyWindows.clear();
+    for (const [windowId, tabId] of byWindow) {
       if (fresh || !focusGuard.baseline.has(windowId)) focusGuard.baseline.set(windowId, tabId);
     }
   } catch (_) {}
@@ -120,8 +169,54 @@ async function restoreFocusGuardTabs() {
 }
 
 chrome.tabs.onActivated?.addListener(({ tabId, windowId }) => {
+  if (windowId != null && tabId != null) {
+    focusCache.activeTabs.set(windowId, tabId);
+    focusCache.dirtyWindows.delete(windowId);
+    if (focusCache.tabsKnown) focusCache.tabsUpdatedAt = Date.now();
+  }
   if (!focusGuardArmed()) return;
   // Let the change settle: UseMac marks the tabs it activates once Chrome returns their ids, and a focus change that
   // came with this one (chrome.windows.update after tabs.update) has landed by then.
   setTimeout(() => void settleFocusGuardChange(tabId, windowId), FOCUS_GUARD_SETTLE_MS);
+});
+
+chrome.windows?.onFocusChanged?.addListener((windowId) => {
+  const none = chrome.windows?.WINDOW_ID_NONE ?? -1;
+  focusCache.hasFocus = windowId != null && windowId !== none;
+  focusCache.focusKnown = true;
+  focusCache.focusUpdatedAt = Date.now();
+});
+
+chrome.windows?.onRemoved?.addListener((windowId) => {
+  if (windowId == null) return;
+  focusCache.activeTabs.delete(windowId);
+  focusCache.dirtyWindows.delete(windowId);
+  focusGuard.baseline.delete(windowId);
+  focusGuard.pending.delete(windowId);
+});
+
+chrome.tabs?.onRemoved?.addListener((tabId, removeInfo) => {
+  focusGuard.selfActivations.delete(tabId);
+  const winId = removeInfo?.windowId;
+  if (winId != null) {
+    if (focusCache.activeTabs.get(winId) === tabId) {
+      focusCache.activeTabs.delete(winId);
+      focusCache.dirtyWindows.add(winId);
+    }
+    if (focusGuard.baseline.get(winId) === tabId) {
+      focusGuard.baseline.delete(winId);
+    }
+    return;
+  }
+  for (const [windowId, activeTabId] of Array.from(focusCache.activeTabs.entries())) {
+    if (activeTabId === tabId) {
+      focusCache.activeTabs.delete(windowId);
+      focusCache.dirtyWindows.add(windowId);
+    }
+  }
+  for (const [windowId, baselineTabId] of Array.from(focusGuard.baseline.entries())) {
+    if (baselineTabId === tabId) {
+      focusGuard.baseline.delete(windowId);
+    }
+  }
 });

@@ -8,7 +8,7 @@ struct BrowserTaskGroup: Encodable, Sendable {
 }
 
 extension ChromeExtensionBridge {
-    struct TabUrlPayload: Decodable {
+    struct TabUrlPayload: Decodable, Sendable {
         let tabId: Int?
         let windowId: Int?
         let url: String?
@@ -19,9 +19,43 @@ extension ChromeExtensionBridge {
         let loading: Bool?
     }
 
+    struct TabsSnapshotItem: Decodable, Sendable {
+        let tabId: Int
+        let url: String?
+        let loading: Bool?
+        let active: Bool?
+        let usemac: Bool?
+    }
+
+    struct TabsSnapshotPayload: Decodable, Sendable {
+        let tabs: [TabsSnapshotItem]?
+        let lastTabId: Int?
+    }
+
     struct CachedTabURL {
         var url: String
         var loading: Bool
+    }
+
+    struct WireSiteRules: Encodable, Equatable, Sendable {
+        let mode: String
+        let deniedSites: [String]
+        let readOnlySites: [String]
+        let askSites: [String]
+        let allowedSites: [String]
+
+        init(rules: TargetRules) {
+            self.mode = rules.mode.rawValue
+            self.deniedSites = rules.deniedSites
+            self.readOnlySites = rules.readOnlySites
+            self.askSites = rules.askSites
+            self.allowedSites = rules.allowedSites
+        }
+    }
+
+    struct SiteRulesWireMessage: Encodable {
+        let type = "site_rules"
+        let siteRules: WireSiteRules
     }
 
     /// Single-pass decoder for incoming WebSocket messages (avoids decoding JSON twice per message).
@@ -37,6 +71,7 @@ extension ChromeExtensionBridge {
         case stopRequested(StopRequestedPayload?)
         case handoffDecision(HandoffDecisionPayload?)
         case tabUrl(TabUrlPayload?)
+        case tabsSnapshot(TabsSnapshotPayload?)
         case response(ResponsePayload?)
         case recordAck(RecordAck?)
         case recordedEvent(RecordedEventEnvelope?)
@@ -73,6 +108,8 @@ extension ChromeExtensionBridge {
                 self = .handoffDecision(try? HandoffDecisionPayload(from: decoder))
             case "tab_url":
                 self = .tabUrl(try? TabUrlPayload(from: decoder))
+            case "tabs_snapshot":
+                self = .tabsSnapshot(try? TabsSnapshotPayload(from: decoder))
             case "record_ack":
                 self = .recordAck(try? RecordAck(from: decoder))
             case "recorded_event":
@@ -138,7 +175,7 @@ extension ChromeExtensionBridge {
         let state: State
     }
 
-    struct FramePayload: Decodable {
+    struct FramePayload: Decodable, Sendable {
         let tabId: Int?
         let requestId: String?
         let profileName: String?
@@ -169,7 +206,15 @@ extension ChromeExtensionBridge {
         let reason: String?
     }
 
-    struct ResponsePayload: Decodable {
+    struct SnapshotAXNodesEnvelope: Decodable, Sendable {
+        let axNodes: [BrowserAXWireNode]?
+    }
+
+    struct ActionResultAXNodesEnvelope: Decodable, Sendable {
+        let observation: SnapshotAXNodesEnvelope?
+    }
+
+    struct ResponsePayload: Decodable, Sendable {
         let id: String
         let ok: Bool
         let tabId: Int?
@@ -191,9 +236,53 @@ extension ChromeExtensionBridge {
         let createdTab: Bool?
         let closedTabs: [OwnedTabOutcome]?
         let keptTabs: [OwnedTabOutcome]?
+        let deferredMutationsForRule: String?
+        let axNodes: [BrowserAXWireNode]?
+
+        private enum CodingKeys: String, CodingKey {
+            case id, ok, tabId, profileName, url, title, tabs, extractResult, snapshot
+            case screenshotBase64, screenshotWidth, screenshotHeight, screenshotLatencyMs, screenshotTruncated
+            case actionResult, error, windowId, restricted, createdTab, closedTabs, keptTabs
+            case deferredMutationsForRule, axNodes
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.id = try c.decode(String.self, forKey: .id)
+            self.ok = try c.decode(Bool.self, forKey: .ok)
+            self.tabId = try c.decodeIfPresent(Int.self, forKey: .tabId)
+            self.profileName = try c.decodeIfPresent(String.self, forKey: .profileName)
+            self.url = try c.decodeIfPresent(String.self, forKey: .url)
+            self.title = try c.decodeIfPresent(String.self, forKey: .title)
+            self.tabs = try c.decodeIfPresent([BrowserTabInfo].self, forKey: .tabs)
+            self.extractResult = try c.decodeIfPresent(WireExtractResult.self, forKey: .extractResult)
+            self.snapshot = try c.decodeIfPresent(WindowSnapshot.self, forKey: .snapshot)
+            self.screenshotBase64 = try c.decodeIfPresent(String.self, forKey: .screenshotBase64)
+            self.screenshotWidth = try c.decodeIfPresent(Int.self, forKey: .screenshotWidth)
+            self.screenshotHeight = try c.decodeIfPresent(Int.self, forKey: .screenshotHeight)
+            self.screenshotLatencyMs = try c.decodeIfPresent(Double.self, forKey: .screenshotLatencyMs)
+            self.screenshotTruncated = try c.decodeIfPresent(Bool.self, forKey: .screenshotTruncated)
+            self.actionResult = try c.decodeIfPresent(BatchActionResult.self, forKey: .actionResult)
+            self.error = try c.decodeIfPresent(RPCErrorPayload.self, forKey: .error)
+            self.windowId = try c.decodeIfPresent(Int.self, forKey: .windowId)
+            self.restricted = try c.decodeIfPresent(Bool.self, forKey: .restricted)
+            self.createdTab = try c.decodeIfPresent(Bool.self, forKey: .createdTab)
+            self.closedTabs = try c.decodeIfPresent([OwnedTabOutcome].self, forKey: .closedTabs)
+            self.keptTabs = try c.decodeIfPresent([OwnedTabOutcome].self, forKey: .keptTabs)
+            self.deferredMutationsForRule = try c.decodeIfPresent(String.self, forKey: .deferredMutationsForRule)
+            if let topLevel = try? c.decodeIfPresent([BrowserAXWireNode].self, forKey: .axNodes) {
+                self.axNodes = topLevel
+            } else if let fromSnapshot = (try? c.decodeIfPresent(SnapshotAXNodesEnvelope.self, forKey: .snapshot))?.axNodes {
+                self.axNodes = fromSnapshot
+            } else if let fromActionObs = (try? c.decodeIfPresent(ActionResultAXNodesEnvelope.self, forKey: .actionResult))?.observation?.axNodes {
+                self.axNodes = fromActionObs
+            } else {
+                self.axNodes = nil
+            }
+        }
     }
 
-    struct WireExtractResult: Decodable {
+    struct WireExtractResult: Decodable, Sendable {
         let mode: String
         let tabId: Int?
         let url: String?
@@ -224,7 +313,7 @@ extension ChromeExtensionBridge {
         }
     }
 
-    struct WireDownloadItem: Decodable {
+    struct WireDownloadItem: Decodable, Sendable {
         let id: Int
         let filename: String
         let url: String?
@@ -270,6 +359,8 @@ extension ChromeExtensionBridge {
         /// The browser the app takes the extension to run in, for its native-fallback hints. Older extensions ignore it.
         var browserName: String? = nil
         var browserBundleId: String? = nil
+        /// Compact site rules for extension-side 1-turn `open` redirect gating. Older extensions ignore it.
+        var siteRules: WireSiteRules? = nil
     }
 
     struct SyncOwnedTabsWireMessage: Encodable {
@@ -366,6 +457,9 @@ extension ChromeExtensionBridge {
         let dialogAction: String?
         let dialogPromptText: String?
         let emulation: BrowserEmulationParams?
+        let deferSettle: Bool?
+        let captureSemanticTargets: Bool?
+        let includeOffscreen: Bool?
     }
 
     struct ObserveWireCommand: Encodable {
@@ -381,6 +475,8 @@ extension ChromeExtensionBridge {
         let viewportWidth: Int?
         let viewportHeight: Int?
         let deviceScaleFactor: Double?
+        let preferCdpAx: Bool?
+        let includeOffscreen: Bool?
     }
 
     struct ExtractWireCommand: Encodable {
@@ -430,6 +526,9 @@ extension ChromeExtensionBridge {
         let dialogAction: String?
         let dialogPromptText: String?
         let emulation: BrowserEmulationParams?
+        let deferSettle: Bool?
+        let captureSemanticTargets: Bool?
+        let includeOffscreen: Bool?
     }
 
     struct StopStreamWireCommand: Encodable {
