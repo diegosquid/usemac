@@ -184,8 +184,8 @@ extension AppState {
     }
 
     private func finishBackgroundRefresh(_ snapshot: RefreshedStateSnapshot, generation: UInt64) {
-        stateRefreshInFlight = false
         guard generation == stateRefreshGeneration else { return }
+        stateRefreshInFlight = false
 
         let previousPolicy = status.policy
         let newStatus = snapshot.status

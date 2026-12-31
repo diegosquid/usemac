@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import XCTest
 @testable import UseMacEngine
 @testable import UseMacProtocol
@@ -379,12 +380,13 @@ final class BrowserPerfOptimizationsTests: XCTestCase {
         XCTAssertTrue(coldAct.ok, String(describing: coldAct.error))
         XCTAssertEqual(recorded.commands, ["tabs", "act"], "Threaded GovernedSiteDecision must prevent a 2nd `tabs` lookup")
 
-        // B. Send `tabs_snapshot` -> untargeted (`tabId: nil`) observe AND act incur ZERO `tabs` lookups!
+        // B. Send `tabs_snapshot` with UseMac ownership -> untargeted (`tabId: nil`) observe AND act incur ZERO `tabs` lookups!
         try await sendBridgeJSON([
             "type": "tabs_snapshot",
+            "lastTabId": 10,
             "tabs": [
-                ["tabId": 10, "url": "https://fine.example/home", "loading": false, "active": true],
-                ["tabId": 20, "url": "https://blocked.example/vault", "loading": false, "active": false]
+                ["tabId": 10, "url": "https://fine.example/home", "loading": false, "active": true, "usemac": true],
+                ["tabId": 20, "url": "https://blocked.example/vault", "loading": false, "active": false, "usemac": false]
             ]
         ], on: wsTask)
         let warmed = await waitForBridgeCondition {
@@ -628,5 +630,498 @@ final class BrowserPerfOptimizationsTests: XCTestCase {
         ))
         XCTAssertTrue(visionResp.ok, String(describing: visionResp.error))
         XCTAssertNil(visionResp.visionResult?.imagePath, "In-memory cached frame vision_query must not write a temp file")
+    }
+
+    // MARK: - 4. Bug #1 Regression: Compound Extract Step Filtering & Sanitization
+
+    func testCompoundExtractStepsFilterNetworkAndConsoleAndRebuildMessage() async throws {
+        TargetRulesStore.shared.update(TargetRules(deniedSites: ["blocked.example"]), persist: false)
+        let keyDir = makeTemporaryBridgeKeyDirectory()
+        defer { try? FileManager.default.removeItem(at: keyDir) }
+
+        let service = UseMacEngineService(
+            socketPath: "/tmp/usemac-bug1-\(UUID().uuidString.prefix(8)).sock",
+            extensionPort: 0,
+            bridgeKeyDirectory: keyDir
+        )
+        service.chromeBridge.baseCommandTimeoutSeconds = 3
+        service.chromeBridge.start()
+        defer { service.chromeBridge.stop() }
+
+        let port = await waitForListeningPort(of: service.chromeBridge)
+        let key = try XCTUnwrap(service.bridgePairingKeyText().flatMap(BridgeKey.init(text:)))
+        let wsTask = try await connectAuthenticatedMockExtension(port: port, key: key, profileName: "ExtractSecProf")
+        defer { wsTask.cancel(with: .goingAway, reason: nil) }
+        let ready = await waitForBridgeCondition { service.chromeBridge.connectedProfiles().first?.profileName == "ExtractSecProf" }
+        XCTAssertTrue(ready)
+
+        let rawNetworkJSON = #"[{"url":"https://allowed.example/api","status":200},{"url":"https://blocked.example/secret","status":200}]"#
+        let rawConsoleJSON = #"{"entries":[{"seq":1,"level":"log","source":"console-api","text":"ok Bearer sk-live-secret9876543210","timestampMs":1000,"frameOrigin":"https://allowed.example","url":"https://allowed.example/app.js"},{"seq":2,"level":"error","source":"console-api","text":"secret-iframe-leak","timestampMs":1001,"frameOrigin":"https://blocked.example","url":"https://blocked.example/frame.js"},{"seq":3,"level":"warn","source":"console-api","text":"no-origin-leak","timestampMs":1002,"url":"https://allowed.example/app.js"}],"droppedCount":0,"repeatedCount":0}"#
+
+        let responder = Task {
+            while !Task.isCancelled {
+                guard let obj = try? await receiveBridgeJSON(from: wsTask) else { break }
+                guard (obj["type"] as? String) == "request",
+                      let id = obj["id"] as? String,
+                      let command = obj["command"] as? String else { continue }
+                if command == "tabs" {
+                    try? await sendBridgeJSON([
+                        "type": "response", "id": id, "ok": true, "profileName": "ExtractSecProf",
+                        "tabs": [["tabId": 77, "title": "App", "url": "https://allowed.example/app", "active": true, "usemac": true]]
+                    ], on: wsTask)
+                } else if command == "act" {
+                    try? await sendBridgeJSON([
+                        "type": "response", "id": id, "ok": true, "tabId": 77,
+                        "profileName": "ExtractSecProf", "url": "https://allowed.example/app",
+                        "actionResult": [
+                            "success": true,
+                            "totalLatencyMs": 2.0,
+                            "stepResults": [
+                                [
+                                    "index": 0, "action": "extract", "success": true, "mechanism": "cdp-extract (network)", "latencyMs": 1.0,
+                                    "message": rawNetworkJSON,
+                                    "extractResult": [
+                                        "mode": "network", "tabId": 77, "url": "https://allowed.example/app",
+                                        "latencyMs": 1.0, "rowCount": 2, "jsonResult": rawNetworkJSON
+                                    ]
+                                ],
+                                [
+                                    "index": 1, "action": "extract", "success": true, "mechanism": "cdp-extract (console)", "latencyMs": 1.0,
+                                    "message": rawConsoleJSON,
+                                    "extractResult": [
+                                        "mode": "console", "tabId": 77, "url": "https://allowed.example/app",
+                                        "latencyMs": 1.0, "rowCount": 3, "jsonResult": rawConsoleJSON
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ], on: wsTask)
+                }
+            }
+        }
+        defer { responder.cancel() }
+
+        let resp = await service.handle(RPCRequest(
+            method: .browserAct,
+            browserAct: BrowserActParams(
+                profile: "ExtractSecProf",
+                tabId: 77,
+                steps: [
+                    ActionStep(action: .extract, mode: "network"),
+                    ActionStep(action: .extract, mode: "console")
+                ],
+                returnObservation: false
+            )
+        ))
+        XCTAssertTrue(resp.ok, String(describing: resp.error))
+        let steps = try XCTUnwrap(resp.actionResult?.stepResults)
+        XCTAssertEqual(steps.count, 2)
+
+        // Network step: blocked.example must be stripped from BOTH extractResult.jsonResult AND step.message!
+        let netStep = steps[0]
+        XCTAssertEqual(netStep.extractResult?.rowCount, 1)
+        let netJson = try XCTUnwrap(netStep.extractResult?.jsonResult)
+        XCTAssertTrue(netJson.contains("allowed.example"))
+        XCTAssertFalse(netJson.contains("blocked.example"))
+        XCTAssertEqual(netStep.message, netJson)
+        XCTAssertFalse(netStep.message?.contains("blocked.example") == true)
+
+        // Console step: blocked iframe & missing-frameOrigin dropped, Bearer token sanitized in BOTH jsonResult & message!
+        let conStep = steps[1]
+        XCTAssertEqual(conStep.extractResult?.rowCount, 1)
+        let conJson = try XCTUnwrap(conStep.extractResult?.jsonResult)
+        XCTAssertFalse(conJson.contains("secret-iframe-leak"))
+        XCTAssertFalse(conJson.contains("no-origin-leak"))
+        XCTAssertFalse(conJson.contains("sk-live-secret9876543210"), "Unsanitized secret leaked in console extractResult: \(conJson)")
+        XCTAssertEqual(conStep.message, conJson)
+        XCTAssertFalse(conStep.message?.contains("secret-iframe-leak") == true)
+        XCTAssertFalse(conStep.message?.contains("sk-live-secret9876543210") == true)
+    }
+
+    // MARK: - 5. Bugs #2 & #4 Regressions: Never Track Personal Active Tab & Preserve loading on nil
+
+    func testPersonalActiveTabNeverTracksAsLastActiveAndTabUrlPreservesLoadingState() async throws {
+        TargetRulesStore.shared.update(TargetRules(deniedSites: ["blocked.example"]), persist: false)
+        let keyDir = makeTemporaryBridgeKeyDirectory()
+        defer { try? FileManager.default.removeItem(at: keyDir) }
+
+        let bridge = ChromeExtensionBridge(port: 0, pairingStore: BridgePairingStore(directory: keyDir))
+        bridge.baseCommandTimeoutSeconds = 3
+        bridge.start()
+        defer { bridge.stop() }
+
+        let port = await waitForListeningPort(of: bridge)
+        let key = try XCTUnwrap(bridge.pairingKeyText().flatMap(BridgeKey.init(text:)))
+        let wsTask = try await connectAuthenticatedMockExtension(port: port, key: key, profileName: "PersonalTabProf")
+        defer { wsTask.cancel(with: .goingAway, reason: nil) }
+        let ready = await waitForBridgeCondition { bridge.connectedProfiles().first?.profileName == "PersonalTabProf" }
+        XCTAssertTrue(ready)
+
+        // 1. tabs_snapshot with ONLY personal active tab (no lastTabId, no usemac: true) must NOT set lastActiveTabId!
+        try await sendBridgeJSON([
+            "type": "tabs_snapshot",
+            "tabs": [
+                ["tabId": 1, "url": "https://personal.example/", "loading": false, "active": true, "usemac": false]
+            ]
+        ], on: wsTask)
+        let cachedPersonal = await waitForBridgeCondition {
+            bridge.liveCachedTabURL(profileQuery: "PersonalTabProf", tabId: 1)?.url == "https://personal.example/"
+        }
+        XCTAssertTrue(cachedPersonal)
+        XCTAssertNil(bridge.liveLastActiveTabId(profileQuery: "PersonalTabProf"), "Personal active tab must NEVER become lastActiveTabId")
+
+        // 2. tab_url with active: true on personal tab must NOT populate lastActiveTabId either!
+        try await sendBridgeJSON([
+            "type": "tab_url",
+            "tabId": 2,
+            "url": "https://personal2.example/",
+            "active": true,
+            "loading": false
+        ], on: wsTask)
+        let cachedPersonal2 = await waitForBridgeCondition {
+            bridge.liveCachedTabURL(profileQuery: "PersonalTabProf", tabId: 2)?.url == "https://personal2.example/"
+        }
+        XCTAssertTrue(cachedPersonal2)
+        XCTAssertNil(bridge.liveLastActiveTabId(profileQuery: "PersonalTabProf"), "tab_url active:true must NEVER populate lastActiveTabId")
+
+        // 3. Bug #4: loading: true followed by tab_url with loading omitted (nil) MUST keep loading=true (cache miss)!
+        try await sendBridgeJSON([
+            "type": "tab_url",
+            "tabId": 3,
+            "url": "https://safe.example/",
+            "loading": true
+        ], on: wsTask)
+        // Send title/url update with `loading` omitted while still navigating
+        try await sendBridgeJSON([
+            "type": "tab_url",
+            "tabId": 3,
+            "url": "https://safe.example/",
+            "title": "Redirecting..."
+        ], on: wsTask)
+        // Also test brand-new tab with pendingUrl and omitted loading -> must be treated as loading!
+        try await sendBridgeJSON([
+            "type": "tab_url",
+            "tabId": 4,
+            "url": "about:blank",
+            "pendingUrl": "https://blocked.example/vault"
+        ], on: wsTask)
+        let sawUrls = await waitForBridgeCondition {
+            bridge.cachedTabURLs(profileQuery: "PersonalTabProf")[4] == "https://blocked.example/vault"
+        }
+        XCTAssertTrue(sawUrls)
+        XCTAssertNil(bridge.liveCachedTabURL(profileQuery: "PersonalTabProf", tabId: 3), "loading==nil must NOT clear prior loading==true")
+        XCTAssertNil(bridge.liveCachedTabURL(profileQuery: "PersonalTabProf", tabId: 4), "pendingUrl with loading==nil must stay loading==true")
+
+        // Once explicit loading: false arrives, cache becomes valid again.
+        try await sendBridgeJSON([
+            "type": "tab_url",
+            "tabId": 3,
+            "url": "https://settled.example/",
+            "loading": false
+        ], on: wsTask)
+        let settled = await waitForBridgeCondition {
+            bridge.liveCachedTabURL(profileQuery: "PersonalTabProf", tabId: 3)?.url == "https://settled.example/"
+        }
+        XCTAssertTrue(settled)
+    }
+
+    // MARK: - 6. Bug #3 Regression: Handshake `ready` Always Precedes `site_rules` Even Under Concurrent Rule Update
+
+    func testHandleAuthSendsReadyBeforeConcurrentSiteRulesUpdate() async throws {
+        TargetRulesStore.shared.update(TargetRules(deniedSites: ["v1.example"]), persist: false)
+        let keyDir = makeTemporaryBridgeKeyDirectory()
+        defer { try? FileManager.default.removeItem(at: keyDir) }
+
+        let bridge = ChromeExtensionBridge(port: 0, pairingStore: BridgePairingStore(directory: keyDir))
+        bridge.baseCommandTimeoutSeconds = 3
+        // Trigger a TargetRules update DURING ownedTabIdsProvider (the exact race window in Bug #3!).
+        bridge.setOwnedTabIdsProvider { _ in
+            TargetRulesStore.shared.update(TargetRules(deniedSites: ["v2.example"]), persist: false)
+            bridge.pushSiteRulesToAllSessions(TargetRules(deniedSites: ["v2.example"]))
+            return [42]
+        }
+        bridge.start()
+        defer { bridge.stop() }
+
+        let port = await waitForListeningPort(of: bridge)
+        let key = try XCTUnwrap(bridge.pairingKeyText().flatMap(BridgeKey.init(text:)))
+        let wsTask = try openMockExtensionSocket(port: port)
+        defer { wsTask.cancel(with: .goingAway, reason: nil) }
+
+        let nonce = BridgeAuth.randomNonceHex()
+        try await sendBridgeJSON([
+            "type": "hello", "protocol": 2, "extensionVersion": "1.6.0",
+            "profileName": "RaceProf", "clientNonce": nonce, "hasKey": true,
+            "capabilities": ["site_rules"]
+        ], on: wsTask)
+        let challenge = try await receiveBridgeJSON(from: wsTask)
+        let serverNonce = try XCTUnwrap(challenge["serverNonce"] as? String)
+        try await sendBridgeJSON([
+            "type": "auth",
+            "clientProof": BridgeAuth.clientProof(key: key, clientNonce: nonce, serverNonce: serverNonce)
+        ], on: wsTask)
+
+        // First post-auth frame MUST be `ready` (NEVER `site_rules` ahead of `ready`), and it MUST carry the latest v2 rules + ownedTabIds!
+        let firstFrame = try await receiveBridgeJSON(from: wsTask)
+        XCTAssertEqual(firstFrame["type"] as? String, "ready", "site_rules must NEVER overtake ready during handshake!")
+        let rulesDict = try XCTUnwrap(firstFrame["siteRules"] as? [String: Any])
+        XCTAssertEqual(rulesDict["deniedSites"] as? [String], ["v2.example"])
+        XCTAssertEqual(firstFrame["ownedTabIds"] as? [Int], [42])
+    }
+
+    // MARK: - 7. Bug #8 Regression: includeOffscreen, captureSemanticTargets & Default axDiffMode Mapping
+
+    func testWireParityIncludeOffscreenCaptureSemanticTargetsAndDefaultAXDiffModes() async throws {
+        TargetRulesStore.shared.update(TargetRules(), persist: false)
+        let keyDir = makeTemporaryBridgeKeyDirectory()
+        defer { try? FileManager.default.removeItem(at: keyDir) }
+
+        let bridge = ChromeExtensionBridge(port: 0, pairingStore: BridgePairingStore(directory: keyDir))
+        bridge.baseCommandTimeoutSeconds = 3
+        bridge.start()
+        defer { bridge.stop() }
+
+        let port = await waitForListeningPort(of: bridge)
+        let key = try XCTUnwrap(bridge.pairingKeyText().flatMap(BridgeKey.init(text:)))
+        let wsTask = try await connectAuthenticatedMockExtension(port: port, key: key, profileName: "WireParityProf", capabilities: ["cdp_ax"])
+        defer { wsTask.cancel(with: .goingAway, reason: nil) }
+        let ready = await waitForBridgeCondition { bridge.connectedProfiles().first?.profileName == "WireParityProf" }
+        XCTAssertTrue(ready)
+
+        // Build > 1.5 KB CDP AX tree with an offscreen footer button so auto-diff gate (>1024 B) would trigger if `.auto` were misused.
+        var bigAxNodes: [[String: Any]] = [
+            ["id": "top:ax:1", "nodeId": "top:ax:1", "role": "RootWebArea", "name": "Big Page", "childIds": (1...40).map { "@b\($0)" } + ["@b41"]]
+        ]
+        for i in 1...40 {
+            bigAxNodes.append([
+                "id": "@b\(i)", "nodeId": "@b\(i)", "refId": "@b\(i)", "backendNodeId": 200 + i,
+                "role": "button", "name": "Interactive Action Button Number \(i) Description"
+            ])
+        }
+        bigAxNodes.append([
+            "id": "@b41", "nodeId": "@b41", "refId": "@b41", "backendNodeId": 299,
+            "role": "button", "name": "Offscreen Footer Button", "offscreen": true
+        ])
+
+        let recorded = RecordedMessages()
+        let responder = Task {
+            while !Task.isCancelled {
+                guard let obj = try? await receiveBridgeJSON(from: wsTask) else { break }
+                recorded.append(obj)
+                guard (obj["type"] as? String) == "request",
+                      let id = obj["id"] as? String,
+                      let command = obj["command"] as? String else { continue }
+                let snap: [String: Any] = [
+                    "app": ["pid": 0, "name": "Chrome (WireParityProf)", "isActive": false, "isHidden": false],
+                    "timestampMs": 1000, "latencyMs": 1.0, "fromHotCache": false, "elements": [],
+                    "axNodes": bigAxNodes
+                ]
+                if command == "act" {
+                    try? await sendBridgeJSON([
+                        "type": "response", "id": id, "ok": true, "tabId": 90,
+                        "profileName": "WireParityProf", "url": "https://parity.example/list", "title": "Big Page",
+                        "actionResult": [
+                            "success": true, "totalLatencyMs": 1.0,
+                            "stepResults": [["index": 0, "action": "click", "success": true, "mechanism": "cdp", "latencyMs": 1.0]],
+                            "observation": snap
+                        ]
+                    ], on: wsTask)
+                } else {
+                    try? await sendBridgeJSON([
+                        "type": "response", "id": id, "ok": true, "tabId": 90,
+                        "profileName": "WireParityProf", "url": "https://parity.example/list", "title": "Big Page",
+                        "snapshot": snap
+                    ], on: wsTask)
+                }
+            }
+        }
+        defer { responder.cancel() }
+
+        // 1. browser_open forwards includeOffscreen & captureSemanticTargets and defaults to `.full`.
+        let openResp = await bridge.open(BrowserOpenParams(
+            url: "https://parity.example/list",
+            profile: "WireParityProf",
+            captureSemanticTargets: true,
+            includeOffscreen: true
+        ))
+        XCTAssertTrue(openResp.ok)
+        let openWire = try XCTUnwrap(recorded.all.first { ($0["command"] as? String) == "open" })
+        XCTAssertEqual(openWire["includeOffscreen"] as? Bool, true)
+        XCTAssertEqual(openWire["captureSemanticTargets"] as? Bool, true)
+        XCTAssertEqual(openResp.snapshot?.axOutlineIsDiff, false)
+        XCTAssertTrue(openResp.snapshot?.axOutline?.contains("@b41 btn Offscreen Footer Button") == true, "includeOffscreen=true must render offscreen nodes in axOutline")
+
+        // 2. Explicit 2nd browser_observe (axDiffMode=nil, includeDiff=nil) MUST default to `.full` (NEVER "No changes.")!
+        let obsFull = await bridge.observe(BrowserObserveParams(profile: "WireParityProf", tabId: 90, includeOffscreen: false))
+        XCTAssertTrue(obsFull.ok)
+        XCTAssertEqual(obsFull.snapshot?.axOutlineIsDiff, false)
+        XCTAssertNotEqual(obsFull.snapshot?.axOutline, "No changes.", "Explicit 2nd browser_observe must emit full outline, not No changes.")
+        XCTAssertTrue(obsFull.snapshot?.axOutline?.contains("@b1 btn Interactive Action Button Number 1") == true)
+        XCTAssertFalse(obsFull.snapshot?.axOutline?.contains("Offscreen Footer Button") == true)
+
+        // 3. Explicit browser_observe(includeDiff: true) maps to `.diff` -> emits "No changes." + axOutlineIsDiff == true!
+        let obsDiff = await bridge.observe(BrowserObserveParams(profile: "WireParityProf", tabId: 90, includeDiff: true))
+        XCTAssertTrue(obsDiff.ok)
+        XCTAssertEqual(obsDiff.snapshot?.axOutline, "No changes.")
+        XCTAssertEqual(obsDiff.snapshot?.axOutlineIsDiff, true)
+
+        // 4. browser_act(observationMode: .full) emits full outline; browser_act(observationMode: .delta) emits diff + forwards includeOffscreen!
+        let actFull = await bridge.act(BrowserActParams(
+            profile: "WireParityProf", tabId: 90,
+            steps: [ActionStep(action: .click, elementId: "@b1")],
+            observationMode: .full,
+            includeOffscreen: true
+        ))
+        XCTAssertTrue(actFull.ok)
+        XCTAssertEqual(actFull.actionResult?.observation?.axOutlineIsDiff, false)
+        XCTAssertTrue(actFull.actionResult?.observation?.axOutline?.contains("@b41 btn Offscreen Footer Button") == true)
+
+        let actDelta = await bridge.act(BrowserActParams(
+            profile: "WireParityProf", tabId: 90,
+            steps: [ActionStep(action: .click, elementId: "@b1")],
+            observationMode: .delta,
+            includeOffscreen: true
+        ))
+        XCTAssertTrue(actDelta.ok)
+        XCTAssertEqual(actDelta.actionResult?.observation?.axOutlineIsDiff, true)
+        XCTAssertEqual(actDelta.actionResult?.observation?.axOutline, "No changes.")
+        let actWire = try XCTUnwrap(recorded.all.last { ($0["command"] as? String) == "act" })
+        XCTAssertEqual(actWire["includeOffscreen"] as? Bool, true)
+    }
+
+    // MARK: - 8. Bug #9 Regression: Direct browser_open to askSites Prompts Exactly ONCE
+
+    func testDirectBrowserOpenToAskSitePromptsOnlyOnceWhenExtensionDefersForAsk() async throws {
+        TargetRulesStore.shared.update(TargetRules(askSites: ["bank.example"]), persist: false)
+        let keyDir = makeTemporaryBridgeKeyDirectory()
+        defer { try? FileManager.default.removeItem(at: keyDir) }
+
+        let service = UseMacEngineService(
+            socketPath: "/tmp/usemac-bug9-\(UUID().uuidString.prefix(8)).sock",
+            extensionPort: 0,
+            bridgeKeyDirectory: keyDir
+        )
+        service.approvals.timeoutInterval = 3
+        service.chromeBridge.baseCommandTimeoutSeconds = 3
+        service.chromeBridge.start()
+        defer { service.chromeBridge.stop() }
+
+        let port = await waitForListeningPort(of: service.chromeBridge)
+        let key = try XCTUnwrap(service.bridgePairingKeyText().flatMap(BridgeKey.init(text:)))
+        let wsTask = try await connectAuthenticatedMockExtension(port: port, key: key, profileName: "AskOnceProf", capabilities: ["site_rules"])
+        defer { wsTask.cancel(with: .goingAway, reason: nil) }
+        let ready = await waitForBridgeCondition { service.chromeBridge.connectedProfiles().first?.profileName == "AskOnceProf" }
+        XCTAssertTrue(ready)
+
+        let responder = Task {
+            while !Task.isCancelled {
+                guard let obj = try? await receiveBridgeJSON(from: wsTask) else { break }
+                guard (obj["type"] as? String) == "request",
+                      let id = obj["id"] as? String,
+                      let command = obj["command"] as? String else { continue }
+                if command == "open" {
+                    try? await sendBridgeJSON([
+                        "type": "response", "id": id, "ok": true, "tabId": 61,
+                        "profileName": "AskOnceProf", "url": "https://bank.example/transfer",
+                        "title": "Bank", "deferredMutationsForRule": "ask"
+                    ], on: wsTask)
+                } else if command == "tabs" {
+                    try? await sendBridgeJSON([
+                        "type": "response", "id": id, "ok": true, "profileName": "AskOnceProf",
+                        "tabs": [["tabId": 61, "title": "Bank", "url": "https://bank.example/transfer", "active": true, "usemac": true]]
+                    ], on: wsTask)
+                } else if command == "act" {
+                    try? await sendBridgeJSON([
+                        "type": "response", "id": id, "ok": true, "tabId": 61,
+                        "profileName": "AskOnceProf", "url": "https://bank.example/transfer",
+                        "actionResult": [
+                            "success": true, "totalLatencyMs": 1.0,
+                            "stepResults": [["index": 0, "action": "click", "success": true, "mechanism": "cdp", "latencyMs": 1.0]]
+                        ]
+                    ], on: wsTask)
+                }
+            }
+        }
+        defer { responder.cancel() }
+
+        let promptCount = OSAllocatedUnfairLock(initialState: 0)
+        let pending = Task {
+            await service.handle(RPCRequest(
+                method: .browserOpen,
+                browserOpen: BrowserOpenParams(
+                    url: "https://bank.example/transfer",
+                    profile: "AskOnceProf",
+                    steps: [ActionStep(action: .click, elementId: "@b1")]
+                )
+            ))
+        }
+
+        // Approve the single pre-open Ask prompt; if a 2nd prompt appears, the test will NOT approve it and will fail/count it!
+        let sawFirst = await waitForBridgeCondition { service.approvals.currentPrompt != nil }
+        XCTAssertTrue(sawFirst)
+        if let first = service.approvals.currentPrompt {
+            promptCount.withLock { $0 += 1 }
+            XCTAssertTrue(service.approvals.decide(
+                promptId: first.id,
+                decision: .allowOnce,
+                click: .init(sourcePid: 0, downTime: 1, upTime: 1.1)
+            ))
+        }
+
+        let resp = await pending.value
+        XCTAssertTrue(resp.ok, "Direct browser_open to askSites must NOT prompt a second time: \(String(describing: resp.error))")
+        XCTAssertEqual(promptCount.withLock { $0 }, 1)
+        XCTAssertNil(service.approvals.currentPrompt)
+    }
+
+    // MARK: - 9. Bug #12 Regression: Stale / Closed-Tab Frame Cannot Resurrect cachedFramesByTab
+
+    func testClosedTabDoesNotResurrectCachedFrameFromConcurrentIOQueue() async throws {
+        TargetRulesStore.shared.update(TargetRules(), persist: false)
+        let keyDir = makeTemporaryBridgeKeyDirectory()
+        defer { try? FileManager.default.removeItem(at: keyDir) }
+
+        let bridge = ChromeExtensionBridge(port: 0, pairingStore: BridgePairingStore(directory: keyDir))
+        bridge.baseCommandTimeoutSeconds = 3
+        bridge.start()
+        defer { bridge.stop() }
+
+        let port = await waitForListeningPort(of: bridge)
+        let key = try XCTUnwrap(bridge.pairingKeyText().flatMap(BridgeKey.init(text:)))
+        let wsTask = try await connectAuthenticatedMockExtension(port: port, key: key, profileName: "FrameEpochProf")
+        defer { wsTask.cancel(with: .goingAway, reason: nil) }
+        let ready = await waitForBridgeCondition { bridge.connectedProfiles().first?.profileName == "FrameEpochProf" }
+        XCTAssertTrue(ready)
+
+        let jpeg = try renderTestJPEG(width: 1200, height: 800, fill: (0.2, 0.4, 0.6))
+        let b64 = jpeg.base64EncodedString()
+
+        let responder = Task {
+            while !Task.isCancelled {
+                guard let obj = try? await receiveBridgeJSON(from: wsTask) else { break }
+                guard (obj["type"] as? String) == "request",
+                      let id = obj["id"] as? String,
+                      let command = obj["command"] as? String else { continue }
+                if command == "screenshot" {
+                    // Send screenshot response immediately followed by tab_url removed: true!
+                    try? await sendBridgeJSON([
+                        "type": "response", "id": id, "ok": true, "tabId": 303,
+                        "profileName": "FrameEpochProf", "url": "https://ephemeral.example/",
+                        "screenshotBase64": b64, "screenshotWidth": 1200, "screenshotHeight": 800
+                    ], on: wsTask)
+                    try? await sendBridgeJSON([
+                        "type": "tab_url", "tabId": 303, "removed": true
+                    ], on: wsTask)
+                }
+            }
+        }
+        defer { responder.cancel() }
+
+        let resp = await bridge.screenshot(BrowserScreenshotParams(profile: "FrameEpochProf", tabId: 303))
+        XCTAssertTrue(resp.ok)
+
+        // Wait briefly for both ioQueue write and tab_url removal to settle, then verify tab 303 is NOT cached!
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertNil(bridge.latestFrame(profileQuery: "FrameEpochProf", tabId: 303), "Closed tab must never retain or resurrect a cached frame")
     }
 }

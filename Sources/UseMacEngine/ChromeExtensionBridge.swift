@@ -156,7 +156,6 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
     var sessions: [String: ExtensionSession] = [:]
     var sessionOrder: [String] = []
     var pendingRequests: [String: PendingRequest] = [:]
-    var pendingAXDiffModeByRequestId: [String: BrowserAXDiffMode] = [:]
     var cachedFramesByTab: [String: CachedBrowserFrame] = [:]
     /// Per-`(sessionId, tabId)` latest-frame coalescing state for `previewQueue` (guarded by `lock`).
     var activePreviewFrameKeys: Set<String> = []
@@ -411,7 +410,6 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         lastActiveTabIdBySession.removeAll()
         cachedFramesByTab.removeAll()
         pendingPreviewFramesByKey.removeAll()
-        pendingAXDiffModeByRequestId.removeAll()
 
         let pending = pendingRequests
         pendingRequests.removeAll()
@@ -619,7 +617,6 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
         lastActiveTabIdBySession.removeAll()
         cachedFramesByTab.removeAll()
         pendingPreviewFramesByKey.removeAll()
-        pendingAXDiffModeByRequestId.removeAll()
 
         let pending = pendingRequests
         pendingRequests.removeAll()
@@ -826,26 +823,42 @@ public final class ChromeExtensionBridge: @unchecked Sendable {
             return
         }
 
-        session.authState = .ready
-        let currentRules = TargetRulesStore.shared.rules
-        session.syncedSiteRules = currentRules
-        let snapshot = readySessionsLocked().map(\.status)
-        let profilesHandler = _onProfilesChanged
+        // Fetch ownedTabIds BEFORE publishing `.ready` or sending `readyMessage`, so no concurrent
+        // `TargetRules` update can race `site_rules` ahead of `ready` (or pin stale rules forever).
         let provider = _ownedTabIdsProvider
         let ownershipKey = session.ownershipKey
-        var readyMessage = ReadyWireMessage(extensionStatus: session.health.map {
-            ReadyExtensionStatus(source: $0.source.rawValue, bundledVersion: $0.bundledVersion, outdated: $0.outdated, reloadable: $0.reloadable, note: $0.note)
-        })
-        readyMessage.browserName = session.browser.appName
-        readyMessage.browserBundleId = session.browser.bundleId
-        readyMessage.siteRules = WireSiteRules(rules: currentRules)
         lock.unlock()
 
         timeoutTask.cancel()
-        if let owned = provider?(ownershipKey), !owned.isEmpty {
+        let owned = provider?(ownershipKey)
+
+        lock.lock()
+        guard let currentSession = sessions[sessionId],
+              currentSession === session,
+              case .challenged = currentSession.authState else {
+            lock.unlock()
+            return
+        }
+
+        currentSession.authState = .ready
+        let currentRules = TargetRulesStore.shared.rules
+        currentSession.syncedSiteRules = currentRules
+        var readyMessage = ReadyWireMessage(extensionStatus: currentSession.health.map {
+            ReadyExtensionStatus(source: $0.source.rawValue, bundledVersion: $0.bundledVersion, outdated: $0.outdated, reloadable: $0.reloadable, note: $0.note)
+        })
+        readyMessage.browserName = currentSession.browser.appName
+        readyMessage.browserBundleId = currentSession.browser.bundleId
+        readyMessage.siteRules = WireSiteRules(rules: currentRules)
+        if let owned, !owned.isEmpty {
             readyMessage.ownedTabIds = owned
         }
+        // Enqueue `ready` on `NWConnection` while still holding `lock`, strictly before any concurrent
+        // `pushSiteRulesToAllSessions` / `ensureSiteRulesSynced` / `sendCommand` can see `.ready`.
         sendEncodable(readyMessage, on: connection)
+        let snapshot = readySessionsLocked().map(\.status)
+        let profilesHandler = _onProfilesChanged
+        lock.unlock()
+
         profilesHandler?(snapshot)
     }
 }

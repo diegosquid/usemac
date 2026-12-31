@@ -160,7 +160,8 @@ extension ChromeExtensionBridge {
         if let existingTabId = params.tabId {
             invalidateCachedTabURL(profileQuery: params.profile, tabId: existingTabId)
         }
-        let axDiffMode = params.axDiffMode
+        let resolvedAXDiffMode = params.axDiffMode ?? .full
+        let includeOffscreen = params.includeOffscreen == true
         return await sendCommand(
             profileQuery: params.profile,
             timeoutSeconds: timeoutSec,
@@ -170,12 +171,11 @@ extension ChromeExtensionBridge {
             targetSessionId: targetSessionId,
             requiredCapability: params.emulation == nil ? nil : "emulation",
             checksReservation: workTab != nil || params.tabId != nil || (params.newTab == false && params.newWindow != true),
-            tracksPreview: !url.isEmpty
+            tracksPreview: !url.isEmpty,
+            axDiffMode: resolvedAXDiffMode,
+            includeOffscreen: includeOffscreen
         ) { requestId in
-            if let axDiffMode {
-                setPendingAXDiffMode(axDiffMode, forRequestId: requestId)
-            }
-            return OpenWireCommand(
+            OpenWireCommand(
                 id: requestId,
                 url: params.url,
                 tabId: params.tabId,
@@ -192,7 +192,9 @@ extension ChromeExtensionBridge {
                 dialogAction: params.dialogAction,
                 dialogPromptText: params.dialogPromptText,
                 emulation: params.emulation,
-                deferSettle: params.deferSettle
+                deferSettle: params.deferSettle,
+                captureSemanticTargets: params.captureSemanticTargets,
+                includeOffscreen: params.includeOffscreen
             )
         }
     }
@@ -261,12 +263,6 @@ extension ChromeExtensionBridge {
             return nil
         }
         return lastActiveTabIdBySession[session.id]
-    }
-
-    func setPendingAXDiffMode(_ mode: BrowserAXDiffMode, forRequestId requestId: String) {
-        lock.lock()
-        pendingAXDiffModeByRequestId[requestId] = mode
-        lock.unlock()
     }
 
     /// Snapshot of cached `tabId -> url` entries for the matched profile (diagnostics & tests).
@@ -355,12 +351,18 @@ extension ChromeExtensionBridge {
         if let blocked = await targetRulesPreflight(profile: params.profile, tabId: params.tabId) {
             return blocked
         }
-        let axDiffMode = params.axDiffMode
-        return await sendCommand(profileQuery: params.profile, cancelTabId: params.tabId, checksReservation: true, tracksPreview: true) { requestId in
-            if let axDiffMode {
-                setPendingAXDiffMode(axDiffMode, forRequestId: requestId)
-            }
-            return ObserveWireCommand(
+        let resolvedAXDiffMode: BrowserAXDiffMode = params.axDiffMode
+            ?? (params.includeDiff == true ? .diff : .full)
+        let includeOffscreen = params.includeOffscreen == true
+        return await sendCommand(
+            profileQuery: params.profile,
+            cancelTabId: params.tabId,
+            checksReservation: true,
+            tracksPreview: true,
+            axDiffMode: resolvedAXDiffMode,
+            includeOffscreen: includeOffscreen
+        ) { requestId in
+            ObserveWireCommand(
                 id: requestId,
                 tabId: params.tabId,
                 maxElements: params.maxElements,
@@ -371,7 +373,8 @@ extension ChromeExtensionBridge {
                 viewportWidth: params.viewportWidth,
                 viewportHeight: params.viewportHeight,
                 deviceScaleFactor: params.deviceScaleFactor,
-                preferCdpAx: params.preferCdpAx
+                preferCdpAx: params.preferCdpAx,
+                includeOffscreen: params.includeOffscreen
             )
         }
     }
@@ -460,7 +463,16 @@ extension ChromeExtensionBridge {
             invalidateCachedTabURL(profileQuery: params.profile, tabId: params.tabId)
         }
         let timeoutSec = computeStepsTimeoutSeconds(params.steps)
-        let axDiffMode = params.axDiffMode
+        let resolvedAXDiffMode: BrowserAXDiffMode = params.axDiffMode ?? {
+            if params.returnDiffOnly || params.observationMode == .delta {
+                return .diff
+            }
+            if params.observationMode == .full {
+                return .full
+            }
+            return .auto
+        }()
+        let includeOffscreen = params.includeOffscreen == true
 
         return await sendCommand(
             profileQuery: params.profile,
@@ -469,12 +481,11 @@ extension ChromeExtensionBridge {
             cancelTabId: params.tabId,
             requiredCapability: params.emulation == nil ? nil : "emulation",
             checksReservation: true,
-            tracksPreview: true
+            tracksPreview: true,
+            axDiffMode: resolvedAXDiffMode,
+            includeOffscreen: includeOffscreen
         ) { requestId in
-            if let axDiffMode {
-                setPendingAXDiffMode(axDiffMode, forRequestId: requestId)
-            }
-            return ActWireCommand(
+            ActWireCommand(
                 id: requestId,
                 tabId: params.tabId,
                 steps: params.steps,
@@ -490,7 +501,8 @@ extension ChromeExtensionBridge {
                 dialogPromptText: params.dialogPromptText,
                 emulation: params.emulation,
                 deferSettle: params.deferSettle,
-                captureSemanticTargets: params.captureSemanticTargets
+                captureSemanticTargets: params.captureSemanticTargets,
+                includeOffscreen: params.includeOffscreen
             )
         }
     }

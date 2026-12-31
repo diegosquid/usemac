@@ -108,8 +108,12 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
     public var dialogPromptText: String?
     /// Defer intermediate settle waits across inline steps (settling once before final observe).
     public var deferSettle: Bool?
+    /// Request semantic target synthesis metadata for inline steps (normally disabled on hot paths).
+    public var captureSemanticTargets: Bool?
     /// Compaction/diff mode when the extension returns raw CDP AX nodes (`auto`, `diff`, `full`).
     public var axDiffMode: BrowserAXDiffMode?
+    /// Include offscreen elements in the returned observation and compacted AX outline.
+    public var includeOffscreen: Bool?
 
     public init(
         url: String,
@@ -130,7 +134,9 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
         dialogPromptText: String? = nil,
         emulation: BrowserEmulationParams? = nil,
         deferSettle: Bool? = nil,
-        axDiffMode: BrowserAXDiffMode? = nil
+        captureSemanticTargets: Bool? = nil,
+        axDiffMode: BrowserAXDiffMode? = nil,
+        includeOffscreen: Bool? = nil
     ) {
         self.url = url
         self.profile = profile
@@ -150,7 +156,9 @@ public struct BrowserOpenParams: Codable, Equatable, Sendable {
         self.dialogPromptText = dialogPromptText
         self.emulation = emulation
         self.deferSettle = deferSettle
+        self.captureSemanticTargets = captureSemanticTargets
         self.axDiffMode = axDiffMode
+        self.includeOffscreen = includeOffscreen
     }
 }
 
@@ -172,6 +180,10 @@ public struct BrowserObserveParams: Codable, Equatable, Sendable {
     public var preferCdpAx: Bool?
     /// Compaction/diff mode when the extension returns raw CDP AX nodes (`auto`, `diff`, `full`).
     public var axDiffMode: BrowserAXDiffMode?
+    /// Include offscreen elements in the returned observation and compacted AX outline.
+    public var includeOffscreen: Bool?
+    /// Request an incremental diff against the previous observation baseline when available.
+    public var includeDiff: Bool?
 
     public init(
         profile: String? = nil,
@@ -186,7 +198,9 @@ public struct BrowserObserveParams: Codable, Equatable, Sendable {
         viewportHeight: Int? = nil,
         deviceScaleFactor: Double? = nil,
         preferCdpAx: Bool? = nil,
-        axDiffMode: BrowserAXDiffMode? = nil
+        axDiffMode: BrowserAXDiffMode? = nil,
+        includeOffscreen: Bool? = nil,
+        includeDiff: Bool? = nil
     ) {
         self.profile = profile
         self.tabId = tabId
@@ -201,6 +215,8 @@ public struct BrowserObserveParams: Codable, Equatable, Sendable {
         self.deviceScaleFactor = deviceScaleFactor
         self.preferCdpAx = preferCdpAx
         self.axDiffMode = axDiffMode
+        self.includeOffscreen = includeOffscreen
+        self.includeDiff = includeDiff
     }
 }
 
@@ -492,6 +508,8 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
     public var captureSemanticTargets: Bool?
     /// Compaction/diff mode when the extension returns raw CDP AX nodes (`auto`, `diff`, `full`).
     public var axDiffMode: BrowserAXDiffMode?
+    /// Include offscreen elements in the returned observation and compacted AX outline.
+    public var includeOffscreen: Bool?
 
     public init(
         profile: String? = nil,
@@ -514,7 +532,8 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
         emulation: BrowserEmulationParams? = nil,
         deferSettle: Bool? = nil,
         captureSemanticTargets: Bool? = nil,
-        axDiffMode: BrowserAXDiffMode? = nil
+        axDiffMode: BrowserAXDiffMode? = nil,
+        includeOffscreen: Bool? = nil
     ) {
         self.profile = profile
         self.tabId = tabId
@@ -537,6 +556,7 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
         self.deferSettle = deferSettle
         self.captureSemanticTargets = captureSemanticTargets
         self.axDiffMode = axDiffMode
+        self.includeOffscreen = includeOffscreen
     }
 
     public init(from decoder: Decoder) throws {
@@ -562,6 +582,7 @@ public struct BrowserActParams: Codable, Equatable, Sendable {
         self.deferSettle = try c.decodeIfPresent(Bool.self, forKey: .deferSettle)
         self.captureSemanticTargets = try c.decodeIfPresent(Bool.self, forKey: .captureSemanticTargets)
         self.axDiffMode = try c.decodeIfPresent(BrowserAXDiffMode.self, forKey: .axDiffMode)
+        self.includeOffscreen = try c.decodeIfPresent(Bool.self, forKey: .includeOffscreen)
     }
 }
 
@@ -723,9 +744,9 @@ public struct BrowserAXWireNode: Codable, Equatable, Sendable {
         }
         self.backendNodeId = (try? c.decodeIfPresent(Int.self, forKey: .backendNodeId))
             ?? (try? c.decodeIfPresent(Int.self, forKey: .backendDOMNodeId))
-        if let explicitRef = try? c.decodeIfPresent(String.self, forKey: .refId) {
+        if let explicitRef = try? c.decodeIfPresent(String.self, forKey: .refId), !explicitRef.isEmpty {
             self.refId = explicitRef
-        } else if let rawId, !rawId.hasPrefix("ax:") {
+        } else if let rawId, rawId.hasPrefix("@b") {
             self.refId = rawId
         } else {
             self.refId = nil
