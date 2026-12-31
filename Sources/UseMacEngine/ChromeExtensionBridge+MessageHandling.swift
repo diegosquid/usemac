@@ -53,6 +53,10 @@ extension ChromeExtensionBridge {
             guard let payload else { return }
             handleTabUrl(payload, sessionId: sessionId)
 
+        case .tabsSnapshot(let payload):
+            guard let payload else { return }
+            handleTabsSnapshot(payload, sessionId: sessionId)
+
         case .response(let payload):
             if let payload {
                 handleResponse(payload, sessionId: sessionId)
@@ -82,6 +86,48 @@ extension ChromeExtensionBridge {
         }
     }
 
+    private func handleTabsSnapshot(_ payload: TabsSnapshotPayload, sessionId: String) {
+        lock.lock()
+        guard let session = sessions[sessionId], session.isReady else {
+            lock.unlock()
+            return
+        }
+        tabUrlPushSessions.insert(sessionId)
+        var map: [Int: CachedTabURL] = [:]
+        var loadingTabs: Set<Int> = []
+        var activeUsemacTabId: Int?
+        var anyUsemacTabId: Int?
+        var activeTabId: Int?
+        for item in payload.tabs ?? [] {
+            let url = item.url ?? ""
+            let isLoading = item.loading == true
+            map[item.tabId] = CachedTabURL(url: url, loading: isLoading)
+            if isLoading {
+                loadingTabs.insert(item.tabId)
+            }
+            if item.usemac == true {
+                if item.active == true { activeUsemacTabId = item.tabId }
+                anyUsemacTabId = item.tabId
+            }
+            if item.active == true {
+                activeTabId = item.tabId
+            }
+        }
+        tabUrlsBySession[sessionId] = map
+        session.loadingTabs = loadingTabs
+        if let last = payload.lastTabId {
+            lastActiveTabIdBySession[sessionId] = last
+        } else if let tabId = activeUsemacTabId ?? anyUsemacTabId ?? activeTabId {
+            lastActiveTabIdBySession[sessionId] = tabId
+        }
+        lock.unlock()
+    }
+
+    private func bumpFrameEpochLocked(session: ExtensionSession, tabId: Int) {
+        session.frameEpochByTab[tabId, default: 0] &+= 1
+        pendingPreviewFramesByKey.removeValue(forKey: "\(session.id):\(tabId)")
+    }
+
     private func handleTabUrl(_ payload: TabUrlPayload, sessionId: String) {
         lock.lock()
         guard let session = sessions[sessionId], session.isReady, let tabId = payload.tabId else {
@@ -93,7 +139,11 @@ extension ChromeExtensionBridge {
         tabUrlPushSessions.insert(profileKey)
         if payload.removed == true {
             tabUrlsBySession[profileKey]?.removeValue(forKey: tabId)
+            if lastActiveTabIdBySession[profileKey] == tabId {
+                lastActiveTabIdBySession.removeValue(forKey: profileKey)
+            }
             session.loadingTabs.remove(tabId)
+            bumpFrameEpochLocked(session: session, tabId: tabId)
             dropFramesLocked(tabId: tabId, instanceId: session.targetInstanceId)
             let changed = session.previewActivities.removeValue(forKey: tabId) != nil
             let previewHandler = changed ? _onBrowserPreviewChanged : nil
@@ -108,6 +158,7 @@ extension ChromeExtensionBridge {
             let lost = onHandoffTargetLost
             let instanceId = session.targetInstanceId
             lock.unlock()
+            axCompactor.reset(tabKey: "\(instanceId):\(tabId)")
             previewHandler?()
             profilesHandler?(snapshot)
             lost?(instanceId, tabId)
@@ -115,12 +166,18 @@ extension ChromeExtensionBridge {
             lock.lock()
         } else if payload.loading == true {
             session.loadingTabs.insert(tabId)
+            if payload.active == true {
+                lastActiveTabIdBySession[profileKey] = tabId
+            }
             let resolved = (payload.pendingUrl?.isEmpty == false ? payload.pendingUrl : payload.url)
                 ?? tabUrlsBySession[profileKey]?[tabId]?.url
                 ?? ""
             tabUrlsBySession[profileKey, default: [:]][tabId] = CachedTabURL(url: resolved, loading: true)
         } else {
             session.loadingTabs.remove(tabId)
+            if payload.active == true {
+                lastActiveTabIdBySession[profileKey] = tabId
+            }
             let resolved = (payload.url?.isEmpty == false ? payload.url : payload.pendingUrl) ?? ""
             tabUrlsBySession[profileKey, default: [:]][tabId] = CachedTabURL(url: resolved, loading: false)
         }
@@ -168,6 +225,48 @@ extension ChromeExtensionBridge {
     }
 
     private func handleFrame(_ payload: FramePayload, sessionId: String) {
+        guard payload.jpegBase64 != nil else {
+            return
+        }
+        let coalescingKey = "\(sessionId):\(payload.tabId ?? -1)"
+        lock.lock()
+        guard let session = sessions[sessionId], session.isReady else {
+            lock.unlock()
+            return
+        }
+        let epoch = payload.tabId.map { session.frameEpochByTab[$0] ?? 0 } ?? 0
+        let pendingFrame = PendingPreviewFrame(payload: payload, sessionId: sessionId, epoch: epoch)
+        if activePreviewFrameKeys.contains(coalescingKey) {
+            // Latest-frame coalescing (drop-if-busy): replace older queued frame without blocking bridge queue.
+            pendingPreviewFramesByKey[coalescingKey] = pendingFrame
+            lock.unlock()
+            return
+        }
+        activePreviewFrameKeys.insert(coalescingKey)
+        lock.unlock()
+
+        previewQueue.async { [weak self] in
+            self?.drainPreviewFrames(initial: pendingFrame, key: coalescingKey)
+        }
+    }
+
+    private func drainPreviewFrames(initial: PendingPreviewFrame, key: String) {
+        var current = initial
+        while true {
+            processFrameOffQueue(current.payload, sessionId: current.sessionId, expectedEpoch: current.epoch)
+            lock.lock()
+            if let next = pendingPreviewFramesByKey.removeValue(forKey: key) {
+                lock.unlock()
+                current = next
+            } else {
+                activePreviewFrameKeys.remove(key)
+                lock.unlock()
+                return
+            }
+        }
+    }
+
+    private func processFrameOffQueue(_ payload: FramePayload, sessionId: String, expectedEpoch: UInt64) {
         guard let b64 = payload.jpegBase64,
               let jpegData = Data(base64Encoded: b64) else {
             return
@@ -187,10 +286,15 @@ extension ChromeExtensionBridge {
             lock.unlock()
             return
         }
-        if let tabId = payload.tabId,
-           session.privateTabs.contains(tabId) || _isTargetReserved?(session.targetInstanceId, tabId) == true {
-            lock.unlock()
-            return
+        if let tabId = payload.tabId {
+            guard (session.frameEpochByTab[tabId] ?? 0) == expectedEpoch else {
+                lock.unlock()
+                return
+            }
+            if session.privateTabs.contains(tabId) || _isTargetReserved?(session.targetInstanceId, tabId) == true {
+                lock.unlock()
+                return
+            }
         }
         let previewOperation = previewOperationForFrameLocked(session: session, tabId: payload.tabId, requestId: payload.requestId)
         guard payload.requestId == nil || previewOperation != nil else {
@@ -292,6 +396,7 @@ extension ChromeExtensionBridge {
         let cancelHandler = _onUserCancelledDebugger
         let targetLost = onHandoffTargetLost
         if let stoppedTabId, payload?.reason == "closed" || payload?.reason == "canceled_by_user" {
+            bumpFrameEpochLocked(session: session, tabId: stoppedTabId)
             dropFramesLocked(tabId: stoppedTabId, instanceId: session.targetInstanceId)
         }
         let profileName = session.profileName
@@ -343,7 +448,9 @@ extension ChromeExtensionBridge {
             return
         }
         let ownershipKey = session.ownershipKey
+        let targetInstanceId = session.targetInstanceId
         let sessionBrowser = session.browser
+        let requestedAXDiffMode = pendingAXDiffModeByRequestId.removeValue(forKey: payload.id)
         if downloadsExtract == nil {
             if let listedTabs = payload.tabs {
                 var map = tabUrlsBySession[sessionId] ?? [:]
@@ -351,8 +458,16 @@ extension ChromeExtensionBridge {
                     map[tab.tabId] = CachedTabURL(url: tab.url, loading: tab.status == "loading")
                 }
                 tabUrlsBySession[sessionId] = map
-            } else if let tabId = payload.tabId, let pageURL, !pageURL.isEmpty {
-                tabUrlsBySession[sessionId, default: [:]][tabId] = CachedTabURL(url: pageURL, loading: false)
+                if let resolvedTarget = Self.commandTargetTab(requested: nil, lastTabId: payload.tabId, in: listedTabs) {
+                    lastActiveTabIdBySession[sessionId] = resolvedTarget.tabId
+                }
+            } else if let tabId = payload.tabId {
+                if payload.ok {
+                    lastActiveTabIdBySession[sessionId] = tabId
+                }
+                if let pageURL, !pageURL.isEmpty {
+                    tabUrlsBySession[sessionId, default: [:]][tabId] = CachedTabURL(url: pageURL, loading: false)
+                }
             }
         }
         lock.unlock()
@@ -425,48 +540,101 @@ extension ChromeExtensionBridge {
             actionResult = result
         }
 
-        var resolvedSnapshot = payload.snapshot
-        var resolvedScreenshot: ScreenshotResult?
-        if let b64 = payload.screenshotBase64,
-           let jpegData = Data(base64Encoded: b64) {
-            let dir = UseMacDefaults.captureDirectory
-            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            let tabSuffix = payload.tabId.map(String.init) ?? "tab"
-            let fileName = "browser-\(tabSuffix)-\(Int(Date().timeIntervalSince1970 * 1000)).jpg"
-            let path = (dir as NSString).appendingPathComponent(fileName)
-            if (try? jpegData.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil {
-                resolvedSnapshot?.screenshotPath = path
-            }
-            let width = payload.screenshotWidth ?? Int(resolvedSnapshot?.pageState?.viewportWidth ?? 1280)
-            let height = payload.screenshotHeight ?? Int(resolvedSnapshot?.pageState?.viewportHeight ?? 800)
-            resolvedScreenshot = ScreenshotResult(
-                path: path,
-                mimeType: "image/jpeg",
-                width: width,
-                height: height,
-                byteCount: jpegData.count,
-                latencyMs: payload.screenshotLatencyMs ?? resolvedSnapshot?.latencyMs ?? 0,
-                base64Data: b64,
-                truncated: payload.screenshotTruncated == true ? true : nil
+        var compactedAX: BrowserCompactedAXResult?
+        if let axNodes = payload.axNodes, !axNodes.isEmpty {
+            let tabKey = "\(targetInstanceId):\(payload.tabId ?? -1)"
+            compactedAX = axCompactor.compact(
+                tabKey: tabKey,
+                url: pageURL ?? "",
+                title: payload.title ?? payload.snapshot?.app.windowTitle ?? "",
+                nodes: axNodes,
+                mode: requestedAXDiffMode ?? .auto
             )
-            lock.lock()
-            let cached = CachedBrowserFrame(
-                jpegData: jpegData,
-                viewportWidth: width,
-                viewportHeight: height,
-                profileName: payload.profileName ?? "Browser",
-                tabId: payload.tabId,
-                url: payload.url,
-                title: payload.title ?? "",
-                capturedAt: Date(),
-                extensionInstanceId: session.targetInstanceId,
-                browser: sessionBrowser
-            )
-            if payload.tabId.map({ !session.privateTabs.contains($0) && _isTargetReserved?(session.targetInstanceId, $0) != true }) != false {
-                let frameKey = "\(session.targetInstanceId):\(payload.tabId ?? -1)"
-                cachedFramesByTab[frameKey] = cached
+        }
+
+        if let b64 = payload.screenshotBase64 {
+            // Offload base64 JPEG decode + atomic disk write off the serial `ChromeExtensionBridge.queue`
+            // so concurrent tabs' RPC responses are never head-of-line blocked by disk I/O.
+            let finalExtract = filteredExtractResult
+            let finalAction = actionResult
+            let initialSnapshot = payload.snapshot
+            let finalCompactedAX = compactedAX
+            ioQueue.async { [weak self] in
+                guard let self else { return }
+                var resolvedSnapshot = initialSnapshot
+                var resolvedScreenshot: ScreenshotResult?
+                var decodedData: Data?
+
+                if let jpegData = Data(base64Encoded: b64) {
+                    decodedData = jpegData
+                    let dir = UseMacDefaults.captureDirectory
+                    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                    let tabSuffix = payload.tabId.map(String.init) ?? "tab"
+                    let fileName = "browser-\(tabSuffix)-\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString.prefix(4)).jpg"
+                    let path = (dir as NSString).appendingPathComponent(fileName)
+                    if (try? jpegData.write(to: URL(fileURLWithPath: path), options: .atomic)) != nil {
+                        resolvedSnapshot?.screenshotPath = path
+                    }
+                    let width = payload.screenshotWidth ?? Int(resolvedSnapshot?.pageState?.viewportWidth ?? 1280)
+                    let height = payload.screenshotHeight ?? Int(resolvedSnapshot?.pageState?.viewportHeight ?? 800)
+                    resolvedScreenshot = ScreenshotResult(
+                        path: path,
+                        mimeType: "image/jpeg",
+                        width: width,
+                        height: height,
+                        byteCount: jpegData.count,
+                        latencyMs: payload.screenshotLatencyMs ?? resolvedSnapshot?.latencyMs ?? 0,
+                        base64Data: b64,
+                        truncated: payload.screenshotTruncated == true ? true : nil
+                    )
+                    self.lock.lock()
+                    if let activeSession = self.sessions[sessionId], activeSession.isReady {
+                        let cached = CachedBrowserFrame(
+                            jpegData: jpegData,
+                            viewportWidth: width,
+                            viewportHeight: height,
+                            profileName: payload.profileName ?? "Browser",
+                            tabId: payload.tabId,
+                            url: payload.url,
+                            title: payload.title ?? "",
+                            capturedAt: Date(),
+                            extensionInstanceId: targetInstanceId,
+                            browser: sessionBrowser
+                        )
+                        if payload.tabId.map({ !activeSession.privateTabs.contains($0) && self._isTargetReserved?(targetInstanceId, $0) != true }) != false {
+                            let frameKey = "\(targetInstanceId):\(payload.tabId ?? -1)"
+                            self.cachedFramesByTab[frameKey] = cached
+                        }
+                    }
+                    self.lock.unlock()
+                }
+
+                let response = BridgeResponse(
+                    ok: payload.ok,
+                    tabId: payload.tabId,
+                    profileName: payload.profileName,
+                    url: payload.url,
+                    title: payload.title,
+                    tabs: payload.tabs,
+                    extractResult: finalExtract,
+                    screenshot: resolvedScreenshot,
+                    snapshot: resolvedSnapshot,
+                    actionResult: finalAction,
+                    error: payload.error,
+                    windowId: payload.windowId,
+                    restricted: payload.restricted,
+                    closedTabs: payload.closedTabs,
+                    keptTabs: payload.keptTabs,
+                    ownershipKey: ownershipKey,
+                    createdTab: payload.createdTab,
+                    screenshotData: decodedData,
+                    deferredMutationsForRule: payload.deferredMutationsForRule,
+                    axNodes: payload.axNodes,
+                    axCompacted: finalCompactedAX
+                )
+                self.completePendingRequest(id: payload.id, sessionId: sessionId, response: response)
             }
-            lock.unlock()
+            return
         }
 
         let response = BridgeResponse(
@@ -477,8 +645,8 @@ extension ChromeExtensionBridge {
             title: payload.title,
             tabs: payload.tabs,
             extractResult: filteredExtractResult,
-            screenshot: resolvedScreenshot,
-            snapshot: resolvedSnapshot,
+            screenshot: nil,
+            snapshot: payload.snapshot,
             actionResult: actionResult,
             error: payload.error,
             windowId: payload.windowId,
@@ -486,7 +654,11 @@ extension ChromeExtensionBridge {
             closedTabs: payload.closedTabs,
             keptTabs: payload.keptTabs,
             ownershipKey: ownershipKey,
-            createdTab: payload.createdTab
+            createdTab: payload.createdTab,
+            screenshotData: nil,
+            deferredMutationsForRule: payload.deferredMutationsForRule,
+            axNodes: payload.axNodes,
+            axCompacted: compactedAX
         )
         completePendingRequest(id: payload.id, sessionId: sessionId, response: response)
     }

@@ -1,10 +1,67 @@
 import Foundation
+import Network
 import UseMacProtocol
 
 /// The user's site rules (TargetRules) on the daemon side of the bridge, so they hold with any extension version:
 /// a command is checked against the tab it would run on before it is sent, every result against its page's URL
 /// before anything is written or handed back, and stream frames of blocked pages are dropped.
 extension ChromeExtensionBridge {
+    /// Pushes updated compact `siteRules` to every ready extension session advertising `"site_rules"`.
+    public func pushSiteRulesToAllSessions(_ rules: TargetRules = TargetRulesStore.shared.rules) {
+        let targets: [NWConnection] = lock.withLock {
+            var conns: [NWConnection] = []
+            for session in readySessionsLocked() where session.supportsSiteRules && session.syncedSiteRules != rules {
+                session.syncedSiteRules = rules
+                conns.append(session.connection)
+            }
+            return conns
+        }
+        guard !targets.isEmpty else { return }
+        let msg = SiteRulesWireMessage(siteRules: WireSiteRules(rules: rules))
+        for connection in targets {
+            sendEncodable(msg, on: connection)
+        }
+    }
+
+    /// True when the matched ready session advertises `"site_rules"`, ensuring its synced `siteRules` snapshot
+    /// matches `rules` (synchronously pushing a `site_rules` frame first if needed so WebSocket FIFO ordering
+    /// guarantees the extension sees the latest rules before the immediately following command).
+    func ensureSiteRulesSynced(
+        profileQuery: String?,
+        targetSessionId: String? = nil,
+        rules: TargetRules = TargetRulesStore.shared.rules
+    ) -> Bool {
+        let syncTarget: (supported: Bool, connectionToPush: NWConnection?) = lock.withLock {
+            let session: ExtensionSession?
+            if let targetSessionId = targetSessionId ?? UseMacEngineService.activeHandoffBrowserSessionId {
+                session = sessions[targetSessionId].flatMap { $0.isReady ? $0 : nil }
+            } else {
+                session = resolveSessionLocked(profileQuery: profileQuery)
+            }
+            guard let session, session.supportsSiteRules else {
+                return (false, nil)
+            }
+            if session.syncedSiteRules != rules {
+                session.syncedSiteRules = rules
+                return (true, session.connection)
+            }
+            return (true, nil)
+        }
+        if let connection = syncTarget.connectionToPush {
+            sendEncodable(SiteRulesWireMessage(siteRules: WireSiteRules(rules: rules)), on: connection)
+        }
+        return syncTarget.supported
+    }
+
+    /// True when the matched ready session advertises `"site_rules"`.
+    public func supportsSiteRules(forProfileQuery profileQuery: String? = nil) -> Bool {
+        lock.withLock { resolveSessionLocked(profileQuery: profileQuery)?.supportsSiteRules == true }
+    }
+
+    /// True when the matched ready session advertises `"cdp_ax"`.
+    public func supportsCDPAX(forProfileQuery profileQuery: String? = nil) -> Bool {
+        lock.withLock { resolveSessionLocked(profileQuery: profileQuery)?.supportsCDPAX == true }
+    }
     /// How long the tab lookup before a command may take (capped by the bridge's base timeout). The extension
     /// answers it in milliseconds.
     static let targetRulesLookupTimeoutSeconds: TimeInterval = 2.0
@@ -44,8 +101,15 @@ extension ChromeExtensionBridge {
 
     /// Checks the destination URL (if given) and the tab a command would use. Reads still work on Read-only
     /// sites. `checksTab` false is for commands that do not act on an existing tab, such as opening a new tab.
+    /// When `verifiedDecision` is provided from an immediately preceding `governedSiteDecision` / `approvalRefusal`
+    /// under the exact same `TargetRules` and tab, skips the redundant second `lookupRulesTab` round-trip.
     func targetRulesPreflight(
-        profile: String?, tabId: Int?, url: String? = nil, checksTab: Bool = true, isMutating: Bool = false
+        profile: String?,
+        tabId: Int?,
+        url: String? = nil,
+        checksTab: Bool = true,
+        isMutating: Bool = false,
+        verifiedDecision: GovernedSiteDecision? = nil
     ) async -> BridgeResponse? {
         let rules = TargetRulesStore.shared.rules
         if let message = browserRefusalMessage(profile: profile, rules: rules) {
@@ -58,6 +122,16 @@ extension ChromeExtensionBridge {
             return Self.targetReadOnlyResponse(TargetRules.readOnlySiteMessage(host: TargetRules.host(ofURL: url)))
         }
         guard checksTab, rules.hasSiteRules || (isMutating && !rules.readOnlySites.isEmpty) else { return nil }
+
+        if let verified = verifiedDecision,
+           verified.checkedTab,
+           verified.rules == rules,
+           verified.failure == nil,
+           verified.policy != .block,
+           (!isMutating || verified.policy != .readOnly),
+           (tabId == nil ? verified.tabId != nil : verified.tabId == tabId) {
+            return nil
+        }
 
         let tab = await lookupRulesTab(profile: profile, tabId: tabId, requiresTab: false)
         if let failure = tab.failure { return failure }
@@ -91,6 +165,8 @@ extension ChromeExtensionBridge {
         var tabId: Int?
         var profile: String?
         var failure: BridgeResponse?
+        var rules: TargetRules? = nil
+        var checkedTab: Bool = false
     }
 
     // An explicit new-tab open has no current tab to look up; it checks its URL and inline destinations.
@@ -98,7 +174,7 @@ extension ChromeExtensionBridge {
         profile: String?, tabId: Int?, candidateURLs: [String], checksTab: Bool
     ) async -> GovernedSiteDecision {
         let rules = TargetRulesStore.shared.rules
-        var result = GovernedSiteDecision(tabId: tabId, profile: profile)
+        var result = GovernedSiteDecision(tabId: tabId, profile: profile, rules: rules, checkedTab: false)
         // Before the site-rules guard: denying a profile's browser blocks it even when no site rule is set.
         if let message = browserRefusalMessage(profile: profile, rules: rules) {
             result.policy = .block
@@ -122,6 +198,7 @@ extension ChromeExtensionBridge {
             result.tabId = tab.tabId
             result.profile = tab.profile
             result.failure = tab.failure
+            result.checkedTab = (tab.failure == nil && tab.url != nil)
             if let url = tab.url { consider(url) }
         } else if !candidateBlocked,
                   !candidateURLs.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
@@ -144,10 +221,12 @@ extension ChromeExtensionBridge {
     private func lookupRulesTab(
         profile: String?, tabId: Int?, requiresTab: Bool
     ) async -> (url: String?, tabId: Int?, profile: String?, failure: BridgeResponse?) {
-        // The extension's live URL events avoid an all-tabs round trip for an explicit tab.
-        if let tabId, let cached = liveCachedTabURL(profileQuery: profile, tabId: tabId) {
+        // The extension's live URL cache (`tabs_snapshot` / `tab_url`) avoids an all-tabs round trip
+        // for explicit tabs AND untargeted (`tabId == nil`) calls once `lastActiveTabIdBySession` is known.
+        if let resolvedTabId = tabId ?? liveLastActiveTabId(profileQuery: profile),
+           let cached = liveCachedTabURL(profileQuery: profile, tabId: resolvedTabId) {
             if let url = Self.confirmedTabURL(cached.url, requiresTab: requiresTab) {
-                return (url, tabId, cached.profileName, nil)
+                return (url, resolvedTabId, cached.profileName, nil)
             }
         }
 
@@ -310,7 +389,13 @@ extension ChromeExtensionBridge {
             windowId: response.windowId,
             restricted: response.restricted,
             closedTabs: response.closedTabs,
-            keptTabs: response.keptTabs
+            keptTabs: response.keptTabs,
+            ownershipKey: response.ownershipKey,
+            createdTab: response.createdTab,
+            screenshotData: response.screenshotData,
+            deferredMutationsForRule: response.deferredMutationsForRule,
+            axNodes: response.axNodes,
+            axCompacted: response.axCompacted
         )
     }
 }
